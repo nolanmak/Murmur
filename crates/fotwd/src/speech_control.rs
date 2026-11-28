@@ -165,10 +165,19 @@ fn check_model(_: &SttSettings, _: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// An absolute path that is never created: `/fixture` is not absolute on
+    /// Windows, where an absolute path needs a drive.
+    fn fixture_root() -> PathBuf {
+        PathBuf::from(if cfg!(windows) {
+            r"C:\fixture"
+        } else {
+            "/fixture"
+        })
+    }
     fn control() -> SpeechSettingsControl {
         SpeechSettingsControl::new(
             Db::open_in_memory(&fotw_store::DbKey::from_bytes([0x41; 32])).unwrap(),
-            PathBuf::from("/fixture"),
+            fixture_root(),
         )
     }
     fn doc(engine: SpeechMode) -> SpeechSettingsDoc {
@@ -221,6 +230,7 @@ mod tests {
         assert!(
             read.model_path
                 .unwrap()
+                .replace('\\', "/")
                 .contains("speechd/parakeet-unified/")
         );
         parakeet.language = "de".into();
@@ -284,7 +294,10 @@ mod tests {
         c.set(doc(SpeechMode::Local)).unwrap();
         assert_eq!(
             c.read().settings.unwrap().model,
-            "/fixture/models/ggml-small.en.bin"
+            fixture_root()
+                .join("models")
+                .join("ggml-small.en.bin")
+                .to_string_lossy()
         );
     }
     #[test]

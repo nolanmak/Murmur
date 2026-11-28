@@ -1161,12 +1161,15 @@ mod tests {
         assert!(validate_cut(5, 3, &[[2, 3]]).is_err(), "end_index omitted");
         assert!(validate_cut(0, 0, &[]).is_err(), "an empty transcript");
     }
+    // The edit-during-inference test below is Unix-only.
+    #[cfg(unix)]
     struct EditingStore {
         inner: fotw_secrets::InMemoryKeyStore,
         writer: std::sync::Arc<Mutex<Option<Db>>>,
         meeting: String,
         edit_on_resolution: bool,
     }
+    #[cfg(unix)]
     impl fotw_secrets::KeyStore for EditingStore {
         fn set(
             &self,
