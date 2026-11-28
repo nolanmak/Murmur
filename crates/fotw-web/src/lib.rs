@@ -127,3 +127,4 @@ pub mod cleanup;
 pub mod model_setup;
 pub mod speech;
 pub mod speech_recovery;
+pub mod talk;

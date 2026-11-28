@@ -2298,7 +2298,71 @@ function actionsRow(detail) {
       copyButton("Copy transcript", () => storedTranscriptPayload(detail)),
     );
   }
+  row.appendChild(talkButton(detail.meeting.id, "claude", "Talk in Claude"));
+  row.appendChild(talkButton(detail.meeting.id, "codex", "Talk in Codex"));
   return row.firstChild ? row : null;
+}
+
+// ------------------------------------------------------- Talk (#372 D12)
+
+// What each failure code means to the person who clicked. Codes only reach
+// here; the daemon never sends paths or osascript output (#372 D10).
+const TALK_MESSAGES = {
+  bad_request: "That meeting can't be opened in a session.",
+  not_found: "That meeting no longer exists.",
+  not_bundled: "Talk works only from the installed FlyOnTheWall app.",
+  unsupported_path: "Talk can't run from a folder whose path has quotes or backslashes in it.",
+  automation_denied: "Allow FlyOnTheWall to control Terminal in System Settings → Privacy & Security → Automation, then try again.",
+  launch_failed: "Couldn't open Terminal for the session.",
+};
+
+// The provider each CLI sends the meeting to, and the summary policies that
+// already send meetings there (#372 R-B2).
+const TALK_PROVIDER = {
+  claude: { name: "Anthropic", policies: ["anthropic", "claude_cli"] },
+  codex: { name: "OpenAI", policies: ["codex_cli"] },
+};
+
+async function talkAllowed(client) {
+  const provider = TALK_PROVIDER[client];
+  let policy = "";
+  try {
+    policy = (await api("/api/settings/summarize")).settings.policy || "";
+  } catch (_) {
+    // Unknown policy: ask, rather than assume it already goes there.
+  }
+  if (provider.policies.includes(policy)) return true;
+  return window.confirm(
+    "This sends the meeting to " + provider.name +
+    " through the " + (client === "claude" ? "Claude Code" : "Codex") +
+    " session, whatever your Summaries setting says. Continue?",
+  );
+}
+
+function talkButton(meetingId, client, label) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "copy talk";
+  button.textContent = label;
+  button.title = "Opens Terminal";
+  button.addEventListener("click", async () => {
+    if (!(await talkAllowed(client))) return;
+    try {
+      await api("/api/meetings/" + encodeURIComponent(meetingId) + "/talk", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client }),
+      });
+      say("Opened Terminal. The session loads this meeting first.");
+    } catch (e) {
+      if (e.status === 404 && !e.code) {
+        say("This build has no Talk.");
+      } else {
+        say(TALK_MESSAGES[e.code] || "Couldn't open the session.");
+      }
+    }
+  });
+  return button;
 }
 
 // ------------------------------------------------------------------ start

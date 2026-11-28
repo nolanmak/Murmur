@@ -273,6 +273,8 @@ fn routes(state: AppState) -> Router {
             get(api::release_settings).post(api::release_set_settings),
         )
         .route("/api/meetings/{id}/release", get(api::meeting_release))
+        // Talk to this meeting (#372 D12), inside `routes()` for the guard.
+        .route("/api/meetings/{id}/talk", post(crate::talk::post))
         .route("/api/release/outbox", get(api::release_outbox))
         .route(
             "/api/release/outbox/{id}",
