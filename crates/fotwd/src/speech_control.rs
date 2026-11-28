@@ -227,12 +227,10 @@ mod tests {
             ModelAvailability::Unsupported
         };
         assert_eq!(read.model_availability, expected);
-        assert!(
-            read.model_path
-                .unwrap()
-                .replace('\\', "/")
-                .contains("speechd/parakeet-unified/")
-        );
+        let model_path = read.model_path.unwrap();
+        #[cfg(windows)]
+        let model_path = model_path.replace('\\', "/");
+        assert!(model_path.contains("speechd/parakeet-unified/"));
         parakeet.language = "de".into();
         assert!(c.set(parakeet).unwrap_err().contains("English only"));
     }
