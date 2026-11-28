@@ -113,7 +113,29 @@ pub async fn summarize_meeting(
     template: &Template,
 ) -> Result<SummarizeOutcome, SummarizeRunError> {
     let engine = crate::engine::resolve_engine(store, db).ok_or(SummarizeRunError::NoKey)?;
-    summarize_meeting_on(db, &engine, meeting_id, template).await
+    // Human-started, so it may supersede a summary steered in an agent
+    // session (#372 D11). Enrichment goes through [`summarize_meeting_on`],
+    // which yields to one instead.
+    let transport = Arc::new(AllowlistedTransport::new());
+    summarize_meeting_inner(
+        db,
+        &engine,
+        meeting_id,
+        template,
+        transport,
+        Origin::Explicit,
+    )
+    .await
+}
+
+/// Who started a summarize run, which decides whether its result may replace
+/// a summary steered in an agent session (#372 D11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    /// Enrichment, backfill, tests: yields to a steered summary.
+    Generated,
+    /// `fotwd summarize <id>`: the user asked for it, so it may supersede.
+    Explicit,
 }
 
 /// What `fotwd summarize <id>` did, beyond the summary itself.
@@ -211,6 +233,28 @@ pub async fn summarize_meeting_with<T>(
     meeting_id: &str,
     template: &Template,
     transport: Arc<T>,
+) -> Result<SummarizeOutcome, SummarizeRunError>
+where
+    T: fotw_summarize::transport::HttpTransport + 'static,
+{
+    summarize_meeting_inner(
+        db,
+        engine,
+        meeting_id,
+        template,
+        transport,
+        Origin::Generated,
+    )
+    .await
+}
+
+async fn summarize_meeting_inner<T>(
+    db: &mut Db,
+    engine: &crate::engine::Engine,
+    meeting_id: &str,
+    template: &Template,
+    transport: Arc<T>,
+    origin: Origin,
 ) -> Result<SummarizeOutcome, SummarizeRunError>
 where
     T: fotw_summarize::transport::HttpTransport + 'static,
@@ -382,27 +426,30 @@ where
     // Versioned, never overwritten. A user regenerating with a different
     // template must be able to compare, and losing the previous version to do
     // that would make the feature actively worse than not having it.
-    let summary = db.meetings().insert_summary_if_setting(
-        meeting_id,
-        NewSummary {
-            transcript_id: Some(transcript_id),
-            provider: provider_name.to_owned(),
-            model: recorded_model.clone(),
-            prompt_hash: outcome.prompt_hash.clone(),
-            body_md: markdown.clone(),
-            coverage: Some(coverage),
-            input_tokens: Some(
-                (outcome.usage_a.input_tokens + outcome.usage_b.input_tokens) as i64,
-            ),
-            output_tokens: Some(
-                (outcome.usage_a.output_tokens + outcome.usage_b.output_tokens) as i64,
-            ),
-            cost_micros: None,
-            template_id: None,
-            origin_device_id: "local".to_owned(),
-        },
-        stamp.version(),
-    )?;
+    let summary = NewSummary {
+        transcript_id: Some(transcript_id),
+        provider: provider_name.to_owned(),
+        model: recorded_model.clone(),
+        prompt_hash: outcome.prompt_hash.clone(),
+        body_md: markdown.clone(),
+        coverage: Some(coverage),
+        input_tokens: Some((outcome.usage_a.input_tokens + outcome.usage_b.input_tokens) as i64),
+        output_tokens: Some((outcome.usage_a.output_tokens + outcome.usage_b.output_tokens) as i64),
+        cost_micros: None,
+        template_id: None,
+        origin_device_id: "local".to_owned(),
+    };
+    let summary = match origin {
+        Origin::Generated => {
+            db.meetings()
+                .insert_summary_if_setting(meeting_id, summary, stamp.version())?
+        }
+        Origin::Explicit => db.meetings().insert_summary_if_setting_over_agent(
+            meeting_id,
+            summary,
+            stamp.version(),
+        )?,
+    };
 
     Ok(SummarizeOutcome {
         version: summary.version,

@@ -942,6 +942,15 @@ async fn summarize(
             report.problems.push(NO_ENGINE.to_owned());
             ("no_engine", None)
         }
+        // The user steered the summary in an agent session while this pass
+        // ran (#372 D11). Their version stands; the meeting has a summary, so
+        // nothing failed.
+        Err(SummarizeRunError::Store(fotw_store::StoreError::SupersededByAgent)) => {
+            crate::journal::record(&format!(
+                "enrich   : meeting {meeting_id} superseded by agent summary"
+            ));
+            ("ok", None)
+        }
         Err(e) => fail(format!("summarize: {e}")),
     }
 }

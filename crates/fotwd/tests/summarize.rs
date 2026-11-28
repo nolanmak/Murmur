@@ -111,6 +111,94 @@ async fn check_policy_change(restore: bool) {
     );
 }
 
+/// Saves a summary as a Talk session's `save_summary` would, from another
+/// connection, while the pipeline's first request is in flight.
+struct SteerDuringReply {
+    mock: MockTransport,
+    writer: std::sync::Mutex<Db>,
+    meeting: String,
+}
+
+impl fotw_summarize::HttpTransport for SteerDuringReply {
+    fn post<'a>(
+        &'a self,
+        request: fotw_summarize::HttpRequest,
+    ) -> fotw_summarize::transport::BoxFuture<
+        'a,
+        Result<fotw_summarize::HttpResponse, fotw_summarize::SummarizeError>,
+    > {
+        Box::pin(async move {
+            let response = self.mock.post(request).await?;
+            if self.mock.call_count() == 1 {
+                self.writer
+                    .lock()
+                    .unwrap()
+                    .meetings()
+                    .insert_summary(
+                        &self.meeting,
+                        fotw_store::NewSummary {
+                            transcript_id: None,
+                            provider: fotw_store::AGENT_SESSION_PROVIDER.into(),
+                            model: "claude-code".into(),
+                            prompt_hash: String::new(),
+                            body_md: "Steered in Talk".into(),
+                            coverage: None,
+                            input_tokens: None,
+                            output_tokens: None,
+                            cost_micros: None,
+                            template_id: None,
+                            origin_device_id: "local".into(),
+                        },
+                    )
+                    .unwrap();
+            }
+            Ok(response)
+        })
+    }
+}
+
+/// #372 D11: a summary steered in a Talk session while enrichment ran is not
+/// demoted when the enrichment's own summary arrives.
+#[tokio::test]
+async fn a_generated_summary_yields_to_one_steered_while_it_ran() {
+    let dir = tmpdir("steer-during-reply");
+    let mut db = db_at(&dir);
+    let id = seeded_meeting(&mut db, &dir);
+    db.put_setting(
+        "summarize",
+        r#"{"policy":"anthropic","acknowledged_egress":true}"#,
+    )
+    .unwrap();
+    let response = |text: &str| serde_json::json!({"content":[{"type":"text","text":text}],"usage":{"input_tokens":100,"output_tokens":10},"stop_reason":"end_turn"});
+    let transport = Arc::new(SteerDuringReply {
+        mock: MockTransport::new()
+            .with_json(response("Numbers were above target."))
+            .with_json(response(r#"{"action_items":[],"decisions":[],"open_questions":[],"follow_ups":[],"topics":[]}"#)),
+        writer: std::sync::Mutex::new(db_at(&dir)),
+        meeting: id.clone(),
+    });
+    let result = summarize::summarize_meeting_with(
+        &mut db,
+        &anthropic(),
+        &id,
+        &general(),
+        Arc::clone(&transport),
+    )
+    .await;
+    assert!(
+        matches!(
+            result,
+            Err(summarize::SummarizeRunError::Store(
+                fotw_store::StoreError::SupersededByAgent
+            ))
+        ),
+        "got {result:?}"
+    );
+    let current = db.meetings().current_summary(&id).unwrap().unwrap();
+    assert_eq!(current.body_md, "Steered in Talk");
+    assert_eq!(current.provider, fotw_store::AGENT_SESSION_PROVIDER);
+}
+
 #[tokio::test]
 async fn a_queued_engine_cannot_revive_after_policy_changes_before_its_first_call() {
     use fotw_secrets::{KeyStore, Provider, SecretKey};

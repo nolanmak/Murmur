@@ -19,14 +19,23 @@
 //! # What it exposes, and the consent it inherits
 //!
 //! Three read-only tools over the existing SQLCipher + FTS5 index:
-//! `search_meetings`, `get_meeting`, `recent_meetings`. The server reads the
-//! encrypted library locally and never writes to it — but whatever the agent
+//! `search_meetings`, `get_meeting`, `recent_meetings`. Whatever the agent
 //! retrieves flows to *that agent's* model, which is the user's choice in
 //! configuring it. The reading is local; the onward egress is the agent's.
+//!
+//! # The one write, and who gets it
+//!
+//! A plain `fotwd mcp` never writes to the library. Started with `--client`
+//! (which only Talk does, #372 D11), it also offers `save_summary`: append a
+//! new current summary version, provider [`AGENT_SESSION_PROVIDER`]. That is
+//! the only write there is. No tool sends email, edits a transcript, deletes
+//! anything or changes a setting, so text injected into a meeting cannot do
+//! those things *through this server*. It says nothing about the agent's
+//! other tools.
 
 use std::io::{BufRead, Write};
 
-use fotw_store::{Db, SearchQuery};
+use fotw_store::{AGENT_SESSION_PROVIDER, Db, NewSummary, SearchQuery};
 use serde_json::{Value, json};
 
 /// The MCP protocol version this server defaults to when a client does not
@@ -34,16 +43,69 @@ use serde_json::{Value, json};
 /// keeps the handshake compatible across the protocol's dated revisions.
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
 
+/// The largest summary `save_summary` accepts, in bytes of UTF-8.
+pub const MAX_SAVED_SUMMARY_BYTES: usize = 256 * 1024;
+
+/// The client names `--client` accepts; anything else is recorded as
+/// `unknown`, because the value lands in `summaries.model`.
+const KNOWN_CLIENTS: [&str; 2] = ["claude-code", "codex"];
+
+/// `fotwd mcp [dir] [--client <name>]`, parsed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpArgs {
+    /// The sessions directory, when one was given.
+    pub dir: Option<String>,
+    /// The Talk client, when `--client` was given: one of `claude-code`,
+    /// `codex`, or `unknown`. `None` means a plain, read-only server.
+    pub client: Option<String>,
+}
+
+/// Parse the arguments after `mcp`.
+///
+/// `--client` takes a value, so the value is never mistaken for the
+/// positional library directory. A bare `--client`, or a name not in the
+/// allowlist, still opts in to `save_summary` but is recorded as `unknown`.
+#[must_use]
+pub fn parse_args(args: &[String]) -> McpArgs {
+    let mut dir = None;
+    let mut client = None;
+    let mut it = args.iter().peekable();
+    while let Some(a) = it.next() {
+        if a == "--client" {
+            let value = it.next_if(|v| !v.starts_with("--"));
+            let name = value
+                .map(String::as_str)
+                .filter(|v| KNOWN_CLIENTS.contains(v))
+                .unwrap_or("unknown");
+            client = Some(name.to_owned());
+        } else if a.starts_with("--") {
+            continue;
+        } else if dir.is_none() {
+            dir = Some(a.clone());
+        }
+    }
+    McpArgs { dir, client }
+}
+
 /// The library-backed MCP server.
 pub struct Server {
     db: Db,
+    /// Set when started by Talk; enables `save_summary`.
+    client: Option<String>,
 }
 
 impl Server {
-    /// A server over an open library.
+    /// A read-only server over an open library.
     #[must_use]
     pub fn new(db: Db) -> Self {
-        Self { db }
+        Self { db, client: None }
+    }
+
+    /// Enable `save_summary`, recording `client` as the summary's model.
+    #[must_use]
+    pub fn with_client(mut self, client: Option<String>) -> Self {
+        self.client = client;
+        self
     }
 
     /// Serve the stdio transport until stdin closes.
@@ -105,7 +167,7 @@ impl Server {
 
         match method {
             "initialize" => Some(result_response(&id, self.initialize(&params))),
-            "tools/list" => Some(result_response(&id, Self::tools_list())),
+            "tools/list" => Some(result_response(&id, self.tools_list())),
             "tools/call" => match self.tools_call(&params) {
                 Ok(result) => Some(result_response(&id, result)),
                 Err((code, message)) => Some(error_response(&id, code, &message)),
@@ -131,7 +193,29 @@ impl Server {
         })
     }
 
-    fn tools_list() -> Value {
+    fn tools_list(&self) -> Value {
+        let mut list = Self::read_tools();
+        if self.client.is_some() {
+            list["tools"].as_array_mut().expect("tools is an array").push(json!({
+                "name": "save_summary",
+                "description": "Save a new version of this meeting's summary as Markdown. It \
+                                becomes the current summary the user sees and emails; older \
+                                versions are kept. Show the user the new text and call this \
+                                only after they approve it.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "meeting_id": { "type": "string", "description": "The meeting's id." },
+                        "body_md": { "type": "string", "description": "The full new summary, Markdown." }
+                    },
+                    "required": ["meeting_id", "body_md"]
+                }
+            }));
+        }
+        list
+    }
+
+    fn read_tools() -> Value {
         json!({
             "tools": [
                 {
@@ -187,6 +271,7 @@ impl Server {
             "search_meetings" => self.tool_search(&args),
             "get_meeting" => self.tool_get_meeting(&args),
             "recent_meetings" => self.tool_recent(&args),
+            "save_summary" if self.client.is_some() => self.tool_save_summary(&args),
             other => return Err((-32602, format!("unknown tool `{other}`"))),
         };
 
@@ -258,6 +343,52 @@ impl Server {
             // A missing meeting is a tool-level "no", not a crash.
             Err(_) => Err(format!("no meeting with id `{id}`")),
         }
+    }
+
+    fn tool_save_summary(&mut self, args: &Value) -> Result<String, String> {
+        let id = args
+            .get("meeting_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "save_summary needs a `meeting_id`".to_owned())?;
+        let body = args
+            .get("body_md")
+            .and_then(Value::as_str)
+            .filter(|b| !b.trim().is_empty())
+            .ok_or_else(|| "save_summary needs a non-empty `body_md`".to_owned())?;
+        if body.len() > MAX_SAVED_SUMMARY_BYTES {
+            return Err(format!(
+                "the summary is over {MAX_SAVED_SUMMARY_BYTES} bytes; shorten it"
+            ));
+        }
+        let mut meetings = self.db.meetings();
+        if meetings.get(id).is_err() {
+            return Err(format!("no meeting with id `{id}`"));
+        }
+        let transcript_id = meetings.primary_transcript_id(id).ok().flatten();
+        let saved = meetings
+            .insert_summary(
+                id,
+                NewSummary {
+                    transcript_id,
+                    provider: AGENT_SESSION_PROVIDER.to_owned(),
+                    model: self.client.clone().unwrap_or_else(|| "unknown".to_owned()),
+                    prompt_hash: String::new(),
+                    body_md: body.to_owned(),
+                    coverage: None,
+                    input_tokens: None,
+                    output_tokens: None,
+                    cost_micros: None,
+                    template_id: None,
+                    origin_device_id: "local".to_owned(),
+                },
+            )
+            // Busy past the 5 s timeout, or any other store failure: a plain
+            // "try again", never the store's own text.
+            .map_err(|_| {
+                "the library could not save the summary right now; try again".to_owned()
+            })?;
+        Ok(json!({ "summary_id": saved.id, "version": saved.version }).to_string())
     }
 
     fn tool_recent(&mut self, args: &Value) -> Result<String, String> {
@@ -396,6 +527,179 @@ mod tests {
                 .is_none(),
             "a message with no id expects no reply"
         );
+    }
+
+    fn tool_names(s: &mut Server) -> Vec<String> {
+        let resp = call(s, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
+        resp["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn talk_server() -> (Server, String) {
+        let (s, id) = server_with_a_meeting();
+        (s.with_client(Some("codex".to_owned())), id)
+    }
+
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|a| (*a).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_client_flag_is_not_mistaken_for_the_library_dir() {
+        let a = parse_args(&args(&["--client", "codex"]));
+        assert_eq!(a.dir, None, "`codex` is the flag's value, not a dir");
+        assert_eq!(a.client.as_deref(), Some("codex"));
+
+        let a = parse_args(&args(&["/lib/sessions", "--client", "claude-code"]));
+        assert_eq!(a.dir.as_deref(), Some("/lib/sessions"));
+        assert_eq!(a.client.as_deref(), Some("claude-code"));
+
+        let a = parse_args(&args(&["--client", "claude-code", "/lib/sessions"]));
+        assert_eq!(a.dir.as_deref(), Some("/lib/sessions"));
+
+        let a = parse_args(&args(&[]));
+        assert_eq!((a.dir, a.client), (None, None));
+    }
+
+    #[test]
+    fn an_unrecognised_client_is_recorded_as_unknown() {
+        assert_eq!(
+            parse_args(&args(&["--client", "evil; rm -rf"]))
+                .client
+                .as_deref(),
+            Some("unknown")
+        );
+        assert_eq!(
+            parse_args(&args(&["--client"])).client.as_deref(),
+            Some("unknown"),
+            "a bare flag still opts in, with no name to trust"
+        );
+    }
+
+    #[test]
+    fn save_summary_is_offered_only_to_a_talk_session() {
+        let (mut plain, _) = server_with_a_meeting();
+        assert!(!tool_names(&mut plain).contains(&"save_summary".to_owned()));
+        let resp = call(
+            &mut plain,
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                   "params":{"name":"save_summary","arguments":{"meeting_id":"x","body_md":"y"}}}),
+        );
+        assert_eq!(
+            resp["error"]["code"], -32602,
+            "not a tool of a plain server"
+        );
+
+        let (mut talk, _) = talk_server();
+        assert_eq!(
+            tool_names(&mut talk),
+            [
+                "search_meetings",
+                "get_meeting",
+                "recent_meetings",
+                "save_summary"
+            ]
+        );
+    }
+
+    #[test]
+    fn save_summary_appends_a_current_version_and_keeps_the_old_one() {
+        let (mut s, id) = talk_server();
+        let first =
+            s.db.meetings()
+                .insert_summary(
+                    &id,
+                    fotw_store::NewSummary {
+                        transcript_id: None,
+                        provider: "claude-cli".into(),
+                        model: "m".into(),
+                        prompt_hash: "h".into(),
+                        body_md: "Generated".into(),
+                        coverage: None,
+                        input_tokens: None,
+                        output_tokens: None,
+                        cost_micros: None,
+                        template_id: None,
+                        origin_device_id: "local".into(),
+                    },
+                )
+                .unwrap();
+
+        let (text, is_error) = tool_text(
+            &mut s,
+            "save_summary",
+            json!({"meeting_id": id, "body_md": "## Summary\nSteered."}),
+        );
+        assert!(!is_error, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["version"], 2);
+
+        let current = s.db.meetings().current_summary(&id).unwrap().unwrap();
+        assert_eq!(v["summary_id"], current.id.as_str());
+        assert_eq!(current.body_md, "## Summary\nSteered.");
+        assert_eq!(current.provider, fotw_store::AGENT_SESSION_PROVIDER);
+        assert_eq!(current.model, "codex");
+        assert_eq!(current.origin_device_id, "local");
+        let primary = s.db.meetings().primary_transcript_id(&id).unwrap();
+        assert_eq!(current.transcript_id, primary);
+
+        let versions = s.db.meetings().summary_versions(&id).unwrap();
+        assert_eq!(versions.len(), 2, "the old version is kept");
+        assert!(versions.iter().any(|v| v.id == first.id && !v.is_current));
+    }
+
+    #[test]
+    fn save_summary_without_a_primary_transcript_still_saves() {
+        let mut db = Db::open_in_memory(&DbKey::from_bytes([0x02; 32])).unwrap();
+        let id = db
+            .meetings()
+            .create(NewMeeting::new("dev-1", "UTC").title("No transcript"))
+            .unwrap();
+        let mut s = Server::new(db).with_client(Some("claude-code".to_owned()));
+        let (text, is_error) = tool_text(
+            &mut s,
+            "save_summary",
+            json!({"meeting_id": id, "body_md": "Notes."}),
+        );
+        assert!(!is_error, "{text}");
+        let current = s.db.meetings().current_summary(&id).unwrap().unwrap();
+        assert_eq!(current.transcript_id, None);
+    }
+
+    #[test]
+    fn save_summary_refuses_bad_input_as_tool_errors() {
+        let (mut s, id) = talk_server();
+        let too_big = "x".repeat(MAX_SAVED_SUMMARY_BYTES + 1);
+        for (args, why) in [
+            (json!({"meeting_id": id, "body_md": "   "}), "empty body"),
+            (
+                json!({"meeting_id": id, "body_md": too_big}),
+                "oversized body",
+            ),
+            (
+                json!({"meeting_id": "nope", "body_md": "x"}),
+                "unknown meeting",
+            ),
+            (json!({"body_md": "x"}), "no meeting id"),
+        ] {
+            let (_, is_error) = tool_text(&mut s, "save_summary", args);
+            assert!(is_error, "{why} must be an isError result");
+        }
+        assert!(
+            s.db.meetings().current_summary(&id).unwrap().is_none(),
+            "nothing was written"
+        );
+        let at_limit = "x".repeat(MAX_SAVED_SUMMARY_BYTES);
+        let (_, is_error) = tool_text(
+            &mut s,
+            "save_summary",
+            json!({"meeting_id": id, "body_md": at_limit}),
+        );
+        assert!(!is_error, "exactly the limit is allowed");
     }
 
     #[test]
