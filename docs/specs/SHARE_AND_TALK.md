@@ -73,9 +73,10 @@ response arrives, the composer disables both buttons.
   instance). It is keyed on the `MailConfig` value and lives 10 minutes, the
   same TTL as `PREFLIGHT_TTL_MS`. Failures are not cached. A change to the
   profile or binary misses the key, so the check runs again.
-- *When:* the draft route uses the cache. `POST /share` re-runs the check if
-  the cache is empty or expired. The address it uses is the one sent as
-  `--from`.
+- *When:* the draft route uses the cache. A real (non-dry-run) `POST /share`
+  **always** re-runs the check, never trusting the cache, and refreshes the
+  cache with the result. The address that fresh check returns is the one
+  sent as `--from`.
 - If Share's sender differs from Release's stored `verified_sender` (for
   example after re-auth as another account), Release pauses with
   `sender_changed` on its own, and Share sends as the new account. That is
@@ -236,9 +237,11 @@ holds the request until done (up to the 120 s `gws` limit):
    `sending`. The route logs `share: state write failed` and returns the send
    result anyway.
 
-Whatever the result, the composer stays open. After `failed` it mints a new
-token, keeps the body, and enables Send again. After `unknown` it keeps Send
-disabled and offers **Copy body**.
+After `sent`, the composer **closes** and the history list refreshes. Any
+later send opens a new composer with a new token, so a successful send's
+token is never reused. After `failed`, the composer stays open, mints a new
+token, keeps the body, and enables Send again. After `unknown`, it stays open
+with Send disabled and offers **Copy body**.
 
 *Startup sweep, daemon only:* at daemon start (never in `fotwd mcp` or any
 other CLI), any `sending` row becomes `unknown` and **all** of
@@ -346,8 +349,9 @@ into the command.** The route is
    - `current_exe()` must sit inside an `.app` bundle's `Contents/MacOS/`,
      otherwise `409 not_bundled`. An unbundled binary would re-prompt the
      keychain from the MCP child;
-   - `<fotwd>` and `<data root>` must contain none of `'` `"` `\` or control
-     characters, otherwise `400 unsupported_path`. This refusal is what lets
+   - `<fotwd>`, `<data root>` and `<sessions dir>` (which can sit outside the
+     data root for a non-default library) must contain none of `'` `"` `\`
+     or control characters, otherwise `400 unsupported_path`. This refusal is what lets
      the code below be plain single-quoting.
 2. *Write the workspace* with `write_workspace()`. It is atomic (temp file then
    rename) and builds the JSON with `serde_json`:

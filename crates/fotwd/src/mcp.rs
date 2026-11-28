@@ -365,7 +365,11 @@ impl Server {
         if meetings.get(id).is_err() {
             return Err(format!("no meeting with id `{id}`"));
         }
-        let transcript_id = meetings.primary_transcript_id(id).ok().flatten();
+        // `Ok(None)` is a meeting with no primary transcript, which may still
+        // be summarised; a store error is a "try again", not a missing link.
+        let transcript_id = meetings.primary_transcript_id(id).map_err(|_| {
+            "the library could not save the summary right now; try again".to_owned()
+        })?;
         let saved = meetings
             .insert_summary(
                 id,
