@@ -28,7 +28,7 @@ for what is available to try, what remains unverified, and how to keep a rollbac
 - **Live transcription.** Both streams are transcribed while you record and the transcript appears in the dashboard as it arrives: by Deepgram with your key, or on this Mac with whisper.cpp after `fotwd stt local`, in which case no audio leaves the machine. With neither, the meeting is still recorded, just not transcribed.
 - **An encrypted, searchable library.** SQLCipher, with full-text search over titles, transcripts, notes and summaries. Its key lives in the macOS keychain, behind a mandatory [Recovery Key](#your-recovery-key).
 - **Summaries.** Each finished meeting gets a title, a summary that cites transcript segments, and action items whose evidence is checked before they are kept. Templates are Markdown files; `fotwd templates install` copies the built-in ones to `~/.flyonthewall/templates` for you to edit.
-- **Exports.** `fotwd export <id>` writes one meeting as Markdown, text or JSON. `fotwd export-all <dest> --yes-plaintext` writes a lossless archive of the whole library that `fotwd import` reads back. `fotwd export-okf <dest>` writes a folder of Markdown an agent can index. All of them are plain text. Markdown and text exports include the primary transcript's recorded engine history on the original recording clock, with explicit unknown history for older transcripts.
+- **Exports.** `fotwd export <id>` writes one meeting as Markdown, text or JSON. `fotwd export-all <dest> --yes-plaintext` writes a lossless archive of the whole library that `fotwd import` reads back. If an export is interrupted or fails, rerun it with `--resume`. Treat the archive as incomplete until export succeeds, even if `library.json` is present. `fotwd export-okf <dest>` writes a folder of Markdown an agent can index. All of them are plain text. Markdown and text exports include the primary transcript's recorded engine history on the original recording clock, with explicit unknown history for older transcripts.
 - **An MCP server.** `fotwd mcp` gives a local agent (Claude Desktop, Cursor and others) three read-only tools over the library, on stdio.
 - **GitHub export**, off by default: commits meetings as Markdown to a repository you choose, using your own `gh` login.
 - **Attendee release**, off by default: emails a reviewed copy of a meeting (summary, decisions, action items and a cleaned transcript) to its invitees in domains you allow, through your own `gws` login. A model review of the exact email runs first, and in the default approval mode you approve each one. See [docs/ATTENDEE_RELEASE.md](docs/ATTENDEE_RELEASE.md).
@@ -108,7 +108,9 @@ There are no prebuilt or signed releases yet. The only way to run FlyOnTheWall i
 - [rustup](https://rustup.rs). The toolchain version is pinned by `rust-toolchain.toml`.
 - [just](https://github.com/casey/just), for example `brew install just`.
 - cmake, for example `brew install cmake`.
-- Node 18 or newer, only for the dashboard's UI tests (`just test`, `just ci`).
+- Node 18 or newer for the dashboard UI tests.
+- Python 3.9 or later for the speech-evaluation tests.
+- Swift 6.0 or later for the macOS model-free speech protocol and helper checks.
 - Optional: [cargo-deny](https://github.com/EmbarkStudios/cargo-deny), to run CI's license, ban and source checks locally with `cargo deny check licenses bans sources`.
 
 ### Build and check
@@ -117,8 +119,10 @@ There are no prebuilt or signed releases yet. The only way to run FlyOnTheWall i
 git clone https://github.com/nolanmak/FlyOnTheWall.git
 cd FlyOnTheWall
 rustup toolchain install 1.95.0   # the version pinned in rust-toolchain.toml
-just ci                           # fmt, clippy, tests, cargo-deny and the platform-seam checks
+just ci                           # core checks for your platform and the standalone lockfile
 ```
+
+See [Building and testing](CONTRIBUTING.md#building-and-testing) for the local recipes and additional hosted checks.
 
 ## First run
 

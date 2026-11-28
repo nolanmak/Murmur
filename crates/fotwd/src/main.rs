@@ -954,9 +954,17 @@ async fn record(root: PathBuf, seconds: u64, acknowledged: bool) -> ExitCode {
             let data_root = data_root_of(&root);
             let mut archived = None;
             let mut persisted_id = None;
-            match open_db(&root) {
+            // The session's capture lease is held until the meeting is saved,
+            // so a daemon's start-up recovery cannot index it first.
+            let library = open_db(&root).map(|mut db| {
+                let saved =
+                    persist::persist_session_linked(&mut db, &outcome, &default_title(), None);
+                (db, saved)
+            });
+            outcome.capture_lease.release();
+            match library {
                 Err(e) => eprintln!("  ! could not open the library: {e}"),
-                Ok(mut db) => match persist::persist_session(&mut db, &outcome, &default_title()) {
+                Ok((mut db, saved)) => match saved {
                     Err(e) => eprintln!("  ! could not add to the library: {e}"),
                     Ok(id) => {
                         println!("  meeting    : {id}");
@@ -991,6 +999,11 @@ async fn record(root: PathBuf, seconds: u64, acknowledged: bool) -> ExitCode {
                         }
                     }
                 },
+            }
+
+            if persisted_id.is_none() {
+                eprintln!("    Recording files remain at {}", outcome.dir.display());
+                return ExitCode::FAILURE;
             }
 
             // Enrichment (#67/#68): title, summary, action items — derived
@@ -2225,7 +2238,7 @@ async fn stt_test(
     use std::time::Instant;
 
     use fotw_pipeline::resample::{Downmixer, Resampler16k};
-    use fotw_stt::{LocalStream, LocalStreamConfig, Source, StreamEvent, WhisperEngine};
+    use fotw_stt::{LocalStream, LocalStreamConfig, Source, WhisperEngine};
 
     let audio = match fotw_audio::wav::read(wav) {
         Ok(a) => a,
@@ -2280,21 +2293,7 @@ async fn stt_test(
     for piece in pcm.chunks(320) {
         stream.write(piece);
     }
-    let mut lines = 0usize;
-    let print = async {
-        while let Some(event) = events.recv().await {
-            match event {
-                StreamEvent::Final(seg) => {
-                    lines += 1;
-                    let s = seg.start_ms / 1_000;
-                    println!("  [{:02}:{:02}] {}", s / 60, s % 60, seg.text);
-                }
-                StreamEvent::Error(e) => eprintln!("  ! {e}"),
-                _ => {}
-            }
-        }
-    };
-    let (_, ()) = tokio::join!(stream.close(), print);
+    let (lines, status) = finish_stt_test(stream.close(), &mut events).await;
 
     let seconds = pcm.len() as f64 / 16_000.0;
     let took = started.elapsed().as_secs_f64();
@@ -2303,10 +2302,45 @@ async fn stt_test(
         "  {lines} line(s) from {seconds:.1}s of audio in {took:.1}s ({:.1}x real time)",
         seconds / took.max(0.001)
     );
-    if lines == 0 {
+    if status != ExitCode::SUCCESS {
+        eprintln!("  ! transcription diagnostic incomplete");
+    } else if lines == 0 {
         println!("  (nothing recognized: is there speech in the file, and is it loud enough?)");
     }
-    ExitCode::SUCCESS
+    status
+}
+
+#[cfg(any(target_os = "macos", test))]
+async fn finish_stt_test(
+    close: impl std::future::Future<Output = Result<(), fotw_stt::SttError>>,
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<fotw_stt::StreamEvent>,
+) -> (usize, ExitCode) {
+    use fotw_stt::StreamEvent;
+
+    // A successful close acknowledges all final events. If close failed,
+    // drain what is buffered without waiting on a potentially stuck worker.
+    let mut status = ExitCode::SUCCESS;
+    if let Err(error) = close.await {
+        eprintln!("  ! could not complete transcription: {error}");
+        status = ExitCode::FAILURE;
+    }
+    events.close();
+    let mut lines = 0;
+    while let Some(event) = events.recv().await {
+        match event {
+            StreamEvent::Final(seg) => {
+                lines += 1;
+                let s = seg.start_ms / 1_000;
+                println!("  [{:02}:{:02}] {}", s / 60, s % 60, seg.text);
+            }
+            StreamEvent::Error(e) => {
+                eprintln!("  ! {e}");
+                status = ExitCode::FAILURE;
+            }
+            _ => {}
+        }
+    }
+    (lines, status)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -2581,14 +2615,9 @@ async fn summarize_command(root: PathBuf, meeting_id: String, slug: Option<Strin
             return ExitCode::FAILURE;
         }
     };
-    let title = db
-        .meetings()
-        .get(&meeting_id)
-        .map(|m| m.title)
-        .unwrap_or_default();
     let template = match &slug {
         Some(s) => match set.get(s) {
-            Some(t) => t.clone(),
+            Some(t) => t.into(),
             None => {
                 eprintln!(
                     "fotwd: no template `{s}` in {}",
@@ -2606,17 +2635,22 @@ async fn summarize_command(root: PathBuf, meeting_id: String, slug: Option<Strin
         },
         // The divergence from Granola worth shipping: a template can claim a
         // calendar-event-title pattern and become the default for it.
-        None => match set.for_event_title(&title) {
-            Some(t) => t.clone(),
-            None => {
+        None => match fotwd::summarize::SelectedTemplate::for_title(&mut db, &meeting_id, &set) {
+            Ok(Some(t)) => t,
+            Ok(None) => {
                 eprintln!("fotwd: no templates are installed — run `fotwd templates install`");
+                return ExitCode::FAILURE;
+            }
+            Err(e) => {
+                eprintln!("fotwd: {e}");
                 return ExitCode::FAILURE;
             }
         },
     };
-    println!("  template   : {} ({})", template.name, template.slug);
+    let selected = template.template();
+    println!("  template   : {} ({})", selected.name, selected.slug);
 
-    match fotwd::summarize::summarize_meeting_manually(&mut db, store, &meeting_id, &template).await
+    match fotwd::summarize::summarize_meeting_manually(&mut db, store, &meeting_id, template).await
     {
         Ok(fotwd::summarize::ManualSummary {
             outcome: out,
@@ -2669,5 +2703,87 @@ async fn summarize_command(root: PathBuf, meeting_id: String, slug: Option<Strin
             eprintln!("fotwd: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod stt_test_status {
+    use super::finish_stt_test;
+    use fotw_stt::{StreamEvent, SttError, SttErrorClass};
+    use std::{future::ready, process::ExitCode};
+
+    fn error() -> SttError {
+        SttError::new(
+            SttErrorClass::Server,
+            "fixture",
+            "synthetic inference failure",
+        )
+    }
+
+    #[tokio::test]
+    async fn stream_error_fails_even_when_close_succeeds() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(StreamEvent::Error(error())).unwrap();
+        assert_eq!(
+            finish_stt_test(ready(Ok(())), &mut rx).await.1,
+            ExitCode::FAILURE
+        );
+    }
+
+    #[tokio::test]
+    async fn close_error_fails_without_a_stream_error() {
+        let (_tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        assert_eq!(
+            finish_stt_test(ready(Err(error())), &mut rx).await.1,
+            ExitCode::FAILURE
+        );
+    }
+
+    #[tokio::test]
+    async fn silence_succeeds_when_the_stream_closes_cleanly() {
+        let (_tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        assert_eq!(
+            finish_stt_test(ready(Ok(())), &mut rx).await,
+            (0, ExitCode::SUCCESS)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_overrun_fails_even_while_the_worker_is_blocked() {
+        use fotw_stt::{LocalStream, LocalStreamConfig, Recognizer, RecognizerFactory, Source};
+        use std::sync::{Arc, Barrier};
+
+        struct BlockedFactory(Arc<Barrier>);
+
+        impl RecognizerFactory for BlockedFactory {
+            fn model(&self) -> &str {
+                "fixture"
+            }
+
+            fn language(&self) -> Option<&str> {
+                None
+            }
+
+            fn create(&self) -> Result<Box<dyn Recognizer>, SttError> {
+                self.0.wait();
+                Err(error())
+            }
+        }
+
+        let release = Arc::new(Barrier::new(2));
+        let (stream, mut rx) = LocalStream::open(
+            LocalStreamConfig::new("fixture", Source::System),
+            Arc::new(BlockedFactory(release.clone())),
+        );
+        for _ in 0..(61 * 50) {
+            stream.write(&[0; 320]);
+        }
+        let status = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            finish_stt_test(stream.close(), &mut rx),
+        )
+        .await;
+        release.wait();
+        assert_eq!(status.unwrap().1, ExitCode::FAILURE);
     }
 }
