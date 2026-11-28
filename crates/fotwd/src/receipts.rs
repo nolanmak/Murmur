@@ -12,19 +12,23 @@ pub(crate) fn update<T: Serialize + DeserializeOwned>(
     key: &str,
     apply: impl FnOnce(&mut HashMap<String, T>) -> bool,
 ) -> Result<()> {
-    db.update_setting(key, |current| {
+    // `Db::update_setting` (from #360) holds the writer lock across the read,
+    // this callback and the write; its errors are strings.
+    db.update_setting(key, |_, current| {
         let mut entries = current
+            .as_deref()
             .and_then(|value| serde_json::from_str(value).ok())
             .unwrap_or_default();
         #[cfg(test)]
         tests::after_read();
         if !apply(&mut entries) {
-            return Ok(None);
+            return Ok((None, ()));
         }
         serde_json::to_string(&entries)
-            .map(Some)
-            .map_err(|error| StoreError::InvalidArgument(error.to_string()))
+            .map(|json| (Some(json), ()))
+            .map_err(|error| error.to_string())
     })
+    .map_err(StoreError::InvalidArgument)
 }
 
 /// Synthetic fixtures and scheduling hooks for the receipt writers.
