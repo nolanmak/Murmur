@@ -320,6 +320,8 @@ pub fn send_one(
             message_id,
         },
         Err(MailError::SpawnFailed) => SendOutcome::GwsUnavailable,
+        #[cfg(windows)]
+        Err(MailError::UnsupportedOnWindows) => SendOutcome::GwsUnavailable,
         Err(MailError::Refused { http_status }) => SendOutcome::SendRefused { http_status },
         Err(error) => SendOutcome::OutcomeUnknown { error },
     };
@@ -526,6 +528,7 @@ impl Drop for TempAttachment {
 
 /// Write `bytes` to `<library>/release-tmp/<meeting_id>/<name>`, directories
 /// 0700 and file 0600.
+#[cfg(unix)]
 pub(crate) fn write_attachment(
     library: &Path,
     meeting_id: &str,
@@ -574,6 +577,21 @@ pub(crate) fn write_attachment(
     Ok(temp)
 }
 
+#[cfg(windows)]
+pub(crate) fn write_attachment(
+    _: &Path,
+    _: &str,
+    _: &str,
+    _: &[u8],
+) -> std::io::Result<TempAttachment> {
+    // The standard library cannot enforce owner-only access to this file
+    // on Windows. Refuse before opening any path.
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "private attendee release attachments are not supported on Windows yet",
+    ))
+}
+
 /// Remove the whole `release-tmp` directory; run at daemon start.
 ///
 /// # Errors
@@ -596,6 +614,7 @@ pub fn sweep_temp(library: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
     use std::sync::Mutex;
 
@@ -610,14 +629,19 @@ mod tests {
 
     #[derive(Debug, Clone)]
     struct Sent {
+        #[cfg(unix)]
         from: String,
         to: Vec<String>,
         subject: String,
         body: String,
         attachment: Option<PathBuf>,
+        #[cfg(unix)]
         attachment_existed: bool,
+        #[cfg(unix)]
         attachment_mode: Option<u32>,
+        #[cfg(unix)]
         dir_mode: Option<u32>,
+        #[cfg(unix)]
         attachment_bytes: Option<Vec<u8>>,
     }
 
@@ -639,20 +663,27 @@ mod tests {
             _config: &MailConfig,
             m: &MailMessage<'_>,
         ) -> Result<Option<String>, MailError> {
+            #[cfg(unix)]
             let meta = m.attachment.and_then(|p| std::fs::metadata(p).ok());
+            #[cfg(unix)]
             let dir_meta = m
                 .attachment
                 .and_then(|p| p.parent())
                 .and_then(|d| std::fs::metadata(d).ok());
             self.sent.lock().unwrap().push(Sent {
+                #[cfg(unix)]
                 from: m.from.to_owned(),
                 to: m.to.to_vec(),
                 subject: m.subject.to_owned(),
                 body: m.body.to_owned(),
                 attachment: m.attachment.map(Path::to_path_buf),
+                #[cfg(unix)]
                 attachment_existed: meta.is_some(),
+                #[cfg(unix)]
                 attachment_mode: meta.map(|x| x.permissions().mode() & 0o777),
+                #[cfg(unix)]
                 dir_mode: dir_meta.map(|x| x.permissions().mode() & 0o777),
+                #[cfg(unix)]
                 attachment_bytes: m.attachment.and_then(|p| std::fs::read(p).ok()),
             });
             let mut answers = self.answers.lock().unwrap();
@@ -747,6 +778,7 @@ mod tests {
     // ---------- send_one outcomes ----------
 
     #[test]
+    #[cfg(unix)]
     fn exit_zero_sends_to_the_refiltered_list_and_records_the_id() {
         let lib = tempfile::tempdir().unwrap();
         let mail = FakeMail::answering(Ok(Some("18c0ffee".to_owned())));
@@ -788,6 +820,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_lost_compare_and_set_sends_nothing_and_changes_nothing() {
         let lib = tempfile::tempdir().unwrap();
         let mail = FakeMail::default();
@@ -800,8 +833,10 @@ mod tests {
     }
 
     /// A row deleted while `gws` ran: the claim wins, the settle finds nothing.
+    #[cfg(unix)]
     struct VanishingStore;
 
+    #[cfg(unix)]
     impl SendStore for VanishingStore {
         fn claim_sending(&self, _: &str) -> Result<bool, StoreError> {
             Ok(true)
@@ -812,6 +847,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_send_whose_row_vanished_still_reports_what_gws_did() {
         let lib = tempfile::tempdir().unwrap();
         let mail = FakeMail::answering(Ok(None));
@@ -831,6 +867,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_spawn_failure_returns_the_row_to_scheduled_and_pauses() {
         let lib = tempfile::tempdir().unwrap();
         let mail = FakeMail::answering(Err(MailError::SpawnFailed));
@@ -842,6 +879,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_recognised_rejection_holds_the_row() {
         let lib = tempfile::tempdir().unwrap();
         let mail = FakeMail::answering(Err(MailError::Refused { http_status: 400 }));
@@ -854,6 +892,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_timeout_or_unrecognised_error_needs_review_as_outcome_unknown() {
         for error in [
             MailError::Timeout,
@@ -922,6 +961,7 @@ mod tests {
     // ---------- temp files ----------
 
     #[test]
+    #[cfg(unix)]
     fn the_attachment_is_a_private_temp_file_with_the_release_name_removed_after() {
         let lib = tempfile::tempdir().unwrap();
         let mail = FakeMail::default();
@@ -946,6 +986,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn the_temp_file_is_removed_after_a_failed_call_too() {
         let lib = tempfile::tempdir().unwrap();
         let mail = FakeMail::answering(Err(MailError::Timeout));
@@ -953,6 +994,20 @@ mod tests {
         send_one(&mail, &store, &pass(), lib.path(), &allowed(), &row()).unwrap();
         assert!(mail.sent()[0].attachment_existed);
         assert!(!lib.path().join(TEMP_DIR).join(row().meeting_id).exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_send_with_preflight_refuses_to_write_a_temp_attachment() -> std::io::Result<()> {
+        let lib = tempfile::tempdir()?;
+        let mail = FakeMail::default();
+        let store = FakeStore::new("scheduled");
+        let result = send_one(&mail, &store, &pass(), lib.path(), &allowed(), &row());
+        assert!(matches!(result, Err(SendError::TempFile)));
+        assert_eq!(store.state(), "scheduled");
+        assert!(!lib.path().join(TEMP_DIR).try_exists()?);
+        assert!(mail.sent().is_empty());
+        Ok(())
     }
 
     #[test]
@@ -1223,6 +1278,8 @@ mod tests {
         for file in &files {
             let source = std::fs::read_to_string(file).unwrap();
             let rel = file.strip_prefix(root).unwrap().display().to_string();
+            #[cfg(windows)]
+            let rel = rel.replace('\\', "/");
             calls.extend(guarded_calls(&rel, &source));
         }
         calls.sort();
