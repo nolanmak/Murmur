@@ -51,7 +51,17 @@ fn speak_refuses_bad_input_before_playback() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("speed"));
     let out = murmur(&["speak"], "   ", home.path());
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("1–12000"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("empty"));
+}
+
+#[test]
+fn piped_speech_text_is_read_in_full() {
+    // #123: no 64 KB stdin limit.
+    let text = "x".repeat(200 * 1024);
+    assert_eq!(
+        murmur::agent::cli::read_text(std::io::Cursor::new(text.clone())).unwrap(),
+        text
+    );
 }
 
 #[test]

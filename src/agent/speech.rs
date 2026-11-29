@@ -8,9 +8,11 @@ use std::{
     time::Duration,
 };
 
-pub const MAX_TEXT: usize = 12000;
 /// Deepgram Aura rejects longer request text.
 pub const DEEPGRAM_CHUNK: usize = 1900;
+/// About four minutes of `say` at normal speed: each process stays well
+/// under the playback deadline and a stop takes effect between chunks.
+pub const SYSTEM_CHUNK: usize = 4000;
 pub const SPEEDS: [f32; 6] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 pub const DEEPGRAM: &str = "https://api.deepgram.com";
 const MAX_AUDIO: usize = 24 * 1024 * 1024;
@@ -119,8 +121,8 @@ impl Engine {
 
 pub fn validate_text(text: &str) -> Result<&str, String> {
     let text = text.trim();
-    if text.is_empty() || text.chars().count() > MAX_TEXT {
-        return Err(format!("Speech text must contain 1–{MAX_TEXT} characters"));
+    if text.is_empty() {
+        return Err("Speech text must not be empty".into());
     }
     Ok(text)
 }
@@ -133,62 +135,64 @@ pub fn speed(value: f64) -> Result<f32, String> {
         .ok_or_else(|| "Use a speed of 0.75, 1, 1.25, 1.5, 1.75 or 2".into())
 }
 
-/// Splits at sentence ends (then whitespace) so no part exceeds `max` chars.
+/// Splits at sentence ends (then whitespace, then inside overlong words) so
+/// no part exceeds `max` chars, packing short pieces together. One pass,
+/// linear in the text, since text length is uncapped (#123).
 pub fn chunks(text: &str, max: usize) -> Vec<String> {
-    let mut sentences = Vec::new();
-    let mut current = String::new();
+    let mut packer = Packer {
+        out: Vec::new(),
+        last: 0,
+        max,
+    };
+    let mut sentence = String::new();
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        current.push(c);
-        if matches!(c, '.' | '!' | '?' | '\n') && chars.peek().is_none_or(|n| n.is_whitespace()) {
-            sentences.push(std::mem::take(&mut current));
+        sentence.push(c);
+        let end =
+            matches!(c, '.' | '!' | '?' | '\n') && chars.peek().is_none_or(|n| n.is_whitespace());
+        if end || chars.peek().is_none() {
+            packer.sentence(std::mem::take(&mut sentence).trim());
         }
     }
-    sentences.push(current);
-    let mut out: Vec<String> = Vec::new();
-    let push = |piece: &str, out: &mut Vec<String>| {
-        let piece = piece.trim();
+    packer.out
+}
+
+struct Packer {
+    out: Vec<String>,
+    /// Characters in the last part.
+    last: usize,
+    max: usize,
+}
+impl Packer {
+    fn sentence(&mut self, sentence: &str) {
+        let len = sentence.chars().count();
+        if len <= self.max {
+            return self.push(sentence, len);
+        }
+        // A run-on sentence: split on whitespace, hard-split overlong words.
+        for word in sentence.split_whitespace() {
+            let chars: Vec<char> = word.chars().collect();
+            for piece in chars.chunks(self.max) {
+                self.push(&piece.iter().collect::<String>(), piece.len());
+            }
+        }
+    }
+    fn push(&mut self, piece: &str, len: usize) {
         if piece.is_empty() {
             return;
         }
-        match out.last_mut() {
-            Some(last) if last.chars().count() + 1 + piece.chars().count() <= max => {
+        match self.out.last_mut() {
+            Some(last) if self.last + 1 + len <= self.max => {
                 last.push(' ');
                 last.push_str(piece);
+                self.last += 1 + len;
             }
-            _ => out.push(piece.to_string()),
-        }
-    };
-    for sentence in sentences {
-        if sentence.trim().chars().count() <= max {
-            push(&sentence, &mut out);
-            continue;
-        }
-        // A run-on sentence: split on whitespace, hard-split overlong words.
-        let mut part = String::new();
-        for word in sentence.split_whitespace() {
-            let mut word = word.to_string();
-            while word.chars().count() > max {
-                let head: String = word.chars().take(max).collect();
-                word = word.chars().skip(max).collect();
-                if !part.is_empty() {
-                    out.push(std::mem::take(&mut part));
-                }
-                out.push(head);
+            _ => {
+                self.out.push(piece.to_string());
+                self.last = len;
             }
-            if !part.is_empty() && part.chars().count() + 1 + word.chars().count() > max {
-                out.push(std::mem::take(&mut part));
-            }
-            if !part.is_empty() {
-                part.push(' ');
-            }
-            part.push_str(&word);
-        }
-        if !part.is_empty() {
-            out.push(part);
         }
     }
-    out
 }
 
 /// Picks the voice. Offline-all and the system choice never resolve a key;
@@ -318,13 +322,21 @@ pub async fn speak(
     let speed = self::speed(speed as f64)?;
     match engine {
         Engine::System => {
-            let file = private_file(text.as_bytes(), "txt")?;
             let rate = ((SAY_RATE * speed).round() as u32).to_string();
-            player.play(
-                Path::new("/usr/bin/say"),
-                &["-r".into(), rate, "-f".into(), path_arg(file.path())],
-                file.path(),
-            )
+            for part in chunks(text, SYSTEM_CHUNK) {
+                let file = private_file(part.as_bytes(), "txt")?;
+                player.play(
+                    Path::new("/usr/bin/say"),
+                    &[
+                        "-r".into(),
+                        rate.clone(),
+                        "-f".into(),
+                        path_arg(file.path()),
+                    ],
+                    file.path(),
+                )?;
+            }
+            Ok(())
         }
         Engine::Deepgram { base, key, model } => {
             valid_model(model)?;

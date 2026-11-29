@@ -90,7 +90,9 @@ fn deepgram(base: &str) -> Engine {
 #[test]
 fn text_and_speed_are_validated_before_any_work() {
     assert!(speech::validate_text("   ").is_err());
-    assert!(speech::validate_text(&"a".repeat(12001)).is_err());
+    // #123: no total length cap; only empty text is refused.
+    let long = "word ".repeat(40_000);
+    assert_eq!(speech::validate_text(&long).unwrap(), long.trim());
     assert_eq!(speech::validate_text("  hi  ").unwrap(), "hi");
     for bad in [0.5, 2.5, 1.1, f64::NAN] {
         assert!(speech::speed(bad).is_err(), "{bad}");
@@ -128,6 +130,28 @@ fn long_text_is_chunked_at_sentence_boundaries_in_order() {
             .all(|p| p.chars().count() <= 20)
     );
     assert_eq!(speech::chunks("short", 2000), vec!["short".to_string()]);
+}
+
+#[test]
+fn chunking_huge_text_stays_linear() {
+    // #123: text is uncapped, so a long unbroken token or run-on must not
+    // make chunking quadratic.
+    for text in ["x".repeat(4_000_000), "ab ".repeat(1_500_000)] {
+        let started = std::time::Instant::now();
+        let parts = speech::chunks(&text, speech::DEEPGRAM_CHUNK);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(
+            parts
+                .iter()
+                .all(|p| p.chars().count() <= speech::DEEPGRAM_CHUNK)
+        );
+        let kept: usize = parts.iter().map(|p| p.replace(' ', "").len()).sum();
+        assert_eq!(kept, text.replace(' ', "").len());
+    }
 }
 
 #[test]
@@ -199,6 +223,29 @@ fn system_voice_reads_text_from_a_private_file_at_the_chosen_rate() {
     assert_eq!(calls[0].1[..2], ["-r".to_string(), "350".into()]);
     assert_eq!(calls[0].2, b"Tests passed.");
     assert_eq!(calls[0].3, 0o600);
+}
+
+#[test]
+fn the_system_voice_reads_long_text_in_ordered_chunks() {
+    // #123: each `say` stays short, so no single process runs into the
+    // playback deadline and a stop takes effect between chunks.
+    let player = FakePlayer::default();
+    let text = "This sentence is part of a long document. ".repeat(500);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(speech::speak(&Engine::System, &player, &text, 1.0))
+        .unwrap();
+    let calls = player.calls.lock().unwrap();
+    assert!(calls.len() > 1, "{} say call(s)", calls.len());
+    let parts: Vec<String> = calls
+        .iter()
+        .map(|c| String::from_utf8(c.2.clone()).unwrap())
+        .collect();
+    assert!(
+        parts
+            .iter()
+            .all(|p| p.chars().count() <= speech::SYSTEM_CHUNK)
+    );
+    assert_eq!(parts.join(" "), text.trim());
 }
 
 #[test]

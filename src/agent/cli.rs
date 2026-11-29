@@ -63,20 +63,21 @@ pub fn speak_args(
     Ok((rest.join(" "), speed))
 }
 
+/// All of piped text, however long (#123).
+pub fn read_text(mut input: impl Read) -> Option<String> {
+    let mut text = String::new();
+    input.read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
 fn speak(args: &[String]) -> Result<(), String> {
     let (text, speed) = speak_args(args, || {
         use std::io::IsTerminal;
-        let mut stdin = std::io::stdin();
+        let stdin = std::io::stdin();
         if stdin.is_terminal() {
             return None;
         }
-        let mut text = String::new();
-        stdin
-            .by_ref()
-            .take(64 * 1024)
-            .read_to_string(&mut text)
-            .ok()?;
-        Some(text)
+        read_text(stdin)
     })?;
     speech::validate_text(&text)?;
     let voice = speech::Voicebox::system().speak(&text, speed)?;
