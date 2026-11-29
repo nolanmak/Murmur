@@ -1,7 +1,9 @@
 //! Agentflow's features on Murmur's speech stack: spoken replies
 //! (`murmur speak`), the `murmur mcp` tools agents call, and the note that
 //! asks an agent to answer a Control+Option dictation aloud.
+pub mod audiobook;
 pub mod cli;
+pub mod doc_text;
 pub mod history;
 pub mod mcp;
 pub mod queue;

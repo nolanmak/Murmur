@@ -65,6 +65,26 @@ fn piped_speech_text_is_read_in_full() {
 }
 
 #[test]
+fn audiobook_refuses_bad_input_before_any_synthesis() {
+    let home = tempfile::tempdir().unwrap();
+    let out = murmur(&["audiobook"], "", home.path());
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Usage: murmur audiobook"));
+    let pdf = home.path().join("paper.pdf");
+    std::fs::write(&pdf, b"%PDF").unwrap();
+    let out = murmur(&["audiobook", pdf.to_str().unwrap()], "", home.path());
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("extract its text"));
+    let empty = home.path().join("empty.md");
+    std::fs::write(&empty, "```\ncode only\n```\n").unwrap();
+    let out = murmur(&["audiobook", empty.to_str().unwrap()], "", home.path());
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("empty"));
+    // Nothing was written to Downloads.
+    assert!(!home.path().join("Downloads").exists());
+}
+
+#[test]
 fn agent_voice_settings_are_saved_under_application_support() {
     let home = tempfile::tempdir().unwrap();
     let out = murmur(&["agent", "voice", "system"], "", home.path());
