@@ -10,13 +10,16 @@ fn arg_after<'a>(args: &'a [String], flag: &str) -> Option<&'a String> {
     args.iter().position(|a| a == flag).map(|i| &args[i + 1])
 }
 
+/// program, args
+type Call = (PathBuf, Vec<String>);
+
 /// Fakes the three system programs. `say` writes a 24 kHz mono WAV whose
 /// samples are the input text's bytes (padded to even), so the joined book
 /// shows chunk order; `afconvert` copies its WAV input to the output path;
 /// `textutil` writes `converted`.
 #[derive(Default, Clone)]
 struct Fakes {
-    calls: Arc<Mutex<Vec<(PathBuf, Vec<String>)>>>,
+    calls: Arc<Mutex<Vec<Call>>>,
     fail_say_on: Option<usize>,
     fail_convert: bool,
     converted: String,
