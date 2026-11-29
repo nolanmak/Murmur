@@ -7,6 +7,7 @@ use std::sync::Mutex;
 struct Fake {
     spoken: Mutex<Vec<(String, Option<f32>)>>,
     stops: std::sync::atomic::AtomicUsize,
+    books: Mutex<Vec<(String, Option<String>)>>,
     fail: bool,
 }
 impl mcp::Tools for Fake {
@@ -19,6 +20,22 @@ impl mcp::Tools for Fake {
     }
     fn stop(&self) {
         self.stops.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn audiobook(
+        &self,
+        doc: &std::path::Path,
+        output: Option<&std::path::Path>,
+    ) -> Result<std::path::PathBuf, String> {
+        if self.fail {
+            return Err("Unsupported document type".into());
+        }
+        self.books.lock().unwrap().push((
+            doc.display().to_string(),
+            output.map(|o| o.display().to_string()),
+        ));
+        Ok(output
+            .map(|o| o.to_path_buf())
+            .unwrap_or_else(|| "/Users/me/Downloads/paper-audiobook.m4a".into()))
     }
     fn now(&self) -> Value {
         json!({"utc": "2026-11-26T12:00:00Z", "local": "fixture", "timezone": "America/Los_Angeles"})
@@ -51,7 +68,13 @@ fn initialize_and_tools_list_match_the_agentflow_contract() {
         .collect();
     assert_eq!(
         names,
-        ["speak", "stop_speaking", "current_time", "session_history"]
+        [
+            "speak",
+            "stop_speaking",
+            "audiobook",
+            "current_time",
+            "session_history"
+        ]
     );
     let speak = &list["result"]["tools"][0]["inputSchema"];
     assert_eq!(speak["required"], json!(["text"]));
@@ -107,6 +130,61 @@ fn stop_speaking_clears_queued_speech() {
     );
     assert_ne!(reply["result"]["isError"], true, "{reply}");
     assert_eq!(fake.stops.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test]
+fn audiobook_starts_a_render_and_returns_where_it_will_appear() {
+    let fake = Fake::default();
+    let list = call(&fake, json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
+    let tool = &list["result"]["tools"][2];
+    assert_eq!(tool["inputSchema"]["required"], json!(["path"]));
+    let reply = call(
+        &fake,
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"audiobook","arguments":{"path":"/Users/me/paper.md"}}}),
+    );
+    assert_ne!(reply["result"]["isError"], true, "{reply}");
+    assert!(
+        reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("/Users/me/Downloads/paper-audiobook.m4a")
+    );
+    call(
+        &fake,
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"audiobook","arguments":{"path":"/Users/me/paper.md","output":"/Users/me/book.m4a"}}}),
+    );
+    assert_eq!(
+        *fake.books.lock().unwrap(),
+        vec![
+            ("/Users/me/paper.md".to_string(), None),
+            (
+                "/Users/me/paper.md".to_string(),
+                Some("/Users/me/book.m4a".to_string())
+            )
+        ]
+    );
+    // Relative paths are ambiguous for a server; they are refused.
+    for args in [
+        json!({}),
+        json!({"path": "paper.md"}),
+        json!({"path": "/Users/me/paper.md", "output": "book.m4a"}),
+    ] {
+        let reply = call(
+            &fake,
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"audiobook","arguments":args}}),
+        );
+        assert_eq!(reply["result"]["isError"], true, "{args}");
+    }
+    assert_eq!(fake.books.lock().unwrap().len(), 2);
+    let failing = Fake {
+        fail: true,
+        ..Default::default()
+    };
+    let reply = call(
+        &failing,
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"audiobook","arguments":{"path":"/x.pdf"}}}),
+    );
+    assert_eq!(reply["result"]["isError"], true);
 }
 
 #[test]
@@ -193,6 +271,13 @@ impl mcp::Tools for Slow {
         Ok(())
     }
     fn stop(&self) {}
+    fn audiobook(
+        &self,
+        _: &std::path::Path,
+        _: Option<&std::path::Path>,
+    ) -> Result<std::path::PathBuf, String> {
+        Err("unused".into())
+    }
     fn now(&self) -> Value {
         json!({})
     }

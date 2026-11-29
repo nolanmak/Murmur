@@ -1,5 +1,7 @@
-//! `murmur mcp` (#112): Agentflow's stdio MCP tools on Murmur's speech stack.
-use super::{Agent, history, queue, speech};
+//! `murmur mcp` (#112, #123): Agentflow's stdio MCP tools on Murmur's speech
+//! stack, plus queued speech and audiobooks.
+use super::{Agent, audiobook, doc_text, history, queue, speech, synth};
+use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
@@ -11,6 +13,9 @@ pub trait Tools {
     fn speak(&self, text: &str, speed: Option<f32>) -> Result<(), String>;
     /// Ends the current reply and drops queued ones.
     fn stop(&self);
+    /// Starts rendering `doc` to an audiobook in the background; returns
+    /// the path where it will appear once complete.
+    fn audiobook(&self, doc: &Path, output: Option<&Path>) -> Result<PathBuf, String>;
     fn now(&self) -> Value;
     fn history(&self, agent: Agent, id: &str) -> Result<Value, String>;
 }
@@ -38,6 +43,19 @@ fn tool_list() -> Value {
             "name": "stop_speaking",
             "description": "Stop reading aloud now and drop any queued speech.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        },
+        {
+            "name": "audiobook",
+            "description": "Render a document (.txt, .md, .html, .rtf, .docx) to one .m4a audiobook in the user’s configured voice, for listening straight through, pausing, scrubbing or syncing to a phone. Returns at once with the output path; the file appears there only when the render is complete. For a PDF, extract its text to a .txt or .md file first.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Absolute path of the document."},
+                    "output": {"type": "string", "description": "Optional absolute .m4a path; defaults to ~/Downloads/<document>-audiobook.m4a. An existing file is never overwritten."}
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }
         },
         {
             "name": "current_time",
@@ -77,6 +95,25 @@ fn call(name: &str, args: &Value, tools: &dyn Tools) -> Result<String, String> {
         "stop_speaking" => {
             tools.stop();
             Ok("Speech stopped.".into())
+        }
+        "audiobook" => {
+            let absolute = |key: &str| -> Result<Option<&Path>, String> {
+                match args.get(key) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(v) => v
+                        .as_str()
+                        .map(Path::new)
+                        .filter(|p| p.is_absolute())
+                        .map(Some)
+                        .ok_or_else(|| format!("Use an absolute {key} path")),
+                }
+            };
+            let doc = absolute("path")?.ok_or("Provide the document's absolute path")?;
+            let out = tools.audiobook(doc, absolute("output")?)?;
+            Ok(format!(
+                "Rendering in the background. The audiobook will appear at {} when complete.",
+                out.display()
+            ))
         }
         "current_time" => Ok(tools.now().to_string()),
         "session_history" => {
@@ -243,6 +280,30 @@ impl Tools for System {
     }
     fn stop(&self) {
         self.queue.stop();
+    }
+    /// Checks the document now, then renders in a detached
+    /// `murmur audiobook` process so the book still finishes if the
+    /// client disconnects.
+    fn audiobook(&self, doc: &Path, output: Option<&Path>) -> Result<PathBuf, String> {
+        let text = doc_text::extract(doc, &synth::Process)?;
+        speech::validate_text(&text).map_err(|_| "The document is empty")?;
+        let home = PathBuf::from(std::env::var_os("HOME").ok_or("Cannot locate home directory")?);
+        let out = audiobook::output_path(doc, output, &home.join("Downloads"));
+        let mut command =
+            std::process::Command::new(std::env::current_exe().map_err(|_| "Cannot locate murmur")?);
+        command
+            .arg("audiobook")
+            .arg(doc)
+            .arg("-o")
+            .arg(&out)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command.spawn().map_err(|_| "Cannot start the audiobook render")?;
+        std::thread::spawn(move || child.wait());
+        Ok(out)
     }
     fn now(&self) -> Value {
         current_time()
