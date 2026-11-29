@@ -96,6 +96,48 @@ fn markdown_is_read_as_plain_prose() {
 }
 
 #[test]
+fn markdown_fences_links_and_symbols_follow_commonmark() {
+    use doc_text::markdown;
+    // A tilde block containing a backtick line closes only on its own fence.
+    assert_eq!(
+        markdown("~~~\n```python\ncode\n~~~\nAfter tilde.\n"),
+        "After tilde.\n"
+    );
+    // A longer fence is not closed by a shorter one inside it.
+    assert_eq!(
+        markdown("````\n```\ninner\n```\n````\nAfter.\n"),
+        "After.\n"
+    );
+    // Backticks in the info string mean inline code, not a fence.
+    assert_eq!(
+        markdown("```js``` is how you start.\nNext line.\n"),
+        "js is how you start.\nNext line.\n"
+    );
+    // Brackets that are not links stay; parentheses in URLs are balanced.
+    assert_eq!(
+        markdown("See [1] and [the docs](http://x).\n"),
+        "See [1] and the docs.\n"
+    );
+    assert_eq!(
+        markdown("Read [Foo](https://e.org/Foo_(bar)) now.\n"),
+        "Read Foo now.\n"
+    );
+    // Arithmetic and dunder names are prose, not emphasis.
+    assert_eq!(
+        markdown("2 * 3 = 6, __init__ and **bold** *soft*.\n"),
+        "2 * 3 = 6, __init__ and bold soft.\n"
+    );
+}
+
+#[test]
+fn a_document_must_be_a_regular_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("folder.txt");
+    std::fs::create_dir(&folder).unwrap();
+    assert!(doc_text::extract(&folder, &Fakes::default()).is_err());
+}
+
+#[test]
 fn plain_text_is_read_as_is_and_rich_documents_go_through_textutil() {
     let dir = tempfile::tempdir().unwrap();
     let txt = dir.path().join("notes.txt");
@@ -214,24 +256,31 @@ fn the_output_defaults_to_downloads_and_never_overwrites() {
     let downloads = dir.path().join("Downloads");
     std::fs::create_dir(&downloads).unwrap();
     let doc = Path::new("/somewhere/White Paper.md");
-    let first = audiobook::output_path(doc, None, &downloads);
+    let free = |_: &Path| false;
+    let first = audiobook::output_path(doc, None, &downloads, &free);
     assert_eq!(first, downloads.join("White Paper-audiobook.m4a"));
     std::fs::write(&first, b"x").unwrap();
-    let second = audiobook::output_path(doc, None, &downloads);
+    let second = audiobook::output_path(doc, None, &downloads, &free);
     assert_eq!(second, downloads.join("White Paper-audiobook-1.m4a"));
     std::fs::write(&second, b"x").unwrap();
     assert_eq!(
-        audiobook::output_path(doc, None, &downloads),
+        audiobook::output_path(doc, None, &downloads, &free),
         downloads.join("White Paper-audiobook-2.m4a")
     );
     let chosen = dir.path().join("mine.m4a");
     assert_eq!(
-        audiobook::output_path(doc, Some(&chosen), &downloads),
+        audiobook::output_path(doc, Some(&chosen), &downloads, &free),
         chosen
     );
     std::fs::write(&chosen, b"x").unwrap();
     assert_eq!(
-        audiobook::output_path(doc, Some(&chosen), &downloads),
+        audiobook::output_path(doc, Some(&chosen), &downloads, &free),
         dir.path().join("mine-1.m4a")
+    );
+    // A path reserved by a render still in progress is skipped too.
+    let reserved = downloads.join("White Paper-audiobook-2.m4a");
+    assert_eq!(
+        audiobook::output_path(doc, None, &downloads, &|p: &Path| p == reserved),
+        downloads.join("White Paper-audiobook-3.m4a")
     );
 }

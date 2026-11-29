@@ -84,7 +84,7 @@ fn render_audiobook(args: &[String]) -> Result<std::path::PathBuf, String> {
     speech::validate_text(&text).map_err(|_| "The document is empty")?;
     let home =
         std::path::PathBuf::from(std::env::var_os("HOME").ok_or("Cannot locate home directory")?);
-    let out = audiobook::output_path(doc, chosen, &home.join("Downloads"));
+    let out = audiobook::output_path(doc, chosen, &home.join("Downloads"), &|_| false);
     let (settings, offline) = speech::saved()?;
     let engine = speech::engine(&settings, offline, || {
         crate::config::load().map(|credentials| credentials.key)

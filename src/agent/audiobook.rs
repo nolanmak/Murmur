@@ -18,15 +18,16 @@ pub async fn render(text: &str, engine: &Engine, run: &dyn Run, out: &Path) -> R
         _ => Path::new("."),
     };
     std::fs::create_dir_all(dir).map_err(|_| "Cannot create the audiobook folder")?;
-    // Temp files sit beside the book so the final rename stays on one disk.
-    let temp = |suffix: &str| {
+    // The encoded book sits beside its destination so the final rename
+    // stays on one disk; the large WAV stays in the private temp folder.
+    let temp = |suffix: &str, folder: &Path| {
         tempfile::Builder::new()
             .prefix(".murmur-audiobook-")
             .suffix(suffix)
-            .tempfile_in(dir)
+            .tempfile_in(folder)
             .map_err(|_| "Cannot create the audiobook file".to_string())
     };
-    let mut wav = temp(".wav")?;
+    let mut wav = temp(".wav", &std::env::temp_dir())?;
     let write_err = |_| "Cannot write the audiobook".to_string();
     wav.write_all(&header(0)).map_err(write_err)?;
     let max = match engine {
@@ -47,7 +48,7 @@ pub async fn render(text: &str, engine: &Engine, run: &dyn Run, out: &Path) -> R
     wav.seek(SeekFrom::Start(0)).map_err(write_err)?;
     wav.write_all(&header(length)).map_err(write_err)?;
     wav.as_file().sync_all().map_err(write_err)?;
-    let m4a = temp(".m4a")?;
+    let m4a = temp(".m4a", dir)?;
     run.run(
         Path::new("/usr/bin/afconvert"),
         &[
@@ -85,9 +86,16 @@ fn header(length: u32) -> [u8; 44] {
     h
 }
 
-/// `chosen`, or `<downloads>/<doc stem>-audiobook.m4a`; an existing file is
-/// never replaced: `-1`, `-2`, … is added instead.
-pub fn output_path(doc: &Path, chosen: Option<&Path>, downloads: &Path) -> PathBuf {
+/// `chosen`, or `<downloads>/<doc stem>-audiobook.m4a`; an existing file,
+/// or one `taken` by a render still in progress, is never reused: `-1`,
+/// `-2`, … is added instead.
+pub fn output_path(
+    doc: &Path,
+    chosen: Option<&Path>,
+    downloads: &Path,
+    taken: &dyn Fn(&Path) -> bool,
+) -> PathBuf {
+    let free = |path: &Path| !path.exists() && !taken(path);
     let base = match chosen {
         Some(path) => path.to_path_buf(),
         None => {
@@ -98,7 +106,7 @@ pub fn output_path(doc: &Path, chosen: Option<&Path>, downloads: &Path) -> PathB
             downloads.join(format!("{stem}-audiobook.m4a"))
         }
     };
-    if !base.exists() {
+    if free(&base) {
         return base;
     }
     let stem = base
@@ -111,6 +119,6 @@ pub fn output_path(doc: &Path, chosen: Option<&Path>, downloads: &Path) -> PathB
         .unwrap_or_else(|| "m4a".into());
     (1..)
         .map(|n| base.with_file_name(format!("{stem}-{n}.{extension}")))
-        .find(|candidate| !candidate.exists())
+        .find(|candidate| free(candidate))
         .unwrap_or(base)
 }

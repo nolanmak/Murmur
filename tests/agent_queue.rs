@@ -111,3 +111,20 @@ fn a_failed_reply_does_not_block_the_next() {
     queue.idle();
     assert_eq!(*played.lock().unwrap(), vec!["Good.".to_string()]);
 }
+
+#[test]
+fn a_panicking_reply_does_not_stall_the_queue() {
+    let played = Arc::new(Mutex::new(Vec::new()));
+    let p = played.clone();
+    let queue = Queue::new(Box::new(move |text, _, _| {
+        if text == "Boom." {
+            panic!("speech backend panicked");
+        }
+        p.lock().unwrap().push(text.to_string());
+        Ok(())
+    }));
+    queue.enqueue("Boom.".into(), None);
+    queue.enqueue("Next.".into(), None);
+    queue.idle();
+    assert_eq!(*played.lock().unwrap(), vec!["Next.".to_string()]);
+}
