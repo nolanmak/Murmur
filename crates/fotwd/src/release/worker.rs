@@ -291,6 +291,10 @@ pub(crate) fn transcript_input(
         started_at_ms: meeting.started_at_ms,
         segments,
         corrections,
+        include_summary_spellings: matches!(
+            crate::invitees::enabled(db),
+            Ok(None | Some(true))
+        ),
         recipients: Vec::new(),
     })
 }
