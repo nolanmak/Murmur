@@ -84,6 +84,21 @@
       .filter(Boolean);
   }
 
+  // Whether the summary settings already send meetings to the provider a
+  // Talk client uses (#372 R-B2). Reads the engine actually in force as well
+  // as the newer `policy` field: older settings carry only `cli_kind`.
+  const TALK_PROVIDERS = {
+    claude: { policies: ['anthropic', 'claude_cli'], engines: ['anthropic', 'claude-cli'] },
+    codex: { policies: ['codex_cli'], engines: ['codex-cli'] },
+  };
+  function talkUsesProvider(body, client) {
+    const p = TALK_PROVIDERS[client];
+    if (!p || !body) return false;
+    const policy = (body.settings && body.settings.policy) || '';
+    const engine = (body.status && body.status.engine) || '';
+    return p.policies.includes(policy) || p.engines.includes(engine);
+  }
+
   function post(api, path, body) {
     return api(path, {
       method: 'POST',
@@ -381,8 +396,9 @@
         });
         confirmBox.appendChild(ul);
         confirmBox.appendChild(button('Yes, send', reallySend, 'copy share-send'));
-        confirmBox.appendChild(button('Go back', () => { confirmBox.hidden = true; }));
+        confirmBox.appendChild(button('Go back', () => { confirmBox.hidden = true; sendBtn.hidden = false; }));
         confirmBox.hidden = false;
+        sendBtn.hidden = true; // one send button at a time
       }
 
       async function reallySend() {
@@ -409,9 +425,11 @@
           token = uuid(); // a fresh send, not a replay
           setBusy(false);
           confirmBox.hidden = true;
+          sendBtn.hidden = false;
           status.textContent = 'Not sent (' + (r.error_code || 'error') + '). Your email is still here; try again.';
         } else {
           sendBtn.disabled = true;
+          sendBtn.hidden = false;
           cancelBtn.disabled = false;
           confirmBox.hidden = true;
           status.textContent = STATE_TEXT.unknown;
@@ -474,5 +492,5 @@
     watching = null;
   }
 
-  globalThis.FOTWShare = { compose, history, watch, stopWatching, bare, entries };
+  globalThis.FOTWShare = { compose, history, watch, stopWatching, bare, entries, talkUsesProvider };
 })();

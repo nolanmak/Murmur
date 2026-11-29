@@ -97,10 +97,13 @@ pub fn parse_people(stdout: &[u8]) -> Result<Vec<Person>, &'static str> {
             .filter(|n| !n.trim().is_empty());
         for e in person["emailAddresses"].as_array().into_iter().flatten() {
             if let Some(addr) = e["value"].as_str() {
-                out.push(Person {
-                    address: addr.trim().to_lowercase(),
-                    name: name.clone(),
-                });
+                let address = addr.trim().to_lowercase();
+                // Google often stores an address as the display name; showing
+                // "x@y · x@y" adds nothing.
+                let name = name
+                    .clone()
+                    .filter(|n| !n.trim().eq_ignore_ascii_case(&address));
+                out.push(Person { address, name });
             }
         }
     }
@@ -312,6 +315,13 @@ mod tests {
         assert_eq!(people[0], person("chris@example.com", Some("Chris C")));
         assert_eq!(people[2].name, None);
         assert_eq!(parse_people(b"{}").unwrap(), vec![], "the warm-up answer");
+        let echo = br#"{"results":[{"person":{"names":[{"displayName":"Iosif@Example.com"}],
+            "emailAddresses":[{"value":"iosif@example.com"}]}}]}"#;
+        assert_eq!(
+            parse_people(echo).unwrap()[0].name,
+            None,
+            "a name that is just the address adds nothing"
+        );
         let scope = br#"{"error":{"code":403,"message":"Request had insufficient authentication scopes.","reason":"insufficientPermissions"}}"#;
         assert_eq!(parse_people(scope), Err("contacts_scope_missing"));
         assert_eq!(

@@ -2349,19 +2349,19 @@ const TALK_MESSAGES = {
 // The provider each CLI sends the meeting to, and the summary policies that
 // already send meetings there (#372 R-B2).
 const TALK_PROVIDER = {
-  claude: { name: "Anthropic", policies: ["anthropic", "claude_cli"] },
-  codex: { name: "OpenAI", policies: ["codex_cli"] },
+  claude: { name: "Anthropic" },
+  codex: { name: "OpenAI" },
 };
 
 async function talkAllowed(client) {
   const provider = TALK_PROVIDER[client];
-  let policy = "";
+  let settings = null;
   try {
-    policy = (await api("/api/settings/summarize")).settings.policy || "";
+    settings = await api("/api/settings/summarize");
   } catch (_) {
-    // Unknown policy: ask, rather than assume it already goes there.
+    // Unknown settings: ask, rather than assume it already goes there.
   }
-  if (provider.policies.includes(policy)) return true;
+  if (typeof FOTWShare !== "undefined" && FOTWShare.talkUsesProvider(settings, client)) return true;
   return window.confirm(
     "This sends the meeting to " + provider.name +
     " through the " + (client === "claude" ? "Claude Code" : "Codex") +

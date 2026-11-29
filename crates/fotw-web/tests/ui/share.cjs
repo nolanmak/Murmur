@@ -197,3 +197,32 @@ test('typed entries split on separators but keep "Name <address>" whole', () => 
   );
   assert.equal(r.ctx.FOTWShare.bare('Ana Ruiz <ANA@x.co>'), 'ana@x.co');
 });
+
+test('Talk recognises a provider from the engine as well as the newer policy field', () => {
+  const r = rig(() => ({}));
+  const t = r.ctx.FOTWShare.talkUsesProvider;
+  // The older settings shape: no `policy`, the engine named in status.
+  assert.equal(t({ settings: { cli_enabled: true, cli_kind: 'claude' }, status: { engine: 'claude-cli' } }, 'claude'), true);
+  assert.equal(t({ settings: { policy: 'anthropic' }, status: {} }, 'claude'), true);
+  assert.equal(t({ settings: { policy: 'codex_cli' }, status: { engine: 'codex-cli' } }, 'codex'), true);
+  assert.equal(t({ settings: { cli_kind: 'claude' }, status: { engine: 'claude-cli' } }, 'codex'), false);
+  assert.equal(t({ settings: { policy: 'off' }, status: { engine: null } }, 'claude'), false);
+  assert.equal(t(null, 'claude'), false);
+});
+
+test('the main Send button hides while the second confirmation is showing', async () => {
+  const r = await open((q) => {
+    if (q.url.endsWith('/share/draft')) return DRAFT;
+    if (q.body && q.body.dry_run) return { to: ['guest@gmail.com'], new: [0], external: [0] };
+    return {};
+  });
+  const input = r.all().find((x) => x.tagName === 'input' && x.attrs['aria-label'] === 'Recipients');
+  input.value = 'guest@gmail.com';
+  await input.fire('keydown', { key: 'Enter', preventDefault() {} });
+  await r.button('Send to 1 person').click();
+  await r.flush();
+  assert.ok(r.button('Yes, send'));
+  assert.equal(r.button('Send to 1 person'), undefined, 'one send button at a time');
+  await r.button('Go back').click();
+  assert.ok(r.button('Send to 1 person'));
+});
