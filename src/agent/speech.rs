@@ -90,7 +90,7 @@ impl Settings {
     }
 }
 
-fn valid_model(model: &str) -> Result<(), String> {
+pub(crate) fn valid_model(model: &str) -> Result<(), String> {
     if model.is_empty()
         || model.len() > 64
         || !model
@@ -340,13 +340,9 @@ pub async fn speak(
         }
         Engine::Deepgram { base, key, model } => {
             valid_model(model)?;
-            let client = reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(60))
-                .build()
-                .map_err(|_| "Cannot start speech client")?;
+            let client = client()?;
             for part in chunks(text, DEEPGRAM_CHUNK) {
-                let audio = deepgram(&client, base, key, model, &part).await?;
+                let audio = deepgram(&client, base, key, model, "encoding=mp3", &part).await?;
                 let file = private_file(&audio, "mp3")?;
                 player.play(
                     Path::new("/usr/bin/afplay"),
@@ -365,15 +361,27 @@ pub async fn speak(
     }
 }
 
-async fn deepgram(
+/// No redirects (the token must not follow one) and a per-request deadline.
+pub(crate) fn client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|_| "Cannot start speech client".into())
+}
+
+/// One Aura request; `format` is the query after the model, such as
+/// `encoding=mp3`.
+pub(crate) async fn deepgram(
     client: &reqwest::Client,
     base: &str,
     key: &SecretString,
     model: &str,
+    format: &str,
     text: &str,
 ) -> Result<Vec<u8>, String> {
     let url = format!(
-        "{}/v1/speak?model={model}&encoding=mp3",
+        "{}/v1/speak?model={model}&{format}",
         base.trim_end_matches('/')
     );
     let mut response = client
@@ -421,7 +429,10 @@ async fn deepgram(
 }
 
 /// A 0600 temp file, removed when dropped (after playback or on failure).
-fn private_file(bytes: &[u8], extension: &str) -> Result<tempfile::NamedTempFile, String> {
+pub(crate) fn private_file(
+    bytes: &[u8],
+    extension: &str,
+) -> Result<tempfile::NamedTempFile, String> {
     let mut file = tempfile::Builder::new()
         .prefix("murmur-speech-")
         .suffix(&format!(".{extension}"))
@@ -439,7 +450,7 @@ fn private_file(bytes: &[u8], extension: &str) -> Result<tempfile::NamedTempFile
     Ok(file)
 }
 
-fn path_arg(path: &Path) -> String {
+pub(crate) fn path_arg(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 

@@ -378,3 +378,137 @@ fn a_stop_during_player_start_still_stops_playback() {
     assert!(handle.join().unwrap().is_err());
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }
+
+/// A fake command runner: records each call and its input file, then
+/// writes `output` to the path after `-o`.
+#[derive(Default, Clone)]
+struct FakeRun {
+    calls: Arc<Mutex<Vec<Call>>>,
+    output: Vec<u8>,
+}
+impl murmur::agent::synth::Run for FakeRun {
+    fn run(&self, program: &Path, args: &[String]) -> Result<(), String> {
+        let input = args.iter().position(|a| a == "-f").map(|i| &args[i + 1]);
+        let (bytes, mode) = input
+            .map(|f| {
+                #[cfg(unix)]
+                let mode = {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::metadata(f).unwrap().permissions().mode() & 0o777
+                };
+                #[cfg(not(unix))]
+                let mode = 0o600;
+                (std::fs::read(f).unwrap(), mode)
+            })
+            .unwrap_or_default();
+        self.calls
+            .lock()
+            .unwrap()
+            .push((program.to_path_buf(), args.to_vec(), bytes, mode));
+        if let Some(i) = args.iter().position(|a| a == "-o") {
+            std::fs::write(&args[i + 1], &self.output).unwrap();
+        }
+        Ok(())
+    }
+}
+
+/// A WAV like `say` writes: fmt, an FLLR padding chunk, then data.
+fn say_wav(channels: u16, rate: u32, bits: u16, data: &[u8]) -> Vec<u8> {
+    let mut fmt = Vec::new();
+    fmt.extend_from_slice(&1u16.to_le_bytes());
+    fmt.extend_from_slice(&channels.to_le_bytes());
+    fmt.extend_from_slice(&rate.to_le_bytes());
+    fmt.extend_from_slice(&(rate * u32::from(channels) * u32::from(bits / 8)).to_le_bytes());
+    fmt.extend_from_slice(&(channels * bits / 8).to_le_bytes());
+    fmt.extend_from_slice(&bits.to_le_bytes());
+    let mut body = b"WAVE".to_vec();
+    for (id, chunk) in [
+        (b"fmt ", fmt.as_slice()),
+        (b"FLLR", &[0u8; 6][..]),
+        (b"data", data),
+    ] {
+        body.extend_from_slice(id);
+        body.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+        body.extend_from_slice(chunk);
+    }
+    let mut wav = b"RIFF".to_vec();
+    wav.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    wav.extend_from_slice(&body);
+    wav
+}
+
+#[test]
+fn deepgram_synthesizes_raw_24khz_pcm_without_playback() {
+    use murmur::agent::synth;
+    let (url, seen) = serve(vec![
+        (200, "audio/l16", vec![1, 2, 3, 4]),
+        (200, "audio/l16", vec![1, 2, 3]),
+        (200, "text/html", b"<html>".to_vec()),
+    ]);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let run = FakeRun::default();
+    let pcm = rt
+        .block_on(synth::synthesize(&deepgram(&url), &run, "Hello."))
+        .unwrap();
+    assert_eq!(pcm, vec![1, 2, 3, 4]);
+    // Odd byte counts are not 16-bit PCM; non-audio is refused.
+    assert!(
+        rt.block_on(synth::synthesize(&deepgram(&url), &run, "Odd."))
+            .is_err()
+    );
+    let error = rt
+        .block_on(synth::synthesize(&deepgram(&url), &run, "Html."))
+        .unwrap_err();
+    assert!(!error.contains("fixture-token"), "{error}");
+    let requests = seen.lock().unwrap();
+    assert!(
+        requests[0].starts_with(
+            "POST /v1/speak?model=aura-2-helena-en&encoding=linear16&sample_rate=24000&container=none "
+        ),
+        "{}",
+        requests[0]
+    );
+    assert!(requests[0].contains("authorization: Token fixture-token"));
+    assert!(run.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn the_system_voice_synthesizes_pcm_from_a_private_text_file() {
+    use murmur::agent::synth;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let run = FakeRun {
+        output: say_wav(1, 24000, 16, &[9, 8, 7, 6]),
+        ..Default::default()
+    };
+    let pcm = rt
+        .block_on(synth::synthesize(&Engine::System, &run, "Chapter one."))
+        .unwrap();
+    assert_eq!(pcm, vec![9, 8, 7, 6]);
+    let calls = run.calls.lock().unwrap();
+    assert_eq!(calls[0].0, PathBuf::from("/usr/bin/say"));
+    for flag in ["--file-format=WAVE", "--data-format=LEI16@24000"] {
+        assert!(calls[0].1.contains(&flag.to_string()), "{:?}", calls[0].1);
+    }
+    assert_eq!(calls[0].2, b"Chapter one.");
+    assert_eq!(calls[0].3, 0o600);
+    // Temp files are removed afterwards.
+    for flag in ["-f", "-o"] {
+        let i = calls[0].1.iter().position(|a| a == flag).unwrap();
+        assert!(!Path::new(&calls[0].1[i + 1]).exists(), "{flag}");
+    }
+    // Any other format is refused rather than mixed into the book.
+    for wav in [
+        say_wav(2, 24000, 16, &[0; 4]),
+        say_wav(1, 22050, 16, &[0; 4]),
+        b"RIFF\0\0\0\0WAVE".to_vec(),
+    ] {
+        let run = FakeRun {
+            output: wav,
+            ..Default::default()
+        };
+        assert!(
+            rt.block_on(synth::synthesize(&Engine::System, &run, "Bad."))
+                .is_err()
+        );
+    }
+}
