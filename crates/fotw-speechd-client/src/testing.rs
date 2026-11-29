@@ -26,7 +26,11 @@ pub fn fake_helper() -> PathBuf {
     PATH.get_or_init(|| {
         if let Some(prebuilt) = std::env::var_os("FOTW_SPEECHD_FAKE_BIN") {
             let path = PathBuf::from(prebuilt);
-            assert!(path.is_file(), "FOTW_SPEECHD_FAKE_BIN names no file: {}", path.display());
+            assert!(
+                path.is_file(),
+                "FOTW_SPEECHD_FAKE_BIN names no file: {}",
+                path.display()
+            );
             return path;
         }
         let exe = std::env::current_exe().expect("the test binary's path");

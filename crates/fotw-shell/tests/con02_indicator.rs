@@ -220,7 +220,10 @@ fn no_source_file_offers_a_way_to_suppress_the_indicator() {
 
     // Runtime first, so a relocated build scans the source where it is now.
     let src = std::env::var_os("CARGO_MANIFEST_DIR")
-        .map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf(), Into::into)
+        .map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf(),
+            Into::into,
+        )
         .join("src");
     let mut checked = 0usize;
     let mut stack = vec![src.clone()];
