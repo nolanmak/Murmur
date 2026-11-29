@@ -39,8 +39,11 @@ impl Queue {
         std::thread::spawn(move || {
             for item in receiver {
                 if let Some(playback) = worker.start(item.generation) {
-                    // Failures (and stops) end only this reply; text is never logged.
-                    let _ = speak(&item.text, item.speed, &playback);
+                    // Failures, stops and even panics end only this reply;
+                    // text is never logged.
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        speak(&item.text, item.speed, &playback)
+                    }));
                     *worker.current.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 }
                 let mut pending = worker.pending.lock().unwrap_or_else(|e| e.into_inner());
