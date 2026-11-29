@@ -1,7 +1,9 @@
-//! `murmur mcp` (#112): Agentflow's stdio MCP tools on Murmur's speech stack.
-use super::{Agent, history, queue, speech};
+//! `murmur mcp` (#112, #123): Agentflow's stdio MCP tools on Murmur's speech
+//! stack, plus queued speech and audiobooks.
+use super::{Agent, audiobook, doc_text, history, queue, speech, synth};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
 
 pub const LATEST_PROTOCOL: &str = "2025-06-18";
 const SUPPORTED_PROTOCOLS: [&str; 3] = ["2024-11-05", "2025-03-26", LATEST_PROTOCOL];
@@ -11,6 +13,9 @@ pub trait Tools {
     fn speak(&self, text: &str, speed: Option<f32>) -> Result<(), String>;
     /// Ends the current reply and drops queued ones.
     fn stop(&self);
+    /// Starts rendering `doc` to an audiobook in the background; returns
+    /// the path where it will appear once complete.
+    fn audiobook(&self, doc: &Path, output: Option<&Path>) -> Result<PathBuf, String>;
     fn now(&self) -> Value;
     fn history(&self, agent: Agent, id: &str) -> Result<Value, String>;
 }
@@ -38,6 +43,19 @@ fn tool_list() -> Value {
             "name": "stop_speaking",
             "description": "Stop reading aloud now and drop any queued speech.",
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
+        },
+        {
+            "name": "audiobook",
+            "description": "Render a document (.txt, .md, .html, .rtf, .docx) to one .m4a audiobook in the user’s configured voice, for listening straight through, pausing, scrubbing or syncing to a phone. Returns at once with the output path; the file appears there only when the render is complete. For a PDF, extract its text to a .txt or .md file first.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Absolute path of the document."},
+                    "output": {"type": "string", "description": "Optional absolute .m4a path; defaults to ~/Downloads/<document>-audiobook.m4a. An existing file is never overwritten."}
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }
         },
         {
             "name": "current_time",
@@ -77,6 +95,34 @@ fn call(name: &str, args: &Value, tools: &dyn Tools) -> Result<String, String> {
         "stop_speaking" => {
             tools.stop();
             Ok("Speech stopped.".into())
+        }
+        "audiobook" => {
+            let absolute = |key: &str| -> Result<Option<&Path>, String> {
+                match args.get(key) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(v) => v
+                        .as_str()
+                        .map(Path::new)
+                        .filter(|p| p.is_absolute())
+                        .map(Some)
+                        .ok_or_else(|| format!("Use an absolute {key} path")),
+                }
+            };
+            let doc = absolute("path")?.ok_or("Provide the document's absolute path")?;
+            let output = absolute("output")?;
+            if let Some(output) = output {
+                let m4a = output
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("m4a"));
+                if !m4a || output.is_dir() || !output.parent().is_some_and(Path::is_dir) {
+                    return Err("Use an output .m4a file in an existing folder".into());
+                }
+            }
+            let out = tools.audiobook(doc, output)?;
+            Ok(format!(
+                "Rendering in the background. The audiobook will appear at {} when complete.",
+                out.display()
+            ))
         }
         "current_time" => Ok(tools.now().to_string()),
         "session_history" => {
@@ -225,6 +271,8 @@ pub fn current_time() -> Value {
 /// histories.
 pub struct System {
     queue: queue::Queue,
+    /// Output paths of renders started here, so two never share one.
+    books: std::sync::Mutex<std::collections::HashSet<PathBuf>>,
 }
 impl Default for System {
     fn default() -> Self {
@@ -233,6 +281,7 @@ impl Default for System {
             queue: queue::Queue::new(Box::new(move |text, speed, playback| {
                 voice.speak_with(text, speed, playback).map(|_| ())
             })),
+            books: Default::default(),
         }
     }
 }
@@ -243,6 +292,37 @@ impl Tools for System {
     }
     fn stop(&self) {
         self.queue.stop();
+    }
+    /// Checks the document now, then renders in a detached
+    /// `murmur audiobook` process so the book still finishes if the
+    /// client disconnects.
+    fn audiobook(&self, doc: &Path, output: Option<&Path>) -> Result<PathBuf, String> {
+        let text = doc_text::extract(doc, &synth::Process)?;
+        speech::validate_text(&text).map_err(|_| "The document is empty")?;
+        let home = PathBuf::from(std::env::var_os("HOME").ok_or("Cannot locate home directory")?);
+        let mut books = self.books.lock().unwrap_or_else(|e| e.into_inner());
+        let out =
+            audiobook::output_path(doc, output, &home.join("Downloads"), &|p| books.contains(p));
+        books.insert(out.clone());
+        drop(books);
+        let mut command = std::process::Command::new(
+            std::env::current_exe().map_err(|_| "Cannot locate murmur")?,
+        );
+        command
+            .arg("audiobook")
+            .arg(doc)
+            .arg("-o")
+            .arg(&out)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command
+            .spawn()
+            .map_err(|_| "Cannot start the audiobook render")?;
+        std::thread::spawn(move || child.wait());
+        Ok(out)
     }
     fn now(&self) -> Value {
         current_time()
