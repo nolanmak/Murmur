@@ -17,6 +17,7 @@ pub async fn render(text: &str, engine: &Engine, run: &dyn Run, out: &Path) -> R
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
     };
+    std::fs::create_dir_all(dir).map_err(|_| "Cannot create the audiobook folder")?;
     // Temp files sit beside the book so the final rename stays on one disk.
     let temp = |suffix: &str| {
         tempfile::Builder::new()

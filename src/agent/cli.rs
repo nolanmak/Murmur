@@ -89,7 +89,7 @@ fn render_audiobook(args: &[String]) -> Result<std::path::PathBuf, String> {
     let engine = speech::engine(&settings, offline, || {
         crate::config::load().map(|credentials| credentials.key)
     });
-    eprintln!("Rendering with the {} voice…", engine.label());
+    eprintln!("Rendering with {}…", engine.label());
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

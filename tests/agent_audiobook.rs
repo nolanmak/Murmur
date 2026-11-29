@@ -175,6 +175,14 @@ fn chunks_are_joined_in_order_into_one_wav_then_converted_once() {
 }
 
 #[test]
+fn a_missing_output_folder_is_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("Downloads/book.m4a");
+    run(audiobook::render("Short book.", &Engine::System, &Fakes::default(), &out)).unwrap();
+    assert!(out.exists());
+}
+
+#[test]
 fn a_failed_render_leaves_nothing_behind() {
     for fakes in [
         Fakes {
