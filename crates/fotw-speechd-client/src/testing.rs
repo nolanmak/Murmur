@@ -12,12 +12,23 @@ use std::sync::OnceLock;
 /// test process, with the test binary's own profile; cargo makes that a
 /// no-op when the fake is already fresh.
 ///
+/// With `FOTW_SPEECHD_FAKE_BIN` set, that prebuilt fake is used as-is and cargo
+/// is not run: for test binaries run where there is no cargo or source build,
+/// such as a test archive built on another machine. Whoever sets it is
+/// responsible for the fake matching the tests.
+///
 /// # Panics
-/// If cargo cannot build the fake, or the test binary is not where cargo puts
-/// test binaries (`target/<profile>/deps/`).
+/// If `FOTW_SPEECHD_FAKE_BIN` names no file, if cargo cannot build the fake, or
+/// if the test binary is not where cargo puts test binaries
+/// (`target/<profile>/deps/`).
 pub fn fake_helper() -> PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
     PATH.get_or_init(|| {
+        if let Some(prebuilt) = std::env::var_os("FOTW_SPEECHD_FAKE_BIN") {
+            let path = PathBuf::from(prebuilt);
+            assert!(path.is_file(), "FOTW_SPEECHD_FAKE_BIN names no file: {}", path.display());
+            return path;
+        }
         let exe = std::env::current_exe().expect("the test binary's path");
         let profile_dir = exe
             .parent()
