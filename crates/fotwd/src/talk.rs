@@ -140,6 +140,60 @@ pub const APPLESCRIPT: &str = r#"on run argv
   end tell
 end run"#;
 
+/// Where Ghostty may be installed.
+const GHOSTTY_PATHS: [&str; 1] = ["/Applications/Ghostty.app"];
+
+/// The first installed preferred terminal, or `None` for Terminal.app.
+#[must_use]
+pub fn pick_terminal(candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates.iter().find(|p| p.is_dir()).cloned()
+}
+
+/// `open` arguments that start a new Ghostty window running the launcher.
+/// Values travel as argv; Ghostty's `-e` takes the rest as the command.
+#[must_use]
+pub fn ghostty_argv(
+    app: &Path,
+    script: &Path,
+    client: &str,
+    meeting_id: &str,
+) -> Vec<std::ffi::OsString> {
+    vec![
+        "-na".into(),
+        app.as_os_str().to_owned(),
+        "--args".into(),
+        "-e".into(),
+        script.as_os_str().to_owned(),
+        client.into(),
+        meeting_id.into(),
+    ]
+}
+
+/// Ghostty when it's installed (what the owner uses), else Terminal.app.
+#[derive(Debug, Default)]
+pub struct PreferredLauncher;
+
+impl Launcher for PreferredLauncher {
+    fn launch(&self, script: &Path, client: &str, meeting_id: &str) -> Result<(), TalkError> {
+        let candidates: Vec<PathBuf> = GHOSTTY_PATHS.iter().map(PathBuf::from).collect();
+        let Some(app) = pick_terminal(&candidates) else {
+            return TerminalLauncher.launch(script, client, meeting_id);
+        };
+        let status = Command::new("/usr/bin/open")
+            .args(ghostty_argv(&app, script, client, meeting_id))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|_| TalkError::LaunchFailed)?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(TalkError::LaunchFailed)
+        }
+    }
+}
+
 /// Terminal.app through `/usr/bin/osascript`.
 #[derive(Debug, Default)]
 pub struct TerminalLauncher;
@@ -218,7 +272,7 @@ impl TalkService {
     #[must_use]
     pub fn new(db: Db, sessions: PathBuf) -> Self {
         let exe = std::env::current_exe().ok();
-        Self::with_parts(db, sessions, exe, Box::new(TerminalLauncher))
+        Self::with_parts(db, sessions, exe, Box::new(PreferredLauncher))
     }
 
     /// Everything injected, for tests.
@@ -437,6 +491,38 @@ mod tests {
             classify_osascript(false, "boom"),
             Err(TalkError::LaunchFailed)
         );
+    }
+
+    #[test]
+    fn ghostty_is_launched_with_values_only_as_argv() {
+        let argv = ghostty_argv(
+            Path::new("/Applications/Ghostty.app"),
+            Path::new("/x y/agent-workspace/talk.sh"),
+            "claude",
+            "01a2146d-2a43-7883-b2fe-38acf527d727",
+        );
+        assert_eq!(
+            argv,
+            [
+                "-na",
+                "/Applications/Ghostty.app",
+                "--args",
+                "-e",
+                "/x y/agent-workspace/talk.sh",
+                "claude",
+                "01a2146d-2a43-7883-b2fe-38acf527d727",
+            ]
+            .map(std::ffi::OsString::from)
+        );
+    }
+
+    #[test]
+    fn the_terminal_is_ghostty_when_installed_else_terminal_app() {
+        let d = tmp("pick");
+        assert_eq!(pick_terminal(&[d.join("nope.app")]), None);
+        let g = d.join("Ghostty.app");
+        std::fs::create_dir_all(&g).unwrap();
+        assert_eq!(pick_terminal(&[d.join("nope.app"), g.clone()]), Some(g));
     }
 
     #[test]
