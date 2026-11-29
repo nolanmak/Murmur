@@ -149,25 +149,31 @@ fn audiobook_starts_a_render_and_returns_where_it_will_appear() {
             .unwrap()
             .contains("/Users/me/Downloads/paper-audiobook.m4a")
     );
+    let dir = tempfile::tempdir().unwrap();
+    let book = dir.path().join("book.m4a").display().to_string();
     call(
         &fake,
-        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"audiobook","arguments":{"path":"/Users/me/paper.md","output":"/Users/me/book.m4a"}}}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"audiobook","arguments":{"path":"/Users/me/paper.md","output":book}}}),
     );
     assert_eq!(
         *fake.books.lock().unwrap(),
         vec![
             ("/Users/me/paper.md".to_string(), None),
-            (
-                "/Users/me/paper.md".to_string(),
-                Some("/Users/me/book.m4a".to_string())
-            )
+            ("/Users/me/paper.md".to_string(), Some(book.clone()))
         ]
     );
-    // Relative paths are ambiguous for a server; they are refused.
+    // Relative paths are ambiguous for a server; they are refused. An
+    // output must be an .m4a file in a folder that already exists.
+    let folder = dir.path().display().to_string();
+    let mp3 = dir.path().join("book.mp3").display().to_string();
+    let nested = dir.path().join("missing/book.m4a").display().to_string();
     for args in [
         json!({}),
         json!({"path": "paper.md"}),
         json!({"path": "/Users/me/paper.md", "output": "book.m4a"}),
+        json!({"path": "/Users/me/paper.md", "output": folder}),
+        json!({"path": "/Users/me/paper.md", "output": mp3}),
+        json!({"path": "/Users/me/paper.md", "output": nested}),
     ] {
         let reply = call(
             &fake,

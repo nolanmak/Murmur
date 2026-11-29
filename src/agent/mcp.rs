@@ -109,7 +109,16 @@ fn call(name: &str, args: &Value, tools: &dyn Tools) -> Result<String, String> {
                 }
             };
             let doc = absolute("path")?.ok_or("Provide the document's absolute path")?;
-            let out = tools.audiobook(doc, absolute("output")?)?;
+            let output = absolute("output")?;
+            if let Some(output) = output {
+                let m4a = output
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("m4a"));
+                if !m4a || output.is_dir() || !output.parent().is_some_and(Path::is_dir) {
+                    return Err("Use an output .m4a file in an existing folder".into());
+                }
+            }
+            let out = tools.audiobook(doc, output)?;
             Ok(format!(
                 "Rendering in the background. The audiobook will appear at {} when complete.",
                 out.display()
@@ -262,6 +271,8 @@ pub fn current_time() -> Value {
 /// histories.
 pub struct System {
     queue: queue::Queue,
+    /// Output paths of renders started here, so two never share one.
+    books: std::sync::Mutex<std::collections::HashSet<PathBuf>>,
 }
 impl Default for System {
     fn default() -> Self {
@@ -270,6 +281,7 @@ impl Default for System {
             queue: queue::Queue::new(Box::new(move |text, speed, playback| {
                 voice.speak_with(text, speed, playback).map(|_| ())
             })),
+            books: Default::default(),
         }
     }
 }
@@ -288,7 +300,11 @@ impl Tools for System {
         let text = doc_text::extract(doc, &synth::Process)?;
         speech::validate_text(&text).map_err(|_| "The document is empty")?;
         let home = PathBuf::from(std::env::var_os("HOME").ok_or("Cannot locate home directory")?);
-        let out = audiobook::output_path(doc, output, &home.join("Downloads"));
+        let mut books = self.books.lock().unwrap_or_else(|e| e.into_inner());
+        let out =
+            audiobook::output_path(doc, output, &home.join("Downloads"), &|p| books.contains(p));
+        books.insert(out.clone());
+        drop(books);
         let mut command = std::process::Command::new(
             std::env::current_exe().map_err(|_| "Cannot locate murmur")?,
         );
