@@ -2827,6 +2827,7 @@ fn a_policy_read_failure_tells_the_user_to_retry_and_skips_recovery() {
     assert!(!error.contains("--budget-gib"), "{error}");
 }
 
+#[cfg(test)]
 mod stt_test_status {
     use super::finish_stt_test;
     use fotw_stt::{StreamEvent, SttError, SttErrorClass};

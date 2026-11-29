@@ -1024,7 +1024,8 @@ async fn shutdown_before_start_refuses_configuration_audit_and_capture() {
 #[tokio::test(flavor = "multi_thread")]
 async fn recovery_leaves_a_session_alone_while_its_live_finisher_is_saving() {
     use fotw_pipeline::capture_clock::CaptureOwner;
-    let root = tmpdir("lease-while-saving");
+    let root_dir = scratch("lease-while-saving");
+    let root = root_dir.path();
     let sessions = root.join("sessions");
     let gate = Arc::new(Gate::default());
     let rec = gated_recorder(&sessions, gate.clone());
