@@ -1,9 +1,9 @@
 //! `murmur mcp` (#112, #123): Agentflow's stdio MCP tools on Murmur's speech
 //! stack, plus queued speech and audiobooks.
 use super::{Agent, audiobook, doc_text, history, queue, speech, synth};
-use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
 
 pub const LATEST_PROTOCOL: &str = "2025-06-18";
 const SUPPORTED_PROTOCOLS: [&str; 3] = ["2024-11-05", "2025-03-26", LATEST_PROTOCOL];
@@ -289,8 +289,9 @@ impl Tools for System {
         speech::validate_text(&text).map_err(|_| "The document is empty")?;
         let home = PathBuf::from(std::env::var_os("HOME").ok_or("Cannot locate home directory")?);
         let out = audiobook::output_path(doc, output, &home.join("Downloads"));
-        let mut command =
-            std::process::Command::new(std::env::current_exe().map_err(|_| "Cannot locate murmur")?);
+        let mut command = std::process::Command::new(
+            std::env::current_exe().map_err(|_| "Cannot locate murmur")?,
+        );
         command
             .arg("audiobook")
             .arg(doc)
@@ -301,7 +302,9 @@ impl Tools for System {
             .stderr(std::process::Stdio::null());
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        let mut child = command.spawn().map_err(|_| "Cannot start the audiobook render")?;
+        let mut child = command
+            .spawn()
+            .map_err(|_| "Cannot start the audiobook render")?;
         std::thread::spawn(move || child.wait());
         Ok(out)
     }
