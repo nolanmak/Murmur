@@ -6,6 +6,7 @@ use std::sync::Mutex;
 #[derive(Default)]
 struct Fake {
     spoken: Mutex<Vec<(String, Option<f32>)>>,
+    stops: std::sync::atomic::AtomicUsize,
     fail: bool,
 }
 impl mcp::Tools for Fake {
@@ -15,6 +16,9 @@ impl mcp::Tools for Fake {
         }
         self.spoken.lock().unwrap().push((text.into(), speed));
         Ok(())
+    }
+    fn stop(&self) {
+        self.stops.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
     fn now(&self) -> Value {
         json!({"utc": "2026-11-26T12:00:00Z", "local": "fixture", "timezone": "America/Los_Angeles"})
@@ -45,7 +49,10 @@ fn initialize_and_tools_list_match_the_agentflow_contract() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["speak", "current_time", "session_history"]);
+    assert_eq!(
+        names,
+        ["speak", "stop_speaking", "current_time", "session_history"]
+    );
     let speak = &list["result"]["tools"][0]["inputSchema"];
     assert_eq!(speak["required"], json!(["text"]));
     assert!(speak["properties"]["text"].get("maxLength").is_none());
@@ -68,7 +75,7 @@ fn speak_plays_text_and_reports_failures_as_tool_errors() {
     );
     assert_eq!(
         ok["result"]["content"][0]["text"],
-        "Speech played on the local Mac."
+        "Queued for playback on the local Mac."
     );
     assert_eq!(
         *fake.spoken.lock().unwrap(),
@@ -89,6 +96,17 @@ fn speak_plays_text_and_reports_failures_as_tool_errors() {
     );
     assert_eq!(error["result"]["isError"], true);
     assert_eq!(error["result"]["content"][0]["text"], "No audio output");
+}
+
+#[test]
+fn stop_speaking_clears_queued_speech() {
+    let fake = Fake::default();
+    let reply = call(
+        &fake,
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"stop_speaking","arguments":{}}}),
+    );
+    assert_ne!(reply["result"]["isError"], true, "{reply}");
+    assert_eq!(fake.stops.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -174,6 +192,7 @@ impl mcp::Tools for Slow {
             .recv_timeout(std::time::Duration::from_secs(5));
         Ok(())
     }
+    fn stop(&self) {}
     fn now(&self) -> Value {
         json!({})
     }
