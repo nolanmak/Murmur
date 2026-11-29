@@ -118,6 +118,22 @@ fn handles_the_rates_a_bluetooth_headset_actually_produces() {
 }
 
 #[test]
+fn a_complete_input_block_produces_output_immediately() -> Result<(), ResampleError> {
+    const INPUT_SAMPLES: usize = 480 * 2;
+    const OUTPUT_SAMPLES: usize = 160 * 2;
+    let mut resampler = Resampler16k::new(48_000, 2)?;
+
+    assert_eq!(
+        resampler.process_all(&[0.0; INPUT_SAMPLES])?.len(),
+        OUTPUT_SAMPLES
+    );
+    assert!(resampler.process_all(&[0.0; INPUT_SAMPLES - 1])?.is_empty());
+    assert_eq!(resampler.process_all(&[0.0])?.len(), OUTPUT_SAMPLES);
+    assert!(resampler.process_all(&[])?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn stereo_is_downmixed_to_mono_without_clipping() {
     // Two identical channels must average to the same signal, not sum to
     // double it — summing would clip anything above half scale, and the tap
