@@ -2,16 +2,18 @@
 use super::{mcp, speech};
 use std::io::Read;
 
-pub const USAGE: &str = "speak   [--speed 0.75..2] [--text TEXT] (or pipe text) reads text aloud\nmcp     Serve speak, current_time and session_history to Codex/Claude over stdio\nagent   voice status|system|deepgram [MODEL]|speed N   the voice agents speak with\n\nHold Control+Option to dictate a message the agent should answer aloud.";
+pub const USAGE: &str = "speak   [--speed 0.75..2] [--text TEXT] (or pipe text) reads text aloud\nmcp     Serve speak, stop_speaking, current_time and session_history to Codex/Claude over stdio\nagent   voice status|system|deepgram [MODEL]|speed N   the voice agents speak with\n\nHold Control+Option to dictate a message the agent should answer aloud.";
 
 pub fn main(command: &str, args: &[String]) -> Result<(), String> {
     match command {
         "speak" => speak(args),
-        "mcp" => mcp::serve(
-            std::io::stdin().lock(),
-            std::io::stdout(),
-            std::sync::Arc::new(mcp::System::default()),
-        ),
+        "mcp" => {
+            let tools = std::sync::Arc::new(mcp::System::default());
+            mcp::serve(std::io::stdin().lock(), std::io::stdout(), tools.clone())?;
+            // Nobody is left to call stop_speaking once the client hangs up.
+            mcp::Tools::stop(tools.as_ref());
+            Ok(())
+        }
         "agent" => agent(args),
         _ => Err("Unknown command; use --help".into()),
     }

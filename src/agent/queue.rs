@@ -1,0 +1,117 @@
+//! Spoken replies play one at a time, in order, without blocking the caller
+//! (#123). `stop` ends the current reply and drops the ones waiting.
+use super::speech::Playback;
+use std::sync::{
+    Arc, Condvar, Mutex,
+    atomic::{AtomicU64, Ordering},
+    mpsc,
+};
+
+/// Speaks one reply through the given per-reply playback.
+pub type Speak = Box<dyn Fn(&str, Option<f32>, &Playback) -> Result<(), String> + Send>;
+
+struct Item {
+    text: String,
+    speed: Option<f32>,
+    generation: u64,
+}
+
+#[derive(Default)]
+struct State {
+    /// Bumped by `stop`; items from an older generation are dropped.
+    generation: AtomicU64,
+    current: Mutex<Option<Playback>>,
+    pending: Mutex<usize>,
+    idle: Condvar,
+}
+
+pub struct Queue {
+    sender: Mutex<mpsc::Sender<Item>>,
+    state: Arc<State>,
+}
+
+impl Queue {
+    /// Starts the worker thread that plays queued replies with `speak`.
+    pub fn new(speak: Speak) -> Self {
+        let (sender, receiver) = mpsc::channel::<Item>();
+        let state = Arc::new(State::default());
+        let worker = state.clone();
+        std::thread::spawn(move || {
+            for item in receiver {
+                if let Some(playback) = worker.start(item.generation) {
+                    // Failures (and stops) end only this reply; text is never logged.
+                    let _ = speak(&item.text, item.speed, &playback);
+                    *worker.current.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                }
+                let mut pending = worker.pending.lock().unwrap_or_else(|e| e.into_inner());
+                *pending -= 1;
+                worker.idle.notify_all();
+            }
+        });
+        Self {
+            sender: Mutex::new(sender),
+            state,
+        }
+    }
+
+    /// Queues a reply and returns at once.
+    pub fn enqueue(&self, text: String, speed: Option<f32>) {
+        *self.state.pending.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        let item = Item {
+            text,
+            speed,
+            generation: self.state.generation.load(Ordering::SeqCst),
+        };
+        if self
+            .sender
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(item)
+            .is_err()
+        {
+            *self.state.pending.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        }
+    }
+
+    /// Ends the current reply and drops every queued one.
+    pub fn stop(&self) {
+        // Bump first: the worker checks the generation under `current`'s
+        // lock, so it either sees the bump or registers a playback we stop.
+        self.state.generation.fetch_add(1, Ordering::SeqCst);
+        if let Some(playback) = self
+            .state
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            playback.stop();
+        }
+    }
+
+    /// Blocks until every queued reply has played or been dropped.
+    pub fn idle(&self) {
+        let mut pending = self.state.pending.lock().unwrap_or_else(|e| e.into_inner());
+        while *pending > 0 {
+            pending = self
+                .state
+                .idle
+                .wait(pending)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+impl State {
+    /// A fresh playback for an item still current, registered so `stop`
+    /// can end it; `None` for an item dropped by a stop.
+    fn start(&self, generation: u64) -> Option<Playback> {
+        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        if generation != self.generation.load(Ordering::SeqCst) {
+            return None;
+        }
+        let playback = Playback::default();
+        *current = Some(playback.clone());
+        Some(playback)
+    }
+}

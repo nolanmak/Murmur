@@ -4,6 +4,7 @@
 pub mod cli;
 pub mod history;
 pub mod mcp;
+pub mod queue;
 pub mod speech;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,5 +1,5 @@
 //! `murmur mcp` (#112): Agentflow's stdio MCP tools on Murmur's speech stack.
-use super::{Agent, history, speech};
+use super::{Agent, history, queue, speech};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
@@ -7,7 +7,10 @@ pub const LATEST_PROTOCOL: &str = "2025-06-18";
 const SUPPORTED_PROTOCOLS: [&str; 3] = ["2024-11-05", "2025-03-26", LATEST_PROTOCOL];
 
 pub trait Tools {
+    /// Queues text to be read aloud; returns once it is accepted.
     fn speak(&self, text: &str, speed: Option<f32>) -> Result<(), String>;
+    /// Ends the current reply and drops queued ones.
+    fn stop(&self);
     fn now(&self) -> Value;
     fn history(&self, agent: Agent, id: &str) -> Result<Value, String>;
 }
@@ -16,7 +19,7 @@ fn tool_list() -> Value {
     json!([
         {
             "name": "speak",
-            "description": "Read text aloud on the user’s Mac when they request a spoken response. Optionally set speed for this one response; use 2 for twice normal playback. This tool does not change or resume the agent session.",
+            "description": "Read text aloud on the user’s Mac when they request a spoken response. Text of any length is accepted; the call returns once it is queued, and later calls play after earlier ones without overlapping. Optionally set speed for this one response; use 2 for twice normal playback. This tool does not change or resume the agent session.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -30,6 +33,11 @@ fn tool_list() -> Value {
                 "required": ["text"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "stop_speaking",
+            "description": "Stop reading aloud now and drop any queued speech.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}
         },
         {
             "name": "current_time",
@@ -64,7 +72,11 @@ fn call(name: &str, args: &Value, tools: &dyn Tools) -> Result<String, String> {
                 Some(v) => Some(speech::speed(v.as_f64().ok_or("Speed must be a number")?)?),
             };
             tools.speak(text, speed)?;
-            Ok("Speech played on the local Mac.".into())
+            Ok("Queued for playback on the local Mac.".into())
+        }
+        "stop_speaking" => {
+            tools.stop();
+            Ok("Speech stopped.".into())
         }
         "current_time" => Ok(tools.now().to_string()),
         "session_history" => {
@@ -209,20 +221,28 @@ pub fn current_time() -> Value {
     json!({"utc": utc, "local": local, "timezone": timezone()})
 }
 
-/// Real tools: Murmur's configured voice and the user's native histories.
+/// Real tools: Murmur's configured voice, queued, and the user's native
+/// histories.
 pub struct System {
-    voice: speech::Voicebox,
+    queue: queue::Queue,
 }
 impl Default for System {
     fn default() -> Self {
+        let voice = speech::Voicebox::system();
         Self {
-            voice: speech::Voicebox::system(),
+            queue: queue::Queue::new(Box::new(move |text, speed, playback| {
+                voice.speak_with(text, speed, playback).map(|_| ())
+            })),
         }
     }
 }
 impl Tools for System {
     fn speak(&self, text: &str, speed: Option<f32>) -> Result<(), String> {
-        self.voice.speak(text, speed).map(|_| ())
+        self.queue.enqueue(text.to_string(), speed);
+        Ok(())
+    }
+    fn stop(&self) {
+        self.queue.stop();
     }
     fn now(&self) -> Value {
         current_time()
