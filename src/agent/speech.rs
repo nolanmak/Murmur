@@ -8,9 +8,11 @@ use std::{
     time::Duration,
 };
 
-pub const MAX_TEXT: usize = 12000;
 /// Deepgram Aura rejects longer request text.
 pub const DEEPGRAM_CHUNK: usize = 1900;
+/// About four minutes of `say` at normal speed: each process stays well
+/// under the playback deadline and a stop takes effect between chunks.
+pub const SYSTEM_CHUNK: usize = 4000;
 pub const SPEEDS: [f32; 6] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 pub const DEEPGRAM: &str = "https://api.deepgram.com";
 const MAX_AUDIO: usize = 24 * 1024 * 1024;
@@ -119,8 +121,8 @@ impl Engine {
 
 pub fn validate_text(text: &str) -> Result<&str, String> {
     let text = text.trim();
-    if text.is_empty() || text.chars().count() > MAX_TEXT {
-        return Err(format!("Speech text must contain 1–{MAX_TEXT} characters"));
+    if text.is_empty() {
+        return Err("Speech text must not be empty".into());
     }
     Ok(text)
 }
@@ -318,13 +320,21 @@ pub async fn speak(
     let speed = self::speed(speed as f64)?;
     match engine {
         Engine::System => {
-            let file = private_file(text.as_bytes(), "txt")?;
             let rate = ((SAY_RATE * speed).round() as u32).to_string();
-            player.play(
-                Path::new("/usr/bin/say"),
-                &["-r".into(), rate, "-f".into(), path_arg(file.path())],
-                file.path(),
-            )
+            for part in chunks(text, SYSTEM_CHUNK) {
+                let file = private_file(part.as_bytes(), "txt")?;
+                player.play(
+                    Path::new("/usr/bin/say"),
+                    &[
+                        "-r".into(),
+                        rate.clone(),
+                        "-f".into(),
+                        path_arg(file.path()),
+                    ],
+                    file.path(),
+                )?;
+            }
+            Ok(())
         }
         Engine::Deepgram { base, key, model } => {
             valid_model(model)?;

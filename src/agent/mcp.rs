@@ -20,7 +20,7 @@ fn tool_list() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "text": {"type": "string", "minLength": 1, "maxLength": speech::MAX_TEXT},
+                    "text": {"type": "string", "minLength": 1},
                     "speed": {
                         "type": "number",
                         "enum": [0.75, 1, 1.25, 1.5, 1.75, 2],

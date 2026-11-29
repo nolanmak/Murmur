@@ -48,7 +48,7 @@ fn initialize_and_tools_list_match_the_agentflow_contract() {
     assert_eq!(names, ["speak", "current_time", "session_history"]);
     let speak = &list["result"]["tools"][0]["inputSchema"];
     assert_eq!(speak["required"], json!(["text"]));
-    assert_eq!(speak["properties"]["text"]["maxLength"], 12000);
+    assert!(speak["properties"]["text"].get("maxLength").is_none());
     assert_eq!(
         speak["properties"]["speed"]["enum"],
         json!([0.75, 1, 1.25, 1.5, 1.75, 2])
