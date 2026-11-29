@@ -133,6 +133,28 @@ fn long_text_is_chunked_at_sentence_boundaries_in_order() {
 }
 
 #[test]
+fn chunking_huge_text_stays_linear() {
+    // #123: text is uncapped, so a long unbroken token or run-on must not
+    // make chunking quadratic.
+    for text in ["x".repeat(4_000_000), "ab ".repeat(1_500_000)] {
+        let started = std::time::Instant::now();
+        let parts = speech::chunks(&text, speech::DEEPGRAM_CHUNK);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(
+            parts
+                .iter()
+                .all(|p| p.chars().count() <= speech::DEEPGRAM_CHUNK)
+        );
+        let kept: usize = parts.iter().map(|p| p.replace(' ', "").len()).sum();
+        assert_eq!(kept, text.replace(' ', "").len());
+    }
+}
+
+#[test]
 fn deepgram_requests_aura_with_token_and_plays_each_chunk_privately() {
     let (url, seen) = serve(vec![
         (200, "audio/mpeg", b"mp3-one".to_vec()),
