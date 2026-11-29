@@ -203,8 +203,20 @@ fn resampler_debug_reports_configuration_and_pending_samples() -> Result<(), Res
 
     let debug = format!("{resampler:?}");
     assert!(debug.contains("Resampler16k"), "{debug}");
-    assert!(debug.contains("input_rate: 48000"), "{debug}");
-    assert!(debug.contains("channels: 2"), "{debug}");
-    assert!(debug.contains("pending_samples: 2"), "{debug}");
+    assert_eq!(debug_number(&debug, "input_rate"), Some(48_000), "{debug}");
+    assert_eq!(debug_number(&debug, "channels"), Some(2), "{debug}");
+    assert_eq!(debug_number(&debug, "pending_samples"), Some(2), "{debug}");
     Ok(())
+}
+
+/// The whole number shown after `name` in Debug output, whatever separates
+/// them, so the test checks the values rather than the punctuation.
+fn debug_number(debug: &str, name: &str) -> Option<u64> {
+    let rest = &debug[debug.find(name)? + name.len()..];
+    let digits: String = rest
+        .trim_start_matches(|c: char| !c.is_ascii_digit())
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
 }
