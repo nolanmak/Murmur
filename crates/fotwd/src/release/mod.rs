@@ -40,7 +40,7 @@ use std::path::{Path, PathBuf};
 
 pub use mail::{
     MailConfig, MailError, MailMessage, MailRunner, Preflight, PreflightError, PreflightRequest,
-    Preflighted, SystemGws,
+    Preflighted, ShareSender, SystemGws,
 };
 
 /// The directory under the library that holds attachment temp files.
@@ -51,7 +51,7 @@ pub const NOTICE_INTERVAL_MS: i64 = 60 * 60 * 1_000;
 
 /// The right to call [`MailRunner::send`] once.
 ///
-/// Minted only inside [`send_one`] and [`send_notice`] (a test scans the crate
+/// Minted only inside [`send_one`], [`send_notice`] and [`send_share`] (a test scans the crate
 /// to keep it that way), and consumed by the call, so no other code path can
 /// put mail on the wire.
 #[derive(Debug)]
@@ -61,6 +61,22 @@ impl SendPermit {
     fn mint() -> Self {
         Self(())
     }
+}
+
+/// Share's chokepoint (#372 D16): the third and last place a [`SendPermit`]
+/// is minted. A human addressed and confirmed this email, so it applies none
+/// of release's domain or recipient rules; the caller validated the
+/// recipients and resolved the sender.
+///
+/// # Errors
+///
+/// The runner's [`MailError`], for the caller to map (D9).
+pub fn send_share(
+    runner: &dyn MailRunner,
+    config: &MailConfig,
+    message: &MailMessage<'_>,
+) -> Result<Option<String>, MailError> {
+    MailRunner::send(runner, SendPermit::mint(), config, message)
 }
 
 /// Whether `address`'s domain exactly equals an entry of `allowed_domains`.
@@ -304,12 +320,13 @@ pub fn send_one(
     }
 
     // 3. Run `gws` once.
+    let attachments = [temp.path()];
     let message = MailMessage {
         from: preflight.sender(),
         to: &sent_to,
         subject: &row.subject,
         body: &row.body,
-        attachment: Some(temp.path()),
+        attachments: &attachments,
     };
     let result = MailRunner::send(runner, SendPermit::mint(), preflight.config(), &message);
     drop(temp);
@@ -483,7 +500,7 @@ pub fn send_notice(
         to: &to,
         subject: &subject,
         body: "",
-        attachment: None,
+        attachments: &[],
     };
     match MailRunner::send(runner, SendPermit::mint(), preflight.config(), &message) {
         Ok(_) => {
@@ -639,9 +656,13 @@ mod tests {
             _config: &MailConfig,
             m: &MailMessage<'_>,
         ) -> Result<Option<String>, MailError> {
-            let meta = m.attachment.and_then(|p| std::fs::metadata(p).ok());
+            let meta = m
+                .attachments
+                .first()
+                .and_then(|p| std::fs::metadata(p).ok());
             let dir_meta = m
-                .attachment
+                .attachments
+                .first()
                 .and_then(|p| p.parent())
                 .and_then(|d| std::fs::metadata(d).ok());
             self.sent.lock().unwrap().push(Sent {
@@ -649,11 +670,11 @@ mod tests {
                 to: m.to.to_vec(),
                 subject: m.subject.to_owned(),
                 body: m.body.to_owned(),
-                attachment: m.attachment.map(Path::to_path_buf),
+                attachment: m.attachments.first().map(|p| p.to_path_buf()),
                 attachment_existed: meta.is_some(),
                 attachment_mode: meta.map(|x| x.permissions().mode() & 0o777),
                 dir_mode: dir_meta.map(|x| x.permissions().mode() & 0o777),
-                attachment_bytes: m.attachment.and_then(|p| std::fs::read(p).ok()),
+                attachment_bytes: m.attachments.first().and_then(|p| std::fs::read(p).ok()),
             });
             let mut answers = self.answers.lock().unwrap();
             if answers.is_empty() {
@@ -1232,6 +1253,8 @@ mod tests {
             (file.clone(), "send_notice".to_owned(), GUARDED[1]),
             (file.clone(), "send_one".to_owned(), GUARDED[0]),
             (file.clone(), "send_one".to_owned(), GUARDED[1]),
+            (file.clone(), "send_share".to_owned(), GUARDED[0]),
+            (file.clone(), "send_share".to_owned(), GUARDED[1]),
         ];
         expected.sort();
         assert_eq!(calls, expected);

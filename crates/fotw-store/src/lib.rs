@@ -50,6 +50,7 @@ mod repo;
 mod search;
 mod session_notes;
 mod setting_version;
+mod shares;
 mod speech;
 
 pub use crate::archive::{
@@ -76,5 +77,6 @@ pub use crate::search::{FTS_TABLES, SearchHit, SearchQuery, SearchSource, Search
 
 pub use crate::session_notes::{SessionNoteDocument, SessionNoteDraftSummary};
 pub use crate::setting_version::SettingVersion;
+pub use crate::shares::{NewShare, ShareBegin, ShareIncluded, ShareOutcome, ShareRow, ShareState};
 
 pub use crate::speech::{SpeechCommit, SpeechEpoch, SpeechProvenance, SpeechSegment, SpeechSource};

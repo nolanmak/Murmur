@@ -69,14 +69,17 @@ const ALL_TABLES: &[&str] = &[
     "transcripts",
 ];
 
-/// Device-local attendee release state (#326 D17, N9). These tables are never
-/// archived, so the snapshot leaves them out and
-/// `release_state_never_enters_an_archive` proves they stay out.
+/// Device-local attendee release state (#326 D17, N9) and share-by-email
+/// state (#372 D8). These tables are never archived, so the snapshot leaves
+/// them out and `release_state_never_enters_an_archive` and
+/// `share_state_never_enters_an_archive` prove they stay out.
 const DEVICE_LOCAL_TABLES: &[&str] = &[
     "meeting_releases",
+    "meeting_shares",
     "release_decisions",
     "release_eligibility",
     "release_sent_addresses",
+    "share_recipients",
 ];
 
 // --------------------------------------------------------------- the snapshot

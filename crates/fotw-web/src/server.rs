@@ -275,6 +275,22 @@ fn routes(state: AppState) -> Router {
         .route("/api/meetings/{id}/release", get(api::meeting_release))
         // Talk to this meeting (#372 D12), inside `routes()` for the guard.
         .route("/api/meetings/{id}/talk", post(crate::talk::post))
+        // Share by email (#372 D3-D9, D17, D18).
+        .route("/api/meetings/{id}/share/draft", get(crate::share::draft))
+        .route("/api/meetings/{id}/share", post(crate::share::send))
+        .route("/api/meetings/{id}/shares", get(crate::share::history))
+        .route(
+            "/api/meetings/{id}/summary/current",
+            get(crate::share::summary_current),
+        )
+        .route(
+            "/api/meetings/{id}/contacts/suggest",
+            get(crate::share::suggest),
+        )
+        .route(
+            "/api/settings/mail-account",
+            post(crate::share::mail_account),
+        )
         .route("/api/release/outbox", get(api::release_outbox))
         .route(
             "/api/release/outbox/{id}",

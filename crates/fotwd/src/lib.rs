@@ -40,6 +40,7 @@ pub mod retention;
 pub mod secrets;
 pub mod serve;
 pub mod session;
+pub mod share;
 pub mod speechd;
 pub mod stt;
 pub mod summarize;

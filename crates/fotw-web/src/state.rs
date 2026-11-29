@@ -46,6 +46,7 @@ struct Inner {
     cleanup: OnceLock<Arc<dyn crate::cleanup::CleanupControl>>,
     release: OnceLock<Arc<dyn crate::release::ReleaseControl>>,
     talk: OnceLock<Arc<dyn crate::talk::TalkControl>>,
+    share: OnceLock<Arc<dyn crate::share::ShareControl>>,
 }
 
 impl std::fmt::Debug for dyn RecorderControl {
@@ -108,6 +109,15 @@ impl AppState {
     ) -> Option<Arc<dyn crate::speech_recovery::SpeechRecoveryControl>> {
         self.inner.speech_recovery.get().cloned()
     }
+    /// Attach Share by email (#372) before serving requests.
+    pub fn set_share(&self, control: Arc<dyn crate::share::ShareControl>) {
+        let _ = self.inner.share.set(control);
+    }
+    /// Share by email, absent on read-only servers.
+    pub fn share(&self) -> Option<Arc<dyn crate::share::ShareControl>> {
+        self.inner.share.get().cloned()
+    }
+
     /// Attach the Talk launcher (#372) before serving requests.
     pub fn set_talk(&self, control: Arc<dyn crate::talk::TalkControl>) {
         let _ = self.inner.talk.set(control);
@@ -244,6 +254,7 @@ impl AppState {
                 cleanup: OnceLock::new(),
                 release: OnceLock::new(),
                 talk: OnceLock::new(),
+                share: OnceLock::new(),
                 tickets: TokenTable::new(WS_TICKET_TTL),
                 handoff: TokenTable::new(HANDOFF_TTL),
                 hub: Arc::new(DeltaHub::new()),

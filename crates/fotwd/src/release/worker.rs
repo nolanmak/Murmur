@@ -228,12 +228,39 @@ pub fn fingerprint(segments: &[SourceSegment], corrections: &[NameCorrection]) -
 ///
 /// The meeting or its transcript could not be read. No content.
 pub fn load_input(db: &mut Db, row: &ReleaseRow) -> Result<(PrepareInput, String), &'static str> {
+    let mut input = transcript_input(db, &row.meeting_id, &row.event_title)?;
+    input.recipients = row
+        .recipients
+        .iter()
+        .map(|r| ReleaseRecipient {
+            address: r.address.clone(),
+            display_name: r.display_name.clone(),
+            is_self: r.is_self,
+        })
+        .collect();
+    let print = fingerprint(&input.segments, &input.corrections);
+    Ok((input, print))
+}
+
+/// A [`PrepareInput`] for `meeting_id` with no recipients: the primary
+/// transcript's segments, the meeting's name corrections, its zone and start.
+/// Shared with Share's transcript attachment (#372 D16), which titles it with
+/// the meeting's own title instead of a frozen calendar title.
+///
+/// # Errors
+///
+/// `meeting_unreadable` or `transcript_unreadable`.
+pub(crate) fn transcript_input(
+    db: &mut Db,
+    meeting_id: &str,
+    title: &str,
+) -> Result<PrepareInput, &'static str> {
     let meeting = db
         .meetings()
-        .get(&row.meeting_id)
+        .get(meeting_id)
         .map_err(|_| "meeting_unreadable")?;
-    let stored = crate::summarize::stored_segments(db, &row.meeting_id)
-        .map_err(|_| "transcript_unreadable")?;
+    let stored =
+        crate::summarize::stored_segments(db, meeting_id).map_err(|_| "transcript_unreadable")?;
     let mic_only = stored.iter().all(|s| s.source == fotw_stt::Source::Mic);
     let segments: Vec<SourceSegment> = stored
         .into_iter()
@@ -250,35 +277,22 @@ pub fn load_input(db: &mut Db, row: &ReleaseRow) -> Result<(PrepareInput, String
             text: s.text,
         })
         .collect();
-    let corrections: Vec<NameCorrection> =
-        crate::documents::name_corrections_for(db, &row.meeting_id)
-            .into_iter()
-            .map(|c| NameCorrection {
-                from: c.from,
-                to: c.to,
-            })
-            .collect();
-    let print = fingerprint(&segments, &corrections);
-    Ok((
-        PrepareInput {
-            meeting_id: row.meeting_id.clone(),
-            event_title: row.event_title.clone(),
-            tz: meeting.tz,
-            started_at_ms: meeting.started_at_ms,
-            segments,
-            corrections,
-            recipients: row
-                .recipients
-                .iter()
-                .map(|r| ReleaseRecipient {
-                    address: r.address.clone(),
-                    display_name: r.display_name.clone(),
-                    is_self: r.is_self,
-                })
-                .collect(),
-        },
-        print,
-    ))
+    let corrections: Vec<NameCorrection> = crate::documents::name_corrections_for(db, meeting_id)
+        .into_iter()
+        .map(|c| NameCorrection {
+            from: c.from,
+            to: c.to,
+        })
+        .collect();
+    Ok(PrepareInput {
+        meeting_id: meeting_id.to_owned(),
+        event_title: title.to_owned(),
+        tz: meeting.tz,
+        started_at_ms: meeting.started_at_ms,
+        segments,
+        corrections,
+        recipients: Vec::new(),
+    })
 }
 
 /// Whether auto mode is unlocked for `engine_id` (D11): at least 20 human
