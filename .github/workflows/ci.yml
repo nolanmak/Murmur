@@ -15,6 +15,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a PR cancels that PR's older run; a push to main or a schedule
+# never cancels anything. Same policy as security.yml.
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
