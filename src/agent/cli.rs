@@ -9,10 +9,11 @@ pub fn main(command: &str, args: &[String]) -> Result<(), String> {
         "speak" => speak(args),
         "mcp" => {
             let tools = std::sync::Arc::new(mcp::System::default());
-            mcp::serve(std::io::stdin().lock(), std::io::stdout(), tools.clone())?;
-            // Nobody is left to call stop_speaking once the client hangs up.
+            let served = mcp::serve(std::io::stdin().lock(), std::io::stdout(), tools.clone());
+            // Nobody is left to call stop_speaking once the client hangs up
+            // or the connection fails.
             mcp::Tools::stop(tools.as_ref());
-            Ok(())
+            served
         }
         "agent" => agent(args),
         "audiobook" => {
