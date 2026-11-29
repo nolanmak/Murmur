@@ -1,8 +1,8 @@
 //! `murmur speak`, `murmur mcp` and `murmur agent voice`.
-use super::{mcp, speech};
+use super::{audiobook, doc_text, mcp, speech, synth};
 use std::io::Read;
 
-pub const USAGE: &str = "speak   [--speed 0.75..2] [--text TEXT] (or pipe text) reads text aloud\nmcp     Serve speak, stop_speaking, current_time and session_history to Codex/Claude over stdio\nagent   voice status|system|deepgram [MODEL]|speed N   the voice agents speak with\n\nHold Control+Option to dictate a message the agent should answer aloud.";
+pub const USAGE: &str = "speak   [--speed 0.75..2] [--text TEXT] (or pipe text) reads text aloud\nmcp     Serve speak, stop_speaking, current_time and session_history to Codex/Claude over stdio\naudiobook DOC [-o PATH]  renders a .txt/.md/.html/.rtf/.docx document to one .m4a (default ~/Downloads)\nagent   voice status|system|deepgram [MODEL]|speed N   the voice agents speak with\n\nHold Control+Option to dictate a message the agent should answer aloud.";
 
 pub fn main(command: &str, args: &[String]) -> Result<(), String> {
     match command {
@@ -15,6 +15,10 @@ pub fn main(command: &str, args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "agent" => agent(args),
+        "audiobook" => {
+            println!("{}", render_audiobook(args)?.display());
+            Ok(())
+        }
         _ => Err("Unknown command; use --help".into()),
     }
 }
@@ -63,6 +67,35 @@ pub fn speak_args(
         return Ok((stdin().unwrap_or_default(), speed));
     }
     Ok((rest.join(" "), speed))
+}
+
+pub const AUDIOBOOK_USAGE: &str = "Usage: murmur audiobook DOC [-o PATH]";
+
+/// `murmur audiobook DOC [-o PATH]`: renders with the agent voice settings
+/// (Offline-all and a missing Deepgram key use the macOS voice).
+fn render_audiobook(args: &[String]) -> Result<std::path::PathBuf, String> {
+    let (doc, chosen) = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [doc] => (doc, None),
+        [doc, "-o", out] | ["-o", out, doc] => (doc, Some(std::path::Path::new(out))),
+        _ => return Err(AUDIOBOOK_USAGE.into()),
+    };
+    let doc = std::path::Path::new(doc);
+    let text = doc_text::extract(doc, &synth::Process)?;
+    speech::validate_text(&text).map_err(|_| "The document is empty")?;
+    let home =
+        std::path::PathBuf::from(std::env::var_os("HOME").ok_or("Cannot locate home directory")?);
+    let out = audiobook::output_path(doc, chosen, &home.join("Downloads"), &|_| false);
+    let (settings, offline) = speech::saved()?;
+    let engine = speech::engine(&settings, offline, || {
+        crate::config::load().map(|credentials| credentials.key)
+    });
+    eprintln!("Rendering with {}…", engine.label());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "Cannot start speech runtime")?
+        .block_on(audiobook::render(&text, &engine, &synth::Process, &out))?;
+    Ok(out)
 }
 
 /// All of piped text, however long (#123).
