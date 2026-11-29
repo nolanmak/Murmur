@@ -167,10 +167,12 @@ fn conversion_to_i16_clamps_instead_of_wrapping() {
 }
 
 #[test]
-fn a_resampler_reports_its_output_rate_and_channel_count() {
-    let r = Resampler16k::new(48_000, 2).unwrap();
+fn a_resampler_reports_its_rates_and_channel_count() -> Result<(), ResampleError> {
+    let r = Resampler16k::new(48_000, 2)?;
+    assert_eq!(r.input_rate(), 48_000);
     assert_eq!(r.output_rate(), 16_000);
     assert_eq!(r.channels(), 2);
+    Ok(())
 }
 
 #[test]
