@@ -284,6 +284,16 @@ impl SavedSpeechRecovery {
                     if stop.load(Ordering::Acquire) {
                         break;
                     }
+                    if !capture.has_recording {
+                        match crate::persist::has_session_notes(&mut self.db(), &capture.session) {
+                            Ok(true) => {}
+                            Ok(false) => continue,
+                            Err(_) => {
+                                projection_failed = true;
+                                continue;
+                            }
+                        }
+                    }
                     let outcome = crate::session::SessionOutcome {
                         dir: capture.dir.clone(),
                         started_at_ms: capture.started,

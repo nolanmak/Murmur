@@ -138,6 +138,10 @@ enum SessionCapture {
 /// off, and only the finisher knows whether persist succeeded.
 pub type Finisher = Box<dyn Fn(&Path, &SessionOutcome) -> Option<String> + Send + Sync>;
 
+// An intentional skip resolves the save obligation just like a saved meeting.
+type SessionFinisher =
+    Box<dyn Fn(&Path, &SessionOutcome) -> Result<Option<String>, ()> + Send + Sync>;
+
 /// How a session decides whether, and how, to transcribe.
 ///
 /// Injectable because the real one reads the OS keychain, and a test that
@@ -302,7 +306,7 @@ pub struct DaemonRecorder {
     capture: CaptureMode,
     transcription: TranscriptionFactory,
     capture_scope: Box<dyn Fn() -> Result<fotw_audio::SystemScope, String> + Send + Sync>,
-    finish: Arc<Finisher>,
+    finish: Arc<SessionFinisher>,
     ceiling: Duration,
     ready_deadline: Duration,
     /// How long a session's wind-down may take before it stops waiting on the
@@ -597,6 +601,8 @@ impl DaemonRecorder {
                 owner.errors.record(error.clone());
             }
             ready.fail(error.clone());
+            drop(slot);
+            diag!("  ! {error}");
             return Err(RecorderError::Failed(error));
         }
 
@@ -666,7 +672,7 @@ impl DaemonRecorder {
             on_ready,
             CaptureMode::Prebuilt(Arc::new(open_taps)),
             transcription,
-            finish,
+            Box::new(move |root, outcome| finish(root, outcome).map(Some).ok_or(())),
             ceiling,
             ready_deadline,
         )
@@ -683,7 +689,7 @@ impl DaemonRecorder {
         on_ready: ReadyTap,
         capture: CaptureMode,
         transcription: TranscriptionFactory,
-        finish: Finisher,
+        finish: SessionFinisher,
         ceiling: Duration,
         ready_deadline: Duration,
     ) -> Self {
@@ -704,6 +710,17 @@ impl DaemonRecorder {
             lifecycle: Arc::default(),
             post_pass: Arc::default(),
         }
+    }
+
+    /// Exercise supervised capture with a fake platform in integration tests.
+    #[cfg(feature = "test-guards")]
+    #[must_use]
+    pub fn with_capture_platform(mut self, platform: Arc<dyn AudioPlatform>) -> Self {
+        self.capture = CaptureMode::Supervised {
+            plat: platform,
+            clock: Arc::new(HostClock),
+        };
+        self
     }
 
     /// Set a per-Start scope factory; tests inject device-free policy resolvers.
@@ -936,7 +953,11 @@ fn calendar_link(root: &Path, outcome: &SessionOutcome) -> Option<crate::calenda
 /// leave the library stale for exactly as long as the encode takes, and would
 /// announce nothing at all when promotion fails — even though the row it names
 /// is right there.
-fn persist_and_promote(root: &Path, outcome: &SessionOutcome, ready: &ReadyTap) -> Option<String> {
+fn persist_and_promote(
+    root: &Path,
+    outcome: &SessionOutcome,
+    ready: &ReadyTap,
+) -> Result<Option<String>, ()> {
     if !outcome.segments.is_empty()
         && let Err(e) = session::append_segments(&outcome.dir, &outcome.segments)
     {
@@ -954,9 +975,8 @@ fn persist_and_promote(root: &Path, outcome: &SessionOutcome, ready: &ReadyTap) 
     // and rendering true local time is a dependency decision. Read
     // `dated_fallback_title`'s doc before reaching for a conversion here (#89).
     let title = crate::enrich::dated_fallback_title(fotw_store::now_ms());
-    let link = calendar_link(root, outcome);
     let persist = |db: &mut fotw_store::Db| {
-        crate::persist::persist_session_linked(db, outcome, &title, link.as_ref())
+        crate::persist::persist_live_session(db, outcome, &title, || calendar_link(root, outcome))
     };
 
     // The session's capture lease is held until here (see
@@ -972,14 +992,18 @@ fn persist_and_promote(root: &Path, outcome: &SessionOutcome, ready: &ReadyTap) 
     match saved {
         Err(e) => {
             diag!("  ! could not open the library: {e}");
-            None
+            Err(())
         }
         Ok((mut db, saved)) => match saved {
             Err(e) => {
                 diag!("  ! could not add to the library: {e}");
-                None
+                Err(())
             }
-            Ok(id) => {
+            Ok(None) => {
+                journal::record("recording: skipped empty capture with no audio or notes");
+                Ok(None)
+            }
+            Ok(Some(id)) => {
                 // The id and nothing else: it is what `fotwd summarize <id>`
                 // and every follow-up question take, and it is the only part
                 // of a meeting §10 lets a durable file hold.
@@ -999,7 +1023,7 @@ fn persist_and_promote(root: &Path, outcome: &SessionOutcome, ready: &ReadyTap) 
                 ) {
                     diag!("  ! could not archive the session: {e}");
                 }
-                Some(id)
+                Ok(Some(id))
             }
         },
     }
@@ -1086,7 +1110,7 @@ async fn spawn_session(
     control: SessionControl,
     started_at_ms: u64,
     live: Arc<Mutex<Option<Live>>>,
-    finish: Arc<Finisher>,
+    finish: Arc<SessionFinisher>,
     on_ready: ReadyTap,
     mut work: crate::recorder_lifecycle::WorkLease,
     post_pass: Option<Arc<crate::post_pass::controller::Controller>>,
@@ -1191,13 +1215,13 @@ async fn spawn_session(
             let root2 = root.clone();
             tokio::task::spawn_blocking(move || {
                 let persisted = (finish)(&root2, &outcome);
-                if persisted.is_some() {
+                if persisted.is_ok() {
                     work.saved();
                 }
                 // The blocking owner retains this lease even if its awaiting
                 // async task is cancelled or unwinds before the save returns.
                 drop(work);
-                persisted
+                persisted.ok().flatten()
             })
             .await
             .ok()
