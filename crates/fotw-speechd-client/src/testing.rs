@@ -12,8 +12,8 @@ use std::sync::OnceLock;
 /// test process, with the test binary's own profile; cargo makes that a
 /// no-op when the fake is already fresh.
 ///
-/// With `FOTW_SPEECHD_FAKE_BIN` set, that prebuilt fake is used instead, as-is,
-/// and cargo is not run: for test binaries run where there is no cargo or
+/// With `FOTW_SPEECHD_FAKE_BIN` set, that prebuilt fake is used instead, made
+/// absolute, and cargo is not run: for test binaries run where there is no cargo or
 /// source build, such as a test archive built on another machine. On Windows
 /// it must name the `.exe`. Whoever sets it is responsible for the fake
 /// matching the tests.
@@ -87,39 +87,63 @@ fn prebuilt_fake(prebuilt: std::ffi::OsString, windows: bool) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::prebuilt_fake;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
-    fn scratch_file(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("fotw-prebuilt-fake-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join(name);
-        std::fs::write(&file, b"").unwrap();
-        file
+    /// A fresh directory per test, removed when the test ends.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(test: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("fotw-prebuilt-fake-{}-{test}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn file(&self, name: &str) -> PathBuf {
+            let file = self.0.join(name);
+            std::fs::write(&file, b"").unwrap();
+            file
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]
     #[should_panic(expected = "must name an .exe")]
     fn on_windows_a_prebuilt_fake_without_exe_is_refused() {
-        // Windows would run a neighbouring `fotw-speechd-fake.exe` instead.
-        prebuilt_fake(scratch_file("fotw-speechd-fake").into(), true);
+        // Were `fotw-speechd-fake.exe` beside it, Windows would run that.
+        let scratch = Scratch::new("without-exe");
+        prebuilt_fake(scratch.file("fotw-speechd-fake").into(), true);
     }
 
     #[test]
     fn on_windows_a_prebuilt_fake_exe_is_used_as_named() {
-        let file = scratch_file("Fotw-Speechd-Fake.EXE");
+        let scratch = Scratch::new("exe");
+        let file = scratch.file("Fotw-Speechd-Fake.EXE");
         assert_eq!(prebuilt_fake(file.clone().into(), true), file);
     }
 
     #[test]
     fn elsewhere_an_extensionless_prebuilt_fake_is_used_as_named() {
-        let file = scratch_file("fotw-speechd-fake");
+        let scratch = Scratch::new("extensionless");
+        let file = scratch.file("fotw-speechd-fake");
         assert_eq!(prebuilt_fake(file.clone().into(), false), file);
     }
 
     #[test]
     #[should_panic(expected = "names no file")]
     fn a_missing_prebuilt_fake_is_refused() {
-        let missing = std::env::temp_dir().join("fotw-prebuilt-fake-missing.exe");
-        prebuilt_fake(missing.into(), true);
+        let scratch = Scratch::new("missing");
+        prebuilt_fake(scratch.path().join("fotw-speechd-fake.exe").into(), true);
     }
 }
