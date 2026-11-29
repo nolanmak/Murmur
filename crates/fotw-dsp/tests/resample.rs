@@ -11,7 +11,7 @@
 //! down into the speech band, where it degrades transcription in a way no
 //! one would trace back to the resampler.
 
-use fotw_dsp::resample::{Downmixer, Resampler16k};
+use fotw_dsp::resample::{Downmixer, ResampleError, Resampler16k};
 
 /// Energy at `freq` in `samples`, as a fraction of full scale.
 ///
@@ -176,4 +176,17 @@ fn a_resampler_reports_its_output_rate_and_channel_count() {
 #[test]
 fn an_implausible_input_rate_is_a_typed_error() {
     assert!(Resampler16k::new(0, 1).is_err());
+}
+
+#[test]
+fn resampler_debug_reports_configuration_and_pending_samples() -> Result<(), ResampleError> {
+    let mut resampler = Resampler16k::new(48_000, 2)?;
+    resampler.process_all(&[0.0, 0.0])?;
+
+    let debug = format!("{resampler:?}");
+    assert!(debug.contains("Resampler16k"), "{debug}");
+    assert!(debug.contains("input_rate: 48000"), "{debug}");
+    assert!(debug.contains("channels: 2"), "{debug}");
+    assert!(debug.contains("pending_samples: 2"), "{debug}");
+    Ok(())
 }
