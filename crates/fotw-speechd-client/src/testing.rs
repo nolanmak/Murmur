@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
-/// `target/<profile>/fotw-speechd-fake`, up to date with its source.
+/// `target/<profile>/fotw-speechd-fake`, up to date with its source (unless
+/// `FOTW_SPEECHD_FAKE_BIN` overrides it, below).
 ///
 /// Cargo builds a dependency's binaries only for that crate's own tests, so a
 /// test elsewhere finds whatever fake an earlier build left behind, which can
@@ -25,7 +26,9 @@ pub fn fake_helper() -> PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
     PATH.get_or_init(|| {
         if let Some(prebuilt) = std::env::var_os("FOTW_SPEECHD_FAKE_BIN") {
-            let path = PathBuf::from(prebuilt);
+            // Absolute, so a bare name is not looked up on PATH when spawned.
+            let path = std::path::absolute(PathBuf::from(prebuilt))
+                .expect("FOTW_SPEECHD_FAKE_BIN as an absolute path");
             assert!(
                 path.is_file(),
                 "FOTW_SPEECHD_FAKE_BIN names no file: {}",
