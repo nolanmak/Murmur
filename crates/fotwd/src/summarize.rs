@@ -492,7 +492,7 @@ where
         input_tokens: Some((outcome.usage_a.input_tokens + outcome.usage_b.input_tokens) as i64),
         output_tokens: Some((outcome.usage_a.output_tokens + outcome.usage_b.output_tokens) as i64),
         cost_micros: None,
-        template_id: None,
+        template_id: Some(template.slug.clone()),
         origin_device_id: "local".to_owned(),
     };
     let summary = match origin {
