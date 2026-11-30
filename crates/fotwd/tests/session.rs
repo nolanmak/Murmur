@@ -96,6 +96,43 @@ async fn a_session_captures_audio_to_a_finalized_wal() {
     assert!(state.system_seconds() > 0.5);
 }
 
+#[tokio::test]
+async fn saved_meeting_matches_the_wal_stop_clock() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let control = session::SessionControl::new();
+    // Keep the synthetic Stop inside the library's range and distinct from the host clock.
+    let stopped = i64::MAX as u64;
+    control.ready.signal_capture_stopped(stopped);
+    let outcome = session::run_with_control(
+        &root.path().join("sessions"),
+        source(tone(1.0)),
+        None,
+        Transcription::Disabled,
+        Duration::from_millis(200),
+        control,
+    )
+    .await?;
+
+    assert_eq!(outcome.capture_ended_at_ms, Some(stopped));
+    let state = SessionState::read(&outcome.dir)?;
+    assert_eq!(state.manifest.ended_at_ms, Some(stopped));
+    assert_eq!(state.manifest.started_at_ms, outcome.started_at_ms);
+
+    let key = fotw_store::DbKey::from_bytes([0x4e; 32]);
+    let mut db = fotw_store::Db::open(root.path().join("db.sqlite3"), &key)?;
+    let id = fotwd::persist::persist_session_linked(&mut db, &outcome, "Capture", None)?;
+    let meeting = db.meetings().get(&id)?;
+    let ended = i64::try_from(stopped)?;
+    let started = i64::try_from(outcome.started_at_ms)?;
+    assert_eq!(meeting.started_at_ms, started);
+    assert_eq!(meeting.ended_at_ms, Some(ended));
+    assert_eq!(meeting.duration_ms, Some(ended - started));
+    let exported = db.export_meeting(&id)?;
+    assert_eq!(exported.meeting.ended_at_ms, meeting.ended_at_ms);
+    assert_eq!(exported.meeting.duration_ms, meeting.duration_ms);
+    Ok(())
+}
+
 /// Recording must not depend on transcription being configured. This is the
 /// whole reason raw audio is written before anything derived: a meeting is
 /// never lost because a key expired or the network was down.
