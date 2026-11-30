@@ -89,8 +89,9 @@ pub struct MailMessage<'a> {
     pub subject: &'a str,
     /// The plain-text body; empty for the owner notice.
     pub body: &'a str,
-    /// The attachment's temp file; `None` for the owner notice.
-    pub attachment: Option<&'a Path>,
+    /// Attachment files, one `-a` each: release sends one (none for the
+    /// owner notice), Share up to two (#372 D16).
+    pub attachments: &'a [&'a Path],
 }
 
 /// Why a `gws` call did not succeed. Codes only: no variant carries text.
@@ -169,7 +170,7 @@ pub fn send_argv(message: &MailMessage<'_>) -> Vec<OsString> {
         format!("--subject={}", message.subject).into(),
         format!("--body={}", message.body).into(),
     ];
-    if let Some(path) = message.attachment {
+    for path in message.attachments {
         // Always an absolute path under the library, so it cannot start
         // with `-`; an `OsString` so a non-UTF-8 library path survives.
         argv.push("-a".into());
@@ -605,6 +606,46 @@ impl Preflight {
     }
 }
 
+/// Share's own sender check (#372 D3): the mail account's address, with no
+/// allowed-domain rule and no comparison against release's stored sender.
+/// Lowercased. A single-slot cache keyed on the [`MailConfig`], 10 minutes,
+/// failures never cached; a real send passes `fresh` to bypass it.
+#[derive(Debug, Default)]
+pub struct ShareSender {
+    last: Option<(MailConfig, String, i64)>,
+}
+
+impl ShareSender {
+    /// The sender for `config`.
+    ///
+    /// # Errors
+    ///
+    /// [`PreflightError::Gws`] with the runner's error.
+    pub fn check(
+        &mut self,
+        runner: &dyn MailRunner,
+        config: &MailConfig,
+        now_ms: i64,
+        fresh: bool,
+    ) -> Result<String, PreflightError> {
+        if !fresh
+            && let Some((cached, sender, at)) = &self.last
+            && cached == config
+            && now_ms.saturating_sub(*at) < PREFLIGHT_TTL_MS
+        {
+            return Ok(sender.clone());
+        }
+        self.last = None;
+        let sender = runner
+            .profile_address(config)
+            .map_err(PreflightError::Gws)?
+            .trim()
+            .to_lowercase();
+        self.last = Some((config.clone(), sender.clone(), now_ms));
+        Ok(sender)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -623,7 +664,7 @@ mod tests {
             to: &to,
             subject: "--to=evil@example.org",
             body: "-a /etc/passwd",
-            attachment: Some(&attachment),
+            attachments: &[&attachment],
         };
         assert_eq!(
             send_argv(&message),
@@ -650,7 +691,7 @@ mod tests {
             to: &to,
             subject: "s",
             body: "",
-            attachment: None,
+            attachments: &[],
         };
         let argv = send_argv(&message);
         assert!(argv.contains(&OsString::from("--body=")), "{argv:?}");

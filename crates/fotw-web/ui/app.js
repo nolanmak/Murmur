@@ -142,7 +142,11 @@ async function api(path, options) {
     // (#112); the rest ignore the extra property.
     const failed = new Error("request failed");
     failed.status = res.status;
-    try { failed.code = (await res.json()).error; } catch (_) {}
+    try {
+      const body = await res.json();
+      failed.code = body.error;
+      if (body.index !== undefined) failed.index = body.index;
+    } catch (_) {}
     throw failed;
   }
   return res.json();
@@ -448,6 +452,12 @@ function renderDetail(detail) {
 
   // Attendee release (#326 5.7): one line from the status endpoint.
   if (typeof FOTWRelease !== "undefined") FOTWRelease.line(detail.meeting.id, el.detail, api);
+  // Share by email (#372): the meeting's send history, and the summary poll
+  // that shows a Talk session's save_summary without a reload (D18).
+  if (typeof FOTWShare !== "undefined") {
+    FOTWShare.history(detail.meeting.id, el.detail, api);
+    FOTWShare.watch(detail.meeting.id, api, refreshLibrary);
+  }
 
   mountSharingDocument(detail, el.detail);
 
@@ -2298,6 +2308,26 @@ function actionsRow(detail) {
       copyButton("Copy transcript", () => storedTranscriptPayload(detail)),
     );
   }
+  if (typeof FOTWShare !== "undefined") {
+    const email = document.createElement("button");
+    email.type = "button";
+    email.className = "copy";
+    email.textContent = "Email this meeting";
+    email.addEventListener("click", () => {
+      const open = el.detail.querySelector(".share-composer");
+      if (open) {
+        open.querySelector("input")?.focus();
+        return;
+      }
+      const host = document.createElement("div");
+      row.after(host);
+      FOTWShare.compose(detail.meeting.id, host, api, () => {
+        host.remove();
+        refreshLibrary(detail.meeting.id);
+      });
+    });
+    row.appendChild(email);
+  }
   row.appendChild(talkButton(detail.meeting.id, "claude", "Talk in Claude"));
   row.appendChild(talkButton(detail.meeting.id, "codex", "Talk in Codex"));
   return row.firstChild ? row : null;
@@ -2319,19 +2349,19 @@ const TALK_MESSAGES = {
 // The provider each CLI sends the meeting to, and the summary policies that
 // already send meetings there (#372 R-B2).
 const TALK_PROVIDER = {
-  claude: { name: "Anthropic", policies: ["anthropic", "claude_cli"] },
-  codex: { name: "OpenAI", policies: ["codex_cli"] },
+  claude: { name: "Anthropic" },
+  codex: { name: "OpenAI" },
 };
 
 async function talkAllowed(client) {
   const provider = TALK_PROVIDER[client];
-  let policy = "";
+  let settings = null;
   try {
-    policy = (await api("/api/settings/summarize")).settings.policy || "";
+    settings = await api("/api/settings/summarize");
   } catch (_) {
-    // Unknown policy: ask, rather than assume it already goes there.
+    // Unknown settings: ask, rather than assume it already goes there.
   }
-  if (provider.policies.includes(policy)) return true;
+  if (typeof FOTWShare !== "undefined" && FOTWShare.talkUsesProvider(settings, client)) return true;
   return window.confirm(
     "This sends the meeting to " + provider.name +
     " through the " + (client === "claude" ? "Claude Code" : "Codex") +

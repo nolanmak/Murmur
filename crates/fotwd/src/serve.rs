@@ -661,6 +661,24 @@ async fn serve_until_stopped(
             .set_capture(Arc::new(crate::capture_settings::SettingsControl::new(db)));
     }
 
+    // Share by email (#372). The startup sweep runs here and only here: a CLI
+    // or `fotwd mcp` opening the library must never mark a live send unknown.
+    if let Ok(mut db) = crate::open_library(&root) {
+        let data_root = root.parent().unwrap_or(&root).to_owned();
+        crate::share::send::startup_sweep(&mut db, &data_root);
+        let calendar_root = root.clone();
+        server
+            .state()
+            .set_share(Arc::new(crate::share::control::ShareService::new(
+                db,
+                data_root,
+                Arc::new(crate::release::SystemGws::default()),
+                Arc::new(crate::share::suggest::GwsPeople),
+                Arc::new(move || crate::calendar::for_library_root(&calendar_root)),
+                Arc::new(fotw_store::now_ms),
+            )));
+    }
+
     // Talk to this meeting (#372 D12): its own library connection, used only
     // to confirm the meeting exists before Terminal is asked to open.
     if let Ok(db) = crate::open_library(&root) {
