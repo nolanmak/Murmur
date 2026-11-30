@@ -3823,16 +3823,25 @@ fn pump_drain(
             }));
         }
 
-        match drain_by {
+        let drained = !moved && stop_quiescent;
+        match drain_by.map(|by| (by, Instant::now())) {
             // Still recording. Nothing to do but wait for more audio.
             None if !moved => std::thread::sleep(IDLE_POLL),
             None => {}
-            Some(_) if !moved && stop_quiescent => break,
-            // Draining, and still behind when the deadline expired. What is
-            // left in the rings is audio nobody will ever write — but the
-            // finalize below still runs, which is the whole point: a session
-            // left unfinalized is one `promote::pending` skips for good.
-            Some(by) if Instant::now() >= by => {
+            Some((by, at)) if at >= by || drained => {
+                #[cfg(test)]
+                pump_drain_tests::observe_drain(pump_drain_tests::DrainEvent::Ended {
+                    deadline: by,
+                    at,
+                });
+                if drained {
+                    break;
+                }
+
+                // Draining, and still behind when the deadline expired. What is
+                // left in the rings is audio nobody will ever write — but the
+                // finalize below still runs, which is the whole point: a session
+                // left unfinalized is one `promote::pending` skips for good.
                 if let Some(sup) = supervision.as_mut() {
                     for meta in std::iter::once(&mut sup.system).chain(sup.mic.iter_mut()) {
                         // Admission is closed. A delivery can still be in
@@ -3852,19 +3861,11 @@ fn pump_drain(
                 };
                 break;
             }
-            Some(by) if !moved => {
+            Some((by, _)) if !moved => {
                 std::thread::sleep(IDLE_POLL.min(by.saturating_duration_since(Instant::now())));
             }
             Some(_) => {}
         }
-    }
-
-    #[cfg(test)]
-    if let Some(deadline) = drain_by {
-        pump_drain_tests::observe_drain(pump_drain_tests::DrainEvent::Ended {
-            deadline,
-            at: Instant::now(),
-        });
     }
 
     if let Some(gate) = &transcription.stt.echo_gate {
@@ -4827,7 +4828,13 @@ mod pump_drain_tests {
         fn on_frames(&mut self, pcm: &[f32], ts: CaptureTimestamp, flags: FrameFlags) {
             let _ = self.entered.send(());
             if let Some(release) = self.release.take() {
-                assert_eq!(release.recv_timeout(CALLBACK_TIMEOUT), Ok(()));
+                match release.recv_timeout(CALLBACK_TIMEOUT) {
+                    Ok(()) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        panic!("fixture callback was never released")
+                    }
+                }
             }
             self.sink.on_frames(pcm, ts, flags);
         }
@@ -5119,6 +5126,8 @@ mod pump_drain_tests {
         let drain = IDLE_POLL * 2;
 
         std::thread::scope(|threads| -> TestResult {
+            // Drop the sender before scope joins the callback on unwind.
+            let release_old = old.release;
             let mut old_sink = old.sink;
             let old_delivery = threads.spawn(move || deliver(&mut *old_sink, &[0.5; 160]));
             old.entered.recv_timeout(CALLBACK_TIMEOUT)?;
@@ -5161,7 +5170,7 @@ mod pump_drain_tests {
             let mut next_sink = next.sink;
             threads.spawn(move || deliver(&mut *next_sink, &[-0.25; 80]));
             next.entered.recv_timeout(CALLBACK_TIMEOUT)?;
-            old.release.send(())?;
+            release_old.send(())?;
             old_delivery.join().map_err(|_| "old callback panicked")?;
             finish_stop.send(())?;
             next.release.send(())?;
