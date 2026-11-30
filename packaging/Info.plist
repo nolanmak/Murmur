@@ -38,6 +38,8 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>FlyOnTheWall records your microphone so your own speech appears in the transcript, labelled separately from everyone else's.</string>
 
+	<key>NSAppleEventsUsageDescription</key>
+	<string>FlyOnTheWall opens a Terminal window to start a Claude Code or Codex session about a meeting when you click Talk.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>FlyOnTheWall reads your calendar locally to label recordings with the right meeting and to suggest speaker names. Calendar data never leaves your Mac.</string>
 </dict>

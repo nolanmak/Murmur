@@ -45,6 +45,7 @@ struct Inner {
     documents: OnceLock<Arc<dyn crate::documents::DocumentControl>>,
     cleanup: OnceLock<Arc<dyn crate::cleanup::CleanupControl>>,
     release: OnceLock<Arc<dyn crate::release::ReleaseControl>>,
+    talk: OnceLock<Arc<dyn crate::talk::TalkControl>>,
 }
 
 impl std::fmt::Debug for dyn RecorderControl {
@@ -107,6 +108,15 @@ impl AppState {
     ) -> Option<Arc<dyn crate::speech_recovery::SpeechRecoveryControl>> {
         self.inner.speech_recovery.get().cloned()
     }
+    /// Attach the Talk launcher (#372) before serving requests.
+    pub fn set_talk(&self, control: Arc<dyn crate::talk::TalkControl>) {
+        let _ = self.inner.talk.set(control);
+    }
+    /// The Talk launcher, absent on read-only servers.
+    pub fn talk(&self) -> Option<Arc<dyn crate::talk::TalkControl>> {
+        self.inner.talk.get().cloned()
+    }
+
     /// Install saved application-exclusion preferences before serving requests.
     pub fn set_capture(&self, control: Arc<dyn crate::capture::CaptureControl>) {
         let _ = self.inner.capture.set(control);
@@ -233,6 +243,7 @@ impl AppState {
                 speech_recovery: OnceLock::new(),
                 cleanup: OnceLock::new(),
                 release: OnceLock::new(),
+                talk: OnceLock::new(),
                 tickets: TokenTable::new(WS_TICKET_TTL),
                 handoff: TokenTable::new(HANDOFF_TTL),
                 hub: Arc::new(DeltaHub::new()),

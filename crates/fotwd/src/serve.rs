@@ -661,6 +661,14 @@ async fn serve_until_stopped(
             .set_capture(Arc::new(crate::capture_settings::SettingsControl::new(db)));
     }
 
+    // Talk to this meeting (#372 D12): its own library connection, used only
+    // to confirm the meeting exists before Terminal is asked to open.
+    if let Ok(db) = crate::open_library(&root) {
+        server
+            .state()
+            .set_talk(Arc::new(crate::talk::TalkService::new(db, root.clone())));
+    }
+
     // The post-meeting cleanup (#246): one worker, resuming whatever a
     // previous daemon left, which the recording tail waits on before it
     // summarizes. Its own library connections, like every control here.
