@@ -266,3 +266,57 @@ test('sharing excerpts retain the full transcript speech origin after trimming',
   assert.match(md,/Time since first speech/);
   assert.equal(e.document.excerpts[0].offset_ms,36000);
 });
+
+// #372 follow-up: a click while enrichment is still writing the automatic
+// draft waits for that draft instead of starting a second engine call, and
+// shows how long it has been working.
+function timed(w) {
+  const timers = [];
+  w.ctx.setTimeout = (fn) => { timers.push(fn); return timers.length; };
+  w.ctx.clearTimeout = () => {};
+  return { run: async () => { const due = timers.splice(0); for (const fn of due) await fn(); await flush(); } };
+}
+test('a click during the automatic draft waits for it and downloads once it lands', async () => {
+  const w = workflow(); const clock = timed(w);
+  const started = Date.now() - 84000;
+  let ready = false;
+  w.respond(req => {
+    if (req.action === 'generate') throw new Error('must not start a second engine call');
+    return ready ? savedState() : {document: null, revision: 0, automatic: true, preparing_since_ms: started};
+  });
+  w.mount('meeting'); await flush();
+  const wait = w.button('Download when ready');
+  assert.ok(wait, 'the button says it will wait');
+  assert.match(w.find('p')?.textContent + all(w), /1:2\d so far/);
+  await wait.click();
+  assert.equal(w.requests.filter(r => r.action === 'generate').length, 0);
+  assert.equal(w.downloads.length, 0, 'nothing to download yet');
+  await clock.run(); await clock.run(); await clock.run();
+  assert.equal(w.downloads.length, 0, 'still writing');
+  ready = true;
+  await clock.run(); await clock.run(); await clock.run();
+  assert.equal(w.downloads.length, 1, 'it downloads the moment the draft exists');
+  assert.ok(w.button('Download .md'));
+});
+test('without a click, the panel flips to Download .md when the automatic draft lands', async () => {
+  const w = workflow(); const clock = timed(w);
+  let ready = false;
+  w.respond(() => ready ? savedState() : {document: null, revision: 0, automatic: true, preparing_since_ms: Date.now()});
+  w.mount('meeting'); await flush();
+  ready = true;
+  await clock.run(); await clock.run(); await clock.run();
+  assert.equal(w.downloads.length, 0, 'no click, no download');
+  assert.ok(w.button('Download .md'));
+});
+test('creating a document shows a live elapsed timer', async () => {
+  const w = workflow(); const clock = timed(w);
+  w.mount('meeting'); await flush();
+  let finish;
+  w.respond(req => req.action === 'generate' ? new Promise(r => { finish = r; }) : savedState());
+  const creating = w.button('Create & download .md').click();
+  await clock.run();
+  assert.match(all(w), /Creating your document.*0:0\d so far/);
+  finish(savedState()); await creating;
+  assert.equal(w.downloads.length, 1);
+});
+function all(w) { return w.ctx.document.body.textContent; }
