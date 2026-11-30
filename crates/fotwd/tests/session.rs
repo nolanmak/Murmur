@@ -99,16 +99,21 @@ async fn a_session_captures_audio_to_a_finalized_wal() {
 #[tokio::test]
 async fn saved_meeting_matches_the_wal_stop_clock() -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
-    let outcome = session::run(
+    let control = session::SessionControl::new();
+    // Keep the synthetic Stop inside the library's range and distinct from the host clock.
+    let stopped = i64::MAX as u64;
+    control.ready.signal_capture_stopped(stopped);
+    let outcome = session::run_with_control(
         &root.path().join("sessions"),
         source(tone(1.0)),
         None,
         Transcription::Disabled,
         Duration::from_millis(200),
+        control,
     )
     .await?;
 
-    let stopped = outcome.capture_ended_at_ms.ok_or("missing Stop time")?;
+    assert_eq!(outcome.capture_ended_at_ms, Some(stopped));
     let state = SessionState::read(&outcome.dir)?;
     assert_eq!(state.manifest.ended_at_ms, Some(stopped));
     assert_eq!(state.manifest.started_at_ms, outcome.started_at_ms);

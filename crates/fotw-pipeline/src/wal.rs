@@ -1292,20 +1292,6 @@ mod finalization_tests {
     use super::*;
 
     #[test]
-    fn finalize_without_a_stop_checkpoint_uses_the_finalization_time() -> std::io::Result<()> {
-        let root = tempfile::tempdir()?;
-        let mut wal = SessionWal::create(root.path(), 16_000, 1)?;
-        wal.checkpoint_capture(60_000, false)?;
-
-        let before = now_ms();
-        let dir = wal.finalize()?;
-        let after = now_ms();
-        let end = read_manifest(&dir)?.ended_at_ms;
-        assert!(end.is_some_and(|end| (before..=after).contains(&end)));
-        Ok(())
-    }
-
-    #[test]
     fn failed_final_flush_leaves_the_manifest_unfinalized() -> std::io::Result<()> {
         let root = tempfile::tempdir()?;
         let mut wal = SessionWal::create(root.path(), 16_000, 1)?;

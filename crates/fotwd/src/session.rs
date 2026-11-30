@@ -4538,7 +4538,8 @@ mod pump_clock_tests {
         let dir = wal.dir().to_owned();
         let ready = ReadySignal::default();
         ready.signal_capture(wal.manifest().id.clone(), wal.manifest().started_at_ms);
-        ready.signal_capture_stopped(wal.manifest().started_at_ms + 25);
+        let rejected_stop = u64::MAX;
+        ready.signal_capture_stopped(rejected_stop);
         // Refuse checkpoint publication without affecting either raw track.
         std::fs::remove_file(dir.join("capture-clock.json")).unwrap();
         std::fs::create_dir(dir.join("capture-clock.json")).unwrap();
@@ -4572,10 +4573,12 @@ mod pump_clock_tests {
         );
         assert_eq!(counts.archive_warnings.len(), 1);
         assert!(counts.archive_warnings[0].contains("capture clock checkpoint failed"));
-        assert!(
-            fotw_pipeline::wal::SessionState::read(&dir)
-                .unwrap()
-                .is_finalized()
+        let finalized = fotw_pipeline::wal::SessionState::read(&dir).unwrap();
+        assert!(finalized.is_finalized());
+        assert_ne!(
+            finalized.manifest.ended_at_ms,
+            Some(rejected_stop),
+            "a failed checkpoint must use the finalization clock fallback"
         );
         std::fs::remove_dir_all(root).unwrap();
     }
