@@ -130,6 +130,17 @@ function printSharingDocument(editor) {
   window.addEventListener("afterprint", cleanup, { once: true });
   window.print();
 }
+// "M:SS" since `sinceMs`.
+function sharingElapsed(sinceMs) {
+  const secs = Math.max(0, Math.floor((Date.now() - sinceMs) / 1000));
+  return Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0");
+}
+// Rough minutes for the summary plus document of a meeting this long: about a
+// minute of overhead and 2.5 s per meeting minute (a 54-minute call took 186 s).
+function sharingEstimateMinutes(durationMs) {
+  const minutes = (durationMs || 0) / 60000;
+  return Math.max(1, Math.round((60 + 2.5 * minutes) / 60));
+}
 async function sharingRequest(id, body) {
   const result = await api("/api/meetings/" + encodeURIComponent(id) + "/document", {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
@@ -151,6 +162,7 @@ function mountSharingDocument(detail, host) {
   // Refreshed on every mount, not just creation: after a rename the detail pane
   // re-mounts with the new meeting title, and the download/print name reads it.
   editor.meetingTitle = detail.meeting.title || "";
+  editor.durationMs = detail.meeting.duration_ms || 0;
   const panel = document.createElement("section");
   panel.className = "sharing-panel";
   host.appendChild(panel);
@@ -161,10 +173,36 @@ function mountSharingDocument(detail, host) {
     editor.automatic = state.automatic; editor.loaded = true;
     editor.markdown = state.document ? state.document.markdown : "";
     editor.excluded = new Set(); editor.dirty = false;
+    // The background pass is still writing this meeting's summary and
+    // automatic draft (#372 follow-up): wait for it instead of a second call.
+    editor.preparingSince = !state.document && state.preparing_since_ms ? state.preparing_since_ms : null;
+    if (state.document && editor.waitingToDownload) {
+      editor.waitingToDownload = false;
+      startDownload();
+    }
+    if (!state.document && !editor.preparingSince) editor.waitingToDownload = false;
+    if (editor.preparingSince) tick();
+  }
+  // One timer at a time: repaints the elapsed clock every second, and while
+  // the automatic draft is being written, checks every 3 s whether it landed.
+  function tick() {
+    if (editor.ticking) return;
+    editor.ticking = true;
+    setTimeout(async () => {
+      editor.ticking = false;
+      if (!editor.preparingSince && !editor.busy) return;
+      editor.ticks = (editor.ticks || 0) + 1;
+      if (editor.preparingSince && !editor.busy && editor.ticks % 3 === 0) {
+        try { accept(await sharingRequest(id, {action: "load"})); } catch (_) { /* next tick */ }
+      }
+      editor.render?.();
+      if (editor.preparingSince || editor.busy) tick();
+    }, 1000);
   }
   async function run(body, label, download = false) {
     if (editor.busy) return;
-    editor.busy = true; editor.downloading = download; editor.message = label; editor.render?.();
+    editor.busy = true; editor.downloading = download; editor.message = label;
+    editor.busySince = Date.now(); tick(); editor.render?.();
     try {
       const state = await sharingRequest(id, body);
       if (body.action === "configure") editor.automatic = state.automatic;
@@ -202,6 +240,20 @@ function mountSharingDocument(detail, host) {
       editor.message = "Your draft is saved, but the download could not start. Click Download .md to retry.";
     }
   }
+  function statusText() {
+    const estimate = "usually about " + sharingEstimateMinutes(editor.durationMs) + " min";
+    if (!editor.document && editor.preparingSince && !editor.busy) {
+      return "Writing this meeting's summary and document now: " + sharingElapsed(editor.preparingSince)
+        + " so far (" + estimate + "). " + (editor.waitingToDownload
+          ? "It will download as soon as it's ready."
+          : "Click Download when ready to get it the moment it lands.");
+    }
+    if (editor.busy && editor.busySince && editor.message.startsWith("Creating")) {
+      return "Creating your document: " + sharingElapsed(editor.busySince) + " so far (" + estimate
+        + "). It will download when ready.";
+    }
+    return editor.message;
+  }
   function render() {
     if (!panel.isConnected) return;
     clear(panel);
@@ -214,6 +266,9 @@ function mountSharingDocument(detail, host) {
     const create = () => run({action: "generate", purpose: editor.purpose, audience: editor.audience,
       revision: editor.revision}, "Creating your document… It will download when ready.", true);
     const primary = button("", () => {
+      if (!editor.document && editor.preparingSince) {
+        editor.waitingToDownload = true; editor.render?.(); return;
+      }
       if (!editor.document) return create();
       if (editor.dirty) return run({action: "save", revision: editor.revision, markdown: editor.markdown,
         excluded_indices: Array.from(editor.excluded)}, "Saving your changes…", true);
@@ -222,9 +277,11 @@ function mountSharingDocument(detail, host) {
     // The spinner is CSS on the button itself, so the label stays the button's whole text.
     primary.className = editor.busy && editor.downloading ? "document-primary is-busy" : "document-primary";
     const updatePrimary = () => {
-      primary.textContent = !editor.document ? "Create & download .md"
+      primary.textContent = !editor.document && editor.preparingSince ? "Download when ready"
+        : !editor.document ? "Create & download .md"
         : editor.dirty ? "Save & download .md" : "Download .md";
-      primary.disabled = editor.busy || !editor.loaded || (editor.dirty && !editor.markdown.trim());
+      primary.disabled = editor.busy || !editor.loaded || (editor.dirty && !editor.markdown.trim())
+        || Boolean(editor.waitingToDownload && !editor.document);
     };
     updatePrimary(); actions.appendChild(primary);
     if (editor.document) actions.appendChild(button("Print / PDF", () => printSharingDocument(editor), editor.busy));
@@ -236,7 +293,7 @@ function mountSharingDocument(detail, host) {
       const spinner = document.createElement("span"); spinner.className = "document-spinner";
       spinner.setAttribute("aria-hidden", "true"); status.appendChild(spinner);
     }
-    status.appendChild(document.createTextNode(editor.message)); panel.appendChild(status);
+    status.appendChild(document.createTextNode(statusText())); panel.appendChild(status);
 
     const options = document.createElement("details"); options.className = "document-options";
     options.open = Boolean(editor.optionsOpen);

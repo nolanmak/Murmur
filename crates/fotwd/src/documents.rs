@@ -52,10 +52,17 @@ fn read(db: &mut Db, id: &str) -> Result<DocumentState, String> {
             .speech_origin_ms()
             .and_then(|ms| u64::try_from(ms).ok());
     }
+    let automatic = automatic(db);
+    let preparing_since_ms = if document.is_none() && automatic {
+        crate::enrich::enriching_since(id)
+    } else {
+        None
+    };
     Ok(DocumentState {
         document,
         revision,
-        automatic: automatic(db),
+        automatic,
+        preparing_since_ms,
     })
 }
 
@@ -694,6 +701,44 @@ impl DocumentControl for Documents {
 
 #[cfg(test)]
 mod tests {
+
+    /// #372 follow-up: while enrichment is writing a meeting's summary and
+    /// automatic draft, the document state says so, so the UI can wait for
+    /// that draft instead of starting a second engine call.
+    #[test]
+    fn the_state_reports_an_automatic_draft_in_progress() {
+        let mut db =
+            fotw_store::Db::open_in_memory(&fotw_store::DbKey::from_bytes([21; 32])).unwrap();
+        let id = db
+            .meetings()
+            .create(fotw_store::NewMeeting::new("dev", "UTC").title("Sync"))
+            .unwrap();
+        assert_eq!(read(&mut db, &id).unwrap().preparing_since_ms, None);
+        {
+            let _flight = crate::enrich::mark_in_flight(&id);
+            let since = read(&mut db, &id).unwrap().preparing_since_ms;
+            assert!(since.is_some_and(|ms| ms > 0));
+            assert_eq!(crate::enrich::enriching_since(&id), since);
+        }
+        assert_eq!(
+            read(&mut db, &id).unwrap().preparing_since_ms,
+            None,
+            "dropping the guard clears it, even on an early return"
+        );
+    }
+
+    #[test]
+    fn no_wait_is_reported_when_automatic_drafts_are_off_or_a_draft_exists() {
+        let mut db =
+            fotw_store::Db::open_in_memory(&fotw_store::DbKey::from_bytes([22; 32])).unwrap();
+        let id = db
+            .meetings()
+            .create(fotw_store::NewMeeting::new("dev", "UTC").title("Sync"))
+            .unwrap();
+        let _flight = crate::enrich::mark_in_flight(&id);
+        db.put_setting(AUTO_KEY, "false").unwrap();
+        assert_eq!(read(&mut db, &id).unwrap().preparing_since_ms, None);
+    }
     use super::*;
     use fotw_stt::transcript::{Source, TranscriptSegment};
     use fotw_summarize::{

@@ -200,12 +200,45 @@ pub struct EnrichReport {
     pub problems: Vec<String>,
 }
 
+/// Meetings whose enrichment pass (title, summary, automatic draft) is
+/// running in this process, with when it started (epoch ms). The document
+/// panel reads it so a click during the pass waits for the automatic draft
+/// instead of starting a second engine call.
+static IN_FLIGHT: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, i64>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Marks `meeting_id` as being enriched until the guard drops.
+pub(crate) struct InFlight(String);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        if let Ok(mut map) = IN_FLIGHT.lock() {
+            map.remove(&self.0);
+        }
+    }
+}
+
+/// Start marking `meeting_id` as being enriched.
+pub(crate) fn mark_in_flight(meeting_id: &str) -> InFlight {
+    if let Ok(mut map) = IN_FLIGHT.lock() {
+        map.insert(meeting_id.to_owned(), fotw_store::now_ms());
+    }
+    InFlight(meeting_id.to_owned())
+}
+
+/// When the running enrichment pass for `meeting_id` started, if one is.
+#[must_use]
+pub fn enriching_since(meeting_id: &str) -> Option<i64> {
+    IN_FLIGHT.lock().ok()?.get(meeting_id).copied()
+}
+
 /// Enrich against an open library and credential store.
 pub async fn enrich_meeting_with(
     db: &mut Db,
     store: &dyn KeyStore,
     meeting_id: &str,
 ) -> EnrichReport {
+    let _flight = mark_in_flight(meeting_id);
     let mut report = EnrichReport::default();
 
     // The started stamp, before anything else: it is the grace anchor the
