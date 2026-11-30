@@ -451,8 +451,10 @@ fn templates_command(args: &[String]) -> ExitCode {
 /// the library-open banner and any error go to stderr so they cannot corrupt
 /// the stream.
 fn mcp_command(args: &[String]) -> ExitCode {
-    let root = positionals(args, &[])
-        .first()
+    let parsed = fotwd::mcp::parse_args(args);
+    let root = parsed
+        .dir
+        .as_deref()
         .map_or_else(default_root, PathBuf::from);
     let db = match open_db(&root) {
         Ok(d) => d,
@@ -462,7 +464,10 @@ fn mcp_command(args: &[String]) -> ExitCode {
         }
     };
     eprintln!("fotwd mcp: serving the meeting library over stdio");
-    match fotwd::mcp::Server::new(db).serve_stdio() {
+    match fotwd::mcp::Server::new(db)
+        .with_client(parsed.client)
+        .serve_stdio()
+    {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("fotwd: mcp server: {e}");

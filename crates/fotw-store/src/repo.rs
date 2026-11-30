@@ -36,6 +36,11 @@ const AWAITING_ENRICHMENT: &str = "EXISTS (SELECT 1 FROM segments s WHERE s.meet
      AND (m.enrich_status IS NULL
           OR m.enrich_status IN ('no_engine', 'engine_unresolvable'))";
 
+/// The `summaries.provider` an agent session's `save_summary` writes (#372
+/// D11). Generated output never replaces a current summary with this
+/// provider; see [`MeetingRepo::insert_summary_if_setting`].
+pub const AGENT_SESSION_PROVIDER: &str = "agent-session";
+
 /// The `app_meta` namespace holding each meeting's newest enrichment pass
 /// token (#335). Local concurrency state: archive export skips it and import
 /// drops it, the same as `summary_input_epoch:`.
@@ -108,13 +113,30 @@ impl MeetingRepo<'_> {
     }
 
     /// Append a generated summary only while its settings are current.
+    ///
+    /// Refuses with [`StoreError::SupersededByAgent`] when the current summary
+    /// was written by an agent session ([`AGENT_SESSION_PROVIDER`]). The check
+    /// runs inside the write's transaction, so a generation that started
+    /// before the steered save and finished after it cannot demote it.
     pub fn insert_summary_if_setting(
         &mut self,
         meeting_id: &str,
         summary: NewSummary,
         version: &crate::SettingVersion,
     ) -> Result<Summary> {
-        self.insert_summary_checked(meeting_id, summary, Some(version))
+        self.insert_summary_checked(meeting_id, summary, Some(version), true)
+    }
+
+    /// [`Self::insert_summary_if_setting`] for an explicit, human-started
+    /// regeneration (`fotwd summarize <id>`), which may supersede a summary
+    /// steered in an agent session.
+    pub fn insert_summary_if_setting_over_agent(
+        &mut self,
+        meeting_id: &str,
+        summary: NewSummary,
+        version: &crate::SettingVersion,
+    ) -> Result<Summary> {
+        self.insert_summary_checked(meeting_id, summary, Some(version), false)
     }
 
     // ------------------------------------------------------------ meetings
@@ -702,7 +724,7 @@ impl MeetingRepo<'_> {
     /// a caller that reimplemented this badly would get an error instead of
     /// two current summaries.
     pub fn insert_summary(&mut self, meeting_id: &str, s: NewSummary) -> Result<Summary> {
-        self.insert_summary_checked(meeting_id, s, None)
+        self.insert_summary_checked(meeting_id, s, None, false)
     }
 
     fn insert_summary_checked(
@@ -710,6 +732,7 @@ impl MeetingRepo<'_> {
         meeting_id: &str,
         s: NewSummary,
         version: Option<&crate::SettingVersion>,
+        yield_to_agent: bool,
     ) -> Result<Summary> {
         let tx = self
             .db
@@ -719,6 +742,20 @@ impl MeetingRepo<'_> {
             version.ensure_for_meeting(&tx, meeting_id)?;
         }
         ensure_summary_meeting(&tx, meeting_id)?;
+        if yield_to_agent {
+            let steered: bool = tx
+                .query_row(
+                    "SELECT 1 FROM summaries
+                      WHERE meeting_id = ?1 AND is_current = 1 AND provider = ?2",
+                    params![meeting_id, AGENT_SESSION_PROVIDER],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if steered {
+                return Err(StoreError::SupersededByAgent);
+            }
+        }
         let out = append_summary(&tx, meeting_id, s)?;
         tx.commit()?;
         Ok(out)
