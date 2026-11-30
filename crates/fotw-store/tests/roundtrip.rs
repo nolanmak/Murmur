@@ -69,14 +69,17 @@ const ALL_TABLES: &[&str] = &[
     "transcripts",
 ];
 
-/// Device-local attendee release state (#326 D17, N9). These tables are never
-/// archived, so the snapshot leaves them out and
-/// `release_state_never_enters_an_archive` proves they stay out.
+/// Device-local attendee release state (#326 D17, N9) and share-by-email
+/// state (#372 D8). These tables are never archived, so the snapshot leaves
+/// them out and `release_state_never_enters_an_archive` and
+/// `share_state_never_enters_an_archive` prove they stay out.
 const DEVICE_LOCAL_TABLES: &[&str] = &[
     "meeting_releases",
+    "meeting_shares",
     "release_decisions",
     "release_eligibility",
     "release_sent_addresses",
+    "share_recipients",
 ];
 
 // --------------------------------------------------------------- the snapshot
@@ -327,7 +330,7 @@ VALUES
   -- silently destroys the history the append-only design exists to provide.
   ('sum-1', 'mtg-1', 1, 'tpl-1', 'tr-1', 'anthropic', 'claude-opus-5', 'aa00', '# v1', 0.7, 100, 200, 300, 0, 90, 'dev-1'),
   ('sum-2', 'mtg-1', 2, NULL, NULL, 'ollama', 'llama3', 'bb11', '# v2', NULL, NULL, NULL, NULL, 0, 91, 'dev-1'),
-  ('sum-3', 'mtg-1', 3, 'tpl-2', 'tr-2', 'anthropic', 'claude-sonnet-5', 'cc22', '# v3 café', 0.9999999999999999, 0, 0, 0, 1, 92, 'dev-2');
+  ('sum-3', 'mtg-1', 3, 'custom-planning', 'tr-2', 'anthropic', 'claude-sonnet-5', 'cc22', '# v3 café', 0.9999999999999999, 0, 0, 0, 1, 92, 'dev-2');
 
 INSERT INTO meeting_documents (id, meeting_id, version, document_json, created_at)
 VALUES ('doc-1', 'mtg-1', 1, '{"markdown":"draft café"}', 92),
@@ -745,6 +748,11 @@ fn the_meeting_document_carries_every_summary_version_and_every_anchor() {
     let doc = db.export_meeting("mtg-1").unwrap();
     assert_eq!(doc.schema, fotw_store::MEETING_SCHEMA);
     assert_eq!(doc.summaries.len(), 3, "summary history was truncated");
+    assert_eq!(
+        doc.current_summary().unwrap().template_id.as_deref(),
+        Some("custom-planning")
+    );
+    assert_eq!(doc.summaries[1].template_id, None);
     assert_eq!(doc.note_anchors.len(), 2, "note anchors were dropped");
     assert_eq!(doc.segments.len(), 6);
     assert_eq!(
@@ -954,9 +962,11 @@ fn the_markdown_transcript_does_not_collapse_into_one_paragraph() {
 fn the_plain_text_export_timestamps_every_line() {
     let (_f, db) = fixture();
     let txt = db.export_meeting("mtg-1").unwrap().to_plain_text();
-    // `[00:12:34] Alice: …` (issue #37).
-    assert!(txt.contains("[00:00:01] Speaker 0: Let's start."), "{txt}");
-    assert!(txt.contains("[00:00:00]"), "{txt}");
+    assert!(
+        txt.contains("[00:00:01 | 5:13:21 PM EST] Speaker 0: Let's start."),
+        "{txt}"
+    );
+    assert!(txt.contains("[00:00:00 | "), "{txt}");
     // A segment with no diarisation still gets a line rather than vanishing.
     assert!(txt.contains("Morning."), "{txt}");
 }
@@ -1639,8 +1649,8 @@ fn speech_relative_exports_preserve_recording_offsets() {
     doc.segments[1].start_ms = 17000;
     doc.segments[1].text = "first".into();
     let text = doc.to_plain_text();
-    assert!(text.contains("[00:00:00]"), "{text}");
-    assert!(text.contains("[00:00:19]"), "{text}");
+    assert!(text.contains("[00:00:00 | "), "{text}");
+    assert!(text.contains("[00:00:19 | "), "{text}");
     assert!(text.find("first").unwrap() < text.find("later").unwrap());
     assert!(doc.to_markdown().contains("speech_origin_ms: 17000"));
     let json: serde_json::Value = serde_json::from_str(&doc.to_json_pretty()).unwrap();
@@ -1658,6 +1668,7 @@ fn rust_and_ui_share_speech_relative_timestamp_fixtures() {
     let (_f, db) = fixture();
     for case in cases.as_array().unwrap() {
         let mut doc = db.export_meeting("mtg-1").unwrap();
+        doc.meeting.started_at_ms = case["capture_start_ms"].as_i64().unwrap();
         let primary = doc
             .transcripts
             .iter()

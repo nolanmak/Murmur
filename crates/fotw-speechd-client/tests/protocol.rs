@@ -25,7 +25,15 @@ mod postpass;
 fn helper() -> (PathBuf, bool) {
     match std::env::var_os("FOTW_SPEECHD_BIN") {
         Some(path) => (PathBuf::from(path), false),
-        None => (PathBuf::from(env!("CARGO_BIN_EXE_fotw-speechd-fake")), true),
+        // cargo test (Rust 1.94+) and nextest also set this at runtime, pointing
+        // at the binary where it is now when the build has been relocated.
+        None => (
+            std::env::var_os("CARGO_BIN_EXE_fotw-speechd-fake").map_or_else(
+                || PathBuf::from(env!("CARGO_BIN_EXE_fotw-speechd-fake")),
+                PathBuf::from,
+            ),
+            true,
+        ),
     }
 }
 

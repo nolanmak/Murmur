@@ -14,6 +14,12 @@
 	<key>com.apple.security.personal-information.calendars</key>
 	<true/>
 
+	<!-- Hardened Runtime resource access for Apple Events: Talk (#372) asks
+	     Terminal to open a Claude Code or Codex session. Sent through
+	     /usr/bin/osascript, with values passed as argv. -->
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
+
 	<!-- Deliberately NOT sandboxed. Tap behaviour under App Sandbox is
 	     undocumented and reported fragile, and every working implementation
 	     runs non-sandboxed. Developer ID distribution only; the Mac App Store

@@ -199,6 +199,7 @@ mod tests {
             "github.js",
             "calendar.js",
             "release.js",
+            "share.js",
         ] {
             assert!(Ui::get(name).is_some(), "{name} must be in the binary");
         }

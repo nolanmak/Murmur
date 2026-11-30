@@ -811,8 +811,8 @@ impl Supervision {
     /// wedges on a dead client — runs on a thrown-away thread while the pump goes
     /// straight on to drain and finalize. That is the #85 guarantee held under
     /// supervision: a device we cannot close is never a reason to strand the
-    /// recording. The taps go on delivering into the rings until their `stop()`
-    /// returns, which is exactly the tail the drain deadline bounds.
+    /// recording. Detaching closes callback admission on each leg. The
+    /// drain deadline bounds the wait for deliveries already in flight.
     fn stop_capture(&mut self) {
         self.system.monitor.close();
         let mut taken: Vec<Box<dyn AudioTap>> = Vec::new();
@@ -831,6 +831,14 @@ impl Supervision {
                 }
             });
         }
+    }
+
+    fn callbacks_quiescent(&self) -> bool {
+        self.system.supervisor.callbacks_quiescent()
+            && self
+                .mic
+                .as_ref()
+                .is_none_or(|mic| mic.supervisor.callbacks_quiescent())
     }
 }
 
@@ -3627,11 +3635,8 @@ fn pump_drain(
         }
     }
 
-    // Armed on the pass that first sees the latch, and the only thing that
-    // ends this loop. The latch used to be read solely in the idle branch, so
-    // a leg still delivering after `stop()` — a HAL that acknowledged a
-    // teardown it never performed — left `moved` true on every pass and the
-    // pump never looked at it again (#85).
+    // Arm the deadline on the pass that first sees the latch. Check the
+    // latch even when a tap keeps the rings busy after Stop (#85).
     let mut drain_by: Option<Instant> = None;
     let mut abandoned = LegSamples::default();
 
@@ -3708,6 +3713,12 @@ fn pump_drain(
             sup.last = Instant::now();
         }
 
+        // Observe completed deliveries before reading either ring. If a
+        // callback finishes after this check, an empty read needs another pass.
+        let stop_quiescent = drain_by.is_some()
+            && supervision
+                .as_ref()
+                .is_none_or(Supervision::callbacks_quiescent);
         let mut moved = false;
         #[cfg(feature = "experimental-aec")]
         if let Some(aec) = transcription.aec.as_mut() {
@@ -3804,23 +3815,54 @@ fn pump_drain(
             aec.poll();
         }
 
-        match drain_by {
+        #[cfg(test)]
+        if drain_by.is_some() && !moved {
+            pump_drain_tests::observe_drain(pump_drain_tests::DrainEvent::Empty(LegSamples {
+                system: sys_written,
+                mic: mic_written,
+            }));
+        }
+
+        let drained = !moved && stop_quiescent;
+        match drain_by.map(|by| (by, Instant::now())) {
             // Still recording. Nothing to do but wait for more audio.
             None if !moved => std::thread::sleep(IDLE_POLL),
             None => {}
-            // Draining, and there was nothing left to drain: the ordinary end
-            // of every meeting, and the only exit this loop used to have.
-            Some(_) if !moved => break,
-            // Draining, and still behind when the deadline expired. What is
-            // left in the rings is audio nobody will ever write — but the
-            // finalize below still runs, which is the whole point: a session
-            // left unfinalized is one `promote::pending` skips for good.
-            Some(by) if Instant::now() >= by => {
+            Some((by, at)) if at >= by || drained => {
+                #[cfg(test)]
+                pump_drain_tests::observe_drain(pump_drain_tests::DrainEvent::Ended {
+                    deadline: by,
+                    at,
+                });
+                if drained {
+                    break;
+                }
+
+                // Draining, and still behind when the deadline expired. What is
+                // left in the rings is audio nobody will ever write — but the
+                // finalize below still runs, which is the whole point: a session
+                // left unfinalized is one `promote::pending` skips for good.
+                if let Some(sup) = supervision.as_mut() {
+                    for meta in std::iter::once(&mut sup.system).chain(sup.mic.iter_mut()) {
+                        // Admission is closed. A delivery can still be in
+                        // flight even when its ring has no samples to count.
+                        if !meta.supervisor.callbacks_quiescent() {
+                            meta.archive_warnings.push(format!(
+                                "a callback was still in flight when the {:?} drain deadline \
+                                 expired. Its audio may be missing.",
+                                stop.drain
+                            ));
+                        }
+                    }
+                }
                 abandoned = LegSamples {
                     system: sys.slots() as u64,
                     mic: mic.slots() as u64,
                 };
                 break;
+            }
+            Some((by, _)) if !moved => {
+                std::thread::sleep(IDLE_POLL.min(by.saturating_duration_since(Instant::now())));
             }
             Some(_) => {}
         }
@@ -4538,7 +4580,8 @@ mod pump_clock_tests {
         let dir = wal.dir().to_owned();
         let ready = ReadySignal::default();
         ready.signal_capture(wal.manifest().id.clone(), wal.manifest().started_at_ms);
-        ready.signal_capture_stopped(wal.manifest().started_at_ms + 25);
+        let rejected_stop = u64::MAX;
+        ready.signal_capture_stopped(rejected_stop);
         // Refuse checkpoint publication without affecting either raw track.
         std::fs::remove_file(dir.join("capture-clock.json")).unwrap();
         std::fs::create_dir(dir.join("capture-clock.json")).unwrap();
@@ -4572,10 +4615,12 @@ mod pump_clock_tests {
         );
         assert_eq!(counts.archive_warnings.len(), 1);
         assert!(counts.archive_warnings[0].contains("capture clock checkpoint failed"));
-        assert!(
-            fotw_pipeline::wal::SessionState::read(&dir)
-                .unwrap()
-                .is_finalized()
+        let finalized = fotw_pipeline::wal::SessionState::read(&dir).unwrap();
+        assert!(finalized.is_finalized());
+        assert_ne!(
+            finalized.manifest.ended_at_ms,
+            Some(rejected_stop),
+            "a failed checkpoint must use the finalization clock fallback"
         );
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -4704,6 +4749,450 @@ mod pump_drain_tests {
             echo_gate: None,
             ..SttFeeds::default()
         }
+    }
+
+    use fotw_audio::testing::{ManualClock, MockPlatform};
+    use std::cell::RefCell;
+    use std::sync::{Mutex, mpsc};
+
+    pub(super) enum DrainEvent {
+        Empty(LegSamples),
+        Ended { deadline: Instant, at: Instant },
+    }
+
+    thread_local! {
+        static DRAIN_EVENTS: RefCell<Option<mpsc::Sender<DrainEvent>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn observe_drain(event: DrainEvent) {
+        DRAIN_EVENTS.with_borrow(|events| {
+            if let Some(events) = events {
+                let _ = events.send(event);
+            }
+        });
+    }
+
+    fn wait_for_empty_pass(events: &mpsc::Receiver<DrainEvent>, samples: LegSamples) -> TestResult {
+        let timeout = Instant::now() + CALLBACK_TIMEOUT;
+        loop {
+            match events.recv_timeout(timeout.saturating_duration_since(Instant::now()))? {
+                DrainEvent::Empty(written) if written == samples => return Ok(()),
+                DrainEvent::Ended { .. } => {
+                    return Err("pump ended before the expected empty pass".into());
+                }
+                DrainEvent::Empty(_) => {}
+            }
+        }
+    }
+
+    const CALLBACK_TIMEOUT: Duration = Duration::from_secs(5);
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    // Keep native stop and delivery independently controllable. A real backend
+    // may hold on to the sink while its teardown is blocked.
+    struct HeldTap {
+        id: TapId,
+        registered: mpsc::Sender<Box<dyn FrameSink>>,
+        teardown: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    }
+
+    impl AudioTap for HeldTap {
+        fn id(&self) -> &TapId {
+            &self.id
+        }
+        fn format(&self) -> StreamFormat {
+            capture_format()
+        }
+        fn format_is_authoritative(&self) -> bool {
+            true
+        }
+        fn start(&mut self, sink: Box<dyn FrameSink>) -> Result<StreamFormat, TapError> {
+            self.registered
+                .send(sink)
+                .map_err(|_| TapError::platform("fixture lost its callback receiver"))?;
+            Ok(self.format())
+        }
+        fn stop(&mut self) -> Result<(), TapError> {
+            if let Some((entered, release)) = self.teardown.take() {
+                let _ = entered.send(());
+                let _ = release.recv_timeout(CALLBACK_TIMEOUT);
+            }
+            Ok(())
+        }
+    }
+
+    struct PausedSink {
+        sink: Box<dyn FrameSink>,
+        entered: mpsc::Sender<()>,
+        release: Option<mpsc::Receiver<()>>,
+    }
+
+    impl FrameSink for PausedSink {
+        fn on_frames(&mut self, pcm: &[f32], ts: CaptureTimestamp, flags: FrameFlags) {
+            let _ = self.entered.send(());
+            if let Some(release) = self.release.take() {
+                match release.recv_timeout(CALLBACK_TIMEOUT) {
+                    Ok(()) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        panic!("fixture callback was never released")
+                    }
+                }
+            }
+            self.sink.on_frames(pcm, ts, flags);
+        }
+        fn on_error(&mut self, error: TapError) {
+            self.sink.on_error(error);
+        }
+    }
+
+    type PumpLeg = (ChannelMeta, RingConsumer);
+
+    struct HeldCallback {
+        sink: Box<dyn FrameSink>,
+        entered: mpsc::Receiver<()>,
+        release: mpsc::Sender<()>,
+    }
+
+    fn held_leg(
+        channel: LegChannel,
+        teardown: bool,
+    ) -> TestResult<(PumpLeg, HeldCallback, NativeStop)> {
+        let (registered, callback) = mpsc::channel();
+        let (entered, admitted) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let (stopping, stop_entered) = mpsc::channel();
+        let (finish_stop, finish_requested) = mpsc::channel();
+        let mut teardown = teardown.then_some((stopping, finish_requested));
+        let mut resume = Some(resume);
+
+        let (id, label) = match channel {
+            LegChannel::System => (TapId::system_default(), "system"),
+            LegChannel::Mic => (TapId::mic("fixture"), "mic"),
+        };
+        let (producer, consumer) = AudioRing::with_capacity_frames(2048);
+        let slot = ProducerSlot::holding(producer);
+        let activity = Arc::new(ActivityCounters::default());
+        let sink_slot = slot.clone();
+        let sink_activity = Arc::clone(&activity);
+        let mut supervisor = CaptureSupervisor::new(
+            SupervisorConfig {
+                id: id.clone(),
+                ..SupervisorConfig::default()
+            },
+            ManualClock::new(),
+            move || {
+                Ok(Box::new(HeldTap {
+                    id: id.clone(),
+                    registered: registered.clone(),
+                    teardown: teardown.take(),
+                }))
+            },
+            move || {
+                Box::new(PausedSink {
+                    sink: sink_slot.sink(
+                        Arc::clone(&sink_activity),
+                        LegCounters::default(),
+                        CHANNELS,
+                    ),
+                    entered: entered.clone(),
+                    release: resume.take(),
+                })
+            },
+        );
+        let format = supervisor.start()?;
+        let track = TrackFormat::new(format.sample_rate_hz, format.channels);
+        let meta = ChannelMeta {
+            generation: 1,
+            native_samples: 0,
+            slot,
+            converter: archive_converter(format, track)?,
+            retired_drops: 0,
+            archive_warnings: Vec::new(),
+            startup_padded_until: None,
+            monitor: crate::capture_health::CaptureMonitor::default(),
+            label,
+            channel,
+            supervisor,
+            activity,
+            wal_format: track,
+        };
+        let held = HeldCallback {
+            sink: callback.recv_timeout(CALLBACK_TIMEOUT)?,
+            entered: admitted,
+            release,
+        };
+        Ok(((meta, consumer), held, (stop_entered, finish_stop)))
+    }
+
+    type NativeStop = (mpsc::Receiver<()>, mpsc::Sender<()>);
+
+    fn deliver(sink: &mut dyn FrameSink, pcm: &[f32]) {
+        sink.on_frames(
+            pcm,
+            CaptureTimestamp {
+                host_ns: 1,
+                device_frames: 0,
+            },
+            FrameFlags::empty(),
+        );
+    }
+
+    fn stopped_pump(
+        wal: SessionWal,
+        (system, sys): PumpLeg,
+        mic: Option<PumpLeg>,
+        stt: SttFeeds,
+        drain: Duration,
+        events: Option<mpsc::Sender<DrainEvent>>,
+    ) -> Result<PumpCounts, String> {
+        let mic_format = mic.as_ref().map(|_| capture_format());
+        let (mic, mic_ring) = match mic {
+            Some((meta, ring)) => (Some(meta), ring),
+            None => (None, AudioRing::with_capacity_frames(2).1),
+        };
+        let stopped = AtomicBool::new(true);
+        DRAIN_EVENTS.set(events);
+        let result = pump_drain(
+            wal,
+            sys,
+            mic_ring,
+            capture_format(),
+            mic_format,
+            stt,
+            PumpStop {
+                capture: None,
+                stopped: &stopped,
+                drain,
+            },
+            Some(Supervision {
+                plat: Arc::new(MockPlatform::macos_taps()),
+                epoch_ns: 0,
+                system,
+                mic,
+                interval: Duration::from_millis(10),
+                last: Instant::now(),
+            }),
+        );
+        DRAIN_EVENTS.set(None);
+        result
+    }
+
+    #[test]
+    fn supervised_stop_keeps_a_callback_already_admitted_to_the_ring_sink() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let wal = SessionWal::create(root.path(), CAPTURE_RATE, CHANNELS)?;
+        let dir = wal.dir().to_owned();
+        let (system, callback, (stop_entered, finish_stop)) = held_leg(LegChannel::System, true)?;
+        let HeldCallback {
+            mut sink,
+            entered,
+            release,
+        } = callback;
+
+        let counts = std::thread::scope(|threads| -> TestResult<_> {
+            threads.spawn(move || {
+                deliver(&mut *sink, &[0.5; 160]);
+                // This attempt is after admission closed, even though native
+                // teardown is still waiting and the backend retains its sink.
+                deliver(&mut *sink, &[0.25; 80]);
+            });
+            entered.recv_timeout(CALLBACK_TIMEOUT)?;
+            let (done, finalized) = mpsc::channel();
+            let (observe, events) = mpsc::channel();
+            threads.spawn(move || {
+                let _ = done.send(stopped_pump(
+                    wal,
+                    system,
+                    None,
+                    no_feeds(),
+                    GENEROUS_DRAIN,
+                    Some(observe),
+                ));
+            });
+            stop_entered.recv_timeout(CALLBACK_TIMEOUT)?;
+            // The callback is still held when the pump reads both rings empty.
+            wait_for_empty_pass(&events, LegSamples::default())?;
+            release.send(())?;
+            Ok(finalized.recv_timeout(CALLBACK_TIMEOUT)??)
+        })?;
+        finish_stop.send(())?;
+        assert!(entered.try_recv().is_err(), "a callback entered after Stop");
+        assert_eq!(counts.system_samples, 160, "Stop lost an admitted callback");
+        assert_eq!(
+            std::fs::read(dir.join("system.pcm"))?,
+            16_383_i16.to_le_bytes().repeat(160)
+        );
+        assert!(SessionState::read(&dir)?.manifest.ended_at_ms.is_some());
+        Ok(())
+    }
+
+    #[derive(Default)]
+    struct Feed(Mutex<Vec<i16>>);
+
+    impl PcmFeed for Feed {
+        fn write_pcm(&self, pcm: &[i16]) {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(pcm);
+        }
+    }
+
+    #[test]
+    fn supervised_stop_drains_overlapping_callbacks_into_both_stt_feeds() -> TestResult {
+        for mic_first in [false, true] {
+            let root = tempfile::tempdir()?;
+            let track = TrackFormat::new(CAPTURE_RATE, CHANNELS);
+            let wal = SessionWal::create_with_formats(root.path(), track, Some(track))?;
+            let dir = wal.dir().to_owned();
+            let (system, sys_cb, (stop_entered, finish_stop)) = held_leg(LegChannel::System, true)?;
+            let (mic, mic_cb, _) = held_leg(LegChannel::Mic, false)?;
+            let system_feed = Arc::new(Feed::default());
+            let mic_feed = Arc::new(Feed::default());
+            let feeds = SttFeeds {
+                system: Some(system_feed.clone()),
+                mic: Some(mic_feed.clone()),
+                ..no_feeds()
+            };
+
+            std::thread::scope(|threads| -> TestResult {
+                let mut sys_sink = sys_cb.sink;
+                let mut mic_sink = mic_cb.sink;
+                threads.spawn(move || deliver(&mut *sys_sink, &[0.5; 960]));
+                threads.spawn(move || deliver(&mut *mic_sink, &[-0.5; 1920]));
+                sys_cb.entered.recv_timeout(CALLBACK_TIMEOUT)?;
+                mic_cb.entered.recv_timeout(CALLBACK_TIMEOUT)?;
+
+                let (done, finalized) = mpsc::channel();
+                let (observe, events) = mpsc::channel();
+                threads.spawn(move || {
+                    let _ = done.send(stopped_pump(
+                        wal,
+                        system,
+                        Some(mic),
+                        feeds,
+                        GENEROUS_DRAIN,
+                        Some(observe),
+                    ));
+                });
+                stop_entered.recv_timeout(CALLBACK_TIMEOUT)?;
+                wait_for_empty_pass(&events, LegSamples::default())?;
+                let (first, second, written) = if mic_first {
+                    (
+                        mic_cb.release,
+                        sys_cb.release,
+                        LegSamples {
+                            system: 0,
+                            mic: 1920,
+                        },
+                    )
+                } else {
+                    (
+                        sys_cb.release,
+                        mic_cb.release,
+                        LegSamples {
+                            system: 960,
+                            mic: 0,
+                        },
+                    )
+                };
+                first.send(())?;
+                // Force another empty pass after the first leg was written
+                // while the other leg's callback is still held.
+                let empty_pass = wait_for_empty_pass(&events, written);
+                second.send(())?;
+                let counts = finalized.recv_timeout(CALLBACK_TIMEOUT)??;
+                assert_eq!((counts.system_samples, counts.mic_samples), (960, 1920));
+                empty_pass?;
+                Ok(())
+            })?;
+            finish_stop.send(())?;
+            assert_eq!(std::fs::metadata(dir.join("system.pcm"))?.len(), 1920);
+            assert_eq!(std::fs::metadata(dir.join("mic.pcm"))?.len(), 3840);
+            let system_pcm = system_feed.0.lock().map_err(|_| "poisoned system feed")?;
+            let mic_pcm = mic_feed.0.lock().map_err(|_| "poisoned mic feed")?;
+            assert_eq!((system_pcm.len(), mic_pcm.len()), (160, 320));
+            assert!(system_pcm.iter().any(|&s| s > 0));
+            assert!(mic_pcm.iter().any(|&s| s < 0));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn supervised_stop_deadline_bounds_a_held_callback_and_isolates_the_next_recording()
+    -> TestResult {
+        let root = tempfile::tempdir()?;
+        let wal = SessionWal::create(root.path(), CAPTURE_RATE, CHANNELS)?;
+        let dir = wal.dir().to_owned();
+        let (system, old, (stop_entered, finish_stop)) = held_leg(LegChannel::System, true)?;
+        let drain = IDLE_POLL * 2;
+
+        std::thread::scope(|threads| -> TestResult {
+            // Drop the sender before scope joins the callback on unwind.
+            let release_old = old.release;
+            let mut old_sink = old.sink;
+            let old_delivery = threads.spawn(move || deliver(&mut *old_sink, &[0.5; 160]));
+            old.entered.recv_timeout(CALLBACK_TIMEOUT)?;
+            let (done, finalized) = mpsc::channel();
+            let (observe, events) = mpsc::channel();
+            threads.spawn(move || {
+                let _ = done.send(stopped_pump(
+                    wal,
+                    system,
+                    None,
+                    no_feeds(),
+                    drain,
+                    Some(observe),
+                ));
+            });
+            stop_entered.recv_timeout(CALLBACK_TIMEOUT)?;
+            let counts = finalized.recv_timeout(CALLBACK_TIMEOUT)??;
+            let (deadline, ended) = events
+                .try_iter()
+                .find_map(|event| match event {
+                    DrainEvent::Ended { deadline, at } => Some((deadline, at)),
+                    DrainEvent::Empty(_) => None,
+                })
+                .ok_or("pump did not report the end of the drain")?;
+            assert!(ended >= deadline, "pump exited before its armed deadline");
+            assert_eq!(counts.system_samples, 0);
+            assert_eq!(counts.ring_losses.abandoned, LegSamples::default());
+            assert_eq!(
+                counts.archive_warnings,
+                [format!(
+                    "capture [system]: a callback was still in flight when the {drain:?} drain \
+                     deadline expired. Its audio may be missing."
+                )]
+            );
+            assert!(SessionState::read(&dir)?.manifest.ended_at_ms.is_some());
+
+            let next_wal = SessionWal::create(root.path(), CAPTURE_RATE, CHANNELS)?;
+            let next_dir = next_wal.dir().to_owned();
+            let (next_system, next, _) = held_leg(LegChannel::System, false)?;
+            let mut next_sink = next.sink;
+            threads.spawn(move || deliver(&mut *next_sink, &[-0.25; 80]));
+            next.entered.recv_timeout(CALLBACK_TIMEOUT)?;
+            release_old.send(())?;
+            old_delivery.join().map_err(|_| "old callback panicked")?;
+            finish_stop.send(())?;
+            next.release.send(())?;
+            let next_counts = stopped_pump(
+                next_wal,
+                next_system,
+                None,
+                no_feeds(),
+                GENEROUS_DRAIN,
+                None,
+            )?;
+            assert_eq!(next_counts.system_samples, 80);
+            assert_eq!(std::fs::metadata(dir.join("system.pcm"))?.len(), 0);
+            assert_eq!(
+                std::fs::read(next_dir.join("system.pcm"))?,
+                (-8_191_i16).to_le_bytes().repeat(80)
+            );
+            Ok(())
+        })
     }
 
     /// A ring the pump cannot empty in one pass, so the deadline decides.

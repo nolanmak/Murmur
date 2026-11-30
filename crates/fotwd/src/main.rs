@@ -451,8 +451,10 @@ fn templates_command(args: &[String]) -> ExitCode {
 /// the library-open banner and any error go to stderr so they cannot corrupt
 /// the stream.
 fn mcp_command(args: &[String]) -> ExitCode {
-    let root = positionals(args, &[])
-        .first()
+    let parsed = fotwd::mcp::parse_args(args);
+    let root = parsed
+        .dir
+        .as_deref()
         .map_or_else(default_root, PathBuf::from);
     let db = match open_db(&root) {
         Ok(d) => d,
@@ -462,7 +464,10 @@ fn mcp_command(args: &[String]) -> ExitCode {
         }
     };
     eprintln!("fotwd mcp: serving the meeting library over stdio");
-    match fotwd::mcp::Server::new(db).serve_stdio() {
+    match fotwd::mcp::Server::new(db)
+        .with_client(parsed.client)
+        .serve_stdio()
+    {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("fotwd: mcp server: {e}");
@@ -958,7 +963,7 @@ async fn record(root: PathBuf, seconds: u64, acknowledged: bool) -> ExitCode {
             // so a daemon's start-up recovery cannot index it first.
             let library = open_db(&root).map(|mut db| {
                 let saved =
-                    persist::persist_session_linked(&mut db, &outcome, &default_title(), None);
+                    persist::persist_live_session(&mut db, &outcome, &default_title(), || None);
                 (db, saved)
             });
             outcome.capture_lease.release();
@@ -966,7 +971,11 @@ async fn record(root: PathBuf, seconds: u64, acknowledged: bool) -> ExitCode {
                 Err(e) => eprintln!("  ! could not open the library: {e}"),
                 Ok((mut db, saved)) => match saved {
                     Err(e) => eprintln!("  ! could not add to the library: {e}"),
-                    Ok(id) => {
+                    Ok(None) => {
+                        eprintln!("  ! no audio or notes were captured");
+                        return ExitCode::FAILURE;
+                    }
+                    Ok(Some(id)) => {
                         println!("  meeting    : {id}");
                         persisted_id = Some(id.clone());
                         match fotwd::retention::promote_session(
