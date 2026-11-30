@@ -57,6 +57,50 @@ pub fn persist_session_linked(
     Ok(id)
 }
 
+pub(crate) const NO_DELIVERED_AUDIO: &str = "no-delivered-audio";
+
+/// Save a live capture only when it has audio, transcript text, or a notes draft.
+/// Returns `None` for an empty attempt, before creating a meeting or capture alias.
+pub fn persist_live_session(
+    db: &mut Db,
+    outcome: &SessionOutcome,
+    fallback_title: &str,
+    link: impl FnOnce() -> Option<crate::calendar::CalendarLink>,
+) -> StoreResult<Option<String>> {
+    // Gap padding can write samples even if no tap delivered a buffer.
+    let delivered_audio = outcome.system_buffers.total > 0
+        || outcome.mic_buffers.is_some_and(|buffers| buffers.total > 0);
+    if !delivered_audio && outcome.segments.is_empty() {
+        let session = outcome
+            .dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| {
+                fotw_store::StoreError::InvalidArgument("capture has no session identity".into())
+            })?;
+        if !has_session_notes(db, session)? {
+            // Keep the WAL, including any gap padding. Recovery can still
+            // attach a draft saved by a notes request already in flight.
+            let marker = outcome.dir.join(NO_DELIVERED_AUDIO);
+            std::fs::File::create(&marker)
+                .and_then(|file| file.sync_all())
+                .map_err(|source| fotw_store::StoreError::Io {
+                    context: "marking an empty capture",
+                    path: marker,
+                    source,
+                })?;
+            return Ok(None);
+        }
+    }
+    persist_session_linked(db, outcome, fallback_title, link().as_ref()).map(Some)
+}
+
+pub(crate) fn has_session_notes(db: &mut Db, session: &str) -> StoreResult<bool> {
+    Ok(db
+        .session_note(session)?
+        .is_some_and(|draft| !draft.note.body_md.trim().is_empty()))
+}
+
 fn persist_linked_meeting(
     db: &mut Db,
     outcome: &SessionOutcome,

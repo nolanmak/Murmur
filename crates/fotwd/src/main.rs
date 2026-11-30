@@ -963,7 +963,7 @@ async fn record(root: PathBuf, seconds: u64, acknowledged: bool) -> ExitCode {
             // so a daemon's start-up recovery cannot index it first.
             let library = open_db(&root).map(|mut db| {
                 let saved =
-                    persist::persist_session_linked(&mut db, &outcome, &default_title(), None);
+                    persist::persist_live_session(&mut db, &outcome, &default_title(), || None);
                 (db, saved)
             });
             outcome.capture_lease.release();
@@ -971,7 +971,11 @@ async fn record(root: PathBuf, seconds: u64, acknowledged: bool) -> ExitCode {
                 Err(e) => eprintln!("  ! could not open the library: {e}"),
                 Ok((mut db, saved)) => match saved {
                     Err(e) => eprintln!("  ! could not add to the library: {e}"),
-                    Ok(id) => {
+                    Ok(None) => {
+                        eprintln!("  ! no audio or notes were captured");
+                        return ExitCode::FAILURE;
+                    }
+                    Ok(Some(id)) => {
                         println!("  meeting    : {id}");
                         persisted_id = Some(id.clone());
                         match fotwd::retention::promote_session(

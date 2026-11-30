@@ -79,6 +79,58 @@ fn outcome(dir: &std::path::Path, segments: Vec<TranscriptSegment>) -> SessionOu
 }
 
 #[test]
+fn live_capture_preserves_silent_audio_from_either_leg_and_notes_without_audio() {
+    let root = tmpdir("live-content");
+    let mut db = db_at(&root);
+    let silent = LegBuffers {
+        silent: 1,
+        total: 1,
+    };
+    for (session, system_buffers, mic_buffers) in [
+        ("system-only", silent, None),
+        ("mic-only", LegBuffers::default(), Some(silent)),
+        ("notes-only", LegBuffers::default(), None),
+    ] {
+        let dir = root.join(session);
+        std::fs::create_dir(&dir).unwrap();
+        let outcome = SessionOutcome {
+            dir,
+            started_at_ms: 1000,
+            capture_ended_at_ms: Some(2000),
+            system_buffers,
+            mic_buffers,
+            ..Default::default()
+        };
+        if session == "notes-only" {
+            db.save_session_note(
+                &fotw_store::SessionNoteDocument {
+                    session_id: session.into(),
+                    started_at_ms: 1000,
+                    note: fotw_store::NoteDocument {
+                        revision: 0,
+                        body_md: "Keep this draft.".into(),
+                        anchors: vec![],
+                    },
+                },
+                1000,
+            )
+            .unwrap();
+        }
+
+        let id = persist::persist_live_session(&mut db, &outcome, "Partial capture", || None)
+            .unwrap()
+            .expect("partial capture has content");
+        assert_eq!(
+            db.session_note_meeting(session).unwrap().as_deref(),
+            Some(id.as_str())
+        );
+        if session == "notes-only" {
+            assert_eq!(db.note_document(&id).unwrap().body_md, "Keep this draft.");
+        }
+    }
+}
+
+#[test]
 fn a_session_becomes_a_queryable_meeting_with_its_transcript() {
     let dir = tmpdir("basic");
     let mut db = db_at(&dir);
