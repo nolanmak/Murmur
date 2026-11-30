@@ -664,7 +664,8 @@ observed elapsed time and fsynced raw PCM byte counts. Both recording pumps
 refresh it every two seconds and before finalization. The first observed Stop
 request freezes the elapsed time while later drain can extend the durable byte
 counts. This timestamp proves a requested Stop, not native teardown completion.
-The archival manifest's later `ended_at_ms` remains a finalization timestamp.
+A clean finalize writes the checkpointed Stop time to the archival manifest's
+`ended_at_ms`, or the finalization time when no Stop was checkpointed.
 
 Clock publication flushes the audio first, fsyncs a temporary checkpoint, then
 renames it atomically and syncs the containing directory on Unix. Recovery
