@@ -6,7 +6,9 @@
 //! segment, or one from another meeting, cannot appear (D6, OT2). It is not the
 //! browser `sharingMarkdown` function and never includes the sharing brief.
 
-use super::cut::{hms, segment};
+use fotw_store::export::TranscriptClock;
+
+use super::cut::segment;
 use super::summary::plain;
 use super::types::{
     Bullet, IndexMap, Payload, PrepareError, PrepareInput, ReleaseSummary, Section,
@@ -50,7 +52,7 @@ pub fn render(
 
 /// The meeting start in its zone. An unknown zone falls back to UTC, which the
 /// date line names, rather than failing the release.
-fn zoned(started_at_ms: i64, tz: &str) -> jiff::Zoned {
+pub(crate) fn zoned(started_at_ms: i64, tz: &str) -> jiff::Zoned {
     let at =
         jiff::Timestamp::from_millisecond(started_at_ms).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
     let zone = jiff::tz::TimeZone::get(tz).unwrap_or(jiff::tz::TimeZone::UTC);
@@ -80,7 +82,7 @@ fn one_line_title(title: &str) -> String {
 
 /// `Notes: <event_title> (<YYYY-MM-DD>)`, at most 150 characters. A long title
 /// is shortened so the date always survives.
-fn subject(title: &str, date: &str) -> String {
+pub(crate) fn subject(title: &str, date: &str) -> String {
     let room = MAX_SUBJECT_CHARS - "Notes:  ()".chars().count() - date.chars().count();
     let title: String = one_line_title(title).chars().take(room).collect();
     format!("Notes: {} ({date})", title.trim_end())
@@ -88,7 +90,7 @@ fn subject(title: &str, date: &str) -> String {
 
 /// D9: lowercased, runs of non-`[a-z0-9]` become `-`, trimmed, at most 60
 /// characters, `meeting` if empty.
-fn slug(title: &str) -> String {
+pub(crate) fn slug(title: &str) -> String {
     let mut out = String::new();
     for c in title.to_lowercase().chars() {
         if c.is_ascii_lowercase() || c.is_ascii_digit() {
@@ -137,6 +139,17 @@ fn body(summary: &ReleaseSummary) -> (String, Vec<(Section, usize, Vec<usize>)>)
     (out, map)
 }
 
+/// The whole transcript as Release renders an attachment, every segment
+/// retained so no omission marker appears (#372 D4, D16): returns the file
+/// name and its text.
+pub(crate) fn full_transcript(input: &PrepareInput) -> (String, String) {
+    let zoned = zoned(input.started_at_ms, &input.tz);
+    let date = zoned.strftime("%Y-%m-%d").to_string();
+    let all: Vec<usize> = (0..input.segments.len()).collect();
+    let (text, _) = attachment(input, &all, &zoned);
+    (format!("{date}-{}.md", slug(&input.event_title)), text)
+}
+
 /// The Markdown attachment and, for each retained segment, its zero-based,
 /// inclusive line range.
 fn attachment(
@@ -169,6 +182,7 @@ fn attachment(
         zoned.strftime("%Y-%m-%d %H:%M %Z"),
         zoned.time_zone().iana_name().unwrap_or("UTC")
     ));
+    let clock = TranscriptClock::new(input.started_at_ms);
     let mut map = Vec::new();
     let mut next = 0;
     for index in kept {
@@ -179,7 +193,9 @@ fn attachment(
             continue;
         };
         let text = fotw_web::documents::corrected_names(&s.text, &corrections);
-        let (first, last) = doc.block(&format!("**{} · {}** {text}", hms(s.offset_ms), s.speaker));
+        let offset = i64::try_from(s.offset_ms).unwrap_or(i64::MAX);
+        let stamp = clock.label(offset, offset);
+        let (first, last) = doc.block(&format!("**{stamp} · {}** {text}", s.speaker));
         map.push((first, last, index));
         next = index + 1;
     }
@@ -241,14 +257,17 @@ mod tests {
         assert_eq!(lines[2], "Meeting: 2026-11-25 22:00 EST (America/New_York)");
         assert_eq!(
             lines[4],
-            "**00:00:00 · S1** Ship the onboarding checklist by Friday."
+            "**00:00:00 | 10:00:00 PM EST · S1** Ship the onboarding checklist by Friday."
         );
         assert_eq!(lines[6], "*[… 1 segments omitted …]*");
         assert_eq!(
             lines[8],
-            "**00:02:10 · S1** [John] will draft the release notes."
+            "**00:02:10 | 10:02:10 PM EST · S1** [John] will draft the release notes."
         );
-        assert_eq!(lines[10], "**00:03:15 · S2** Thanks all, talk next week.");
+        assert_eq!(
+            lines[10],
+            "**00:03:15 | 10:03:15 PM EST · S2** Thanks all, talk next week."
+        );
         assert_eq!(lines[12], "*[… remainder omitted …]*");
         assert_eq!(lines.len(), 13);
         assert_eq!(

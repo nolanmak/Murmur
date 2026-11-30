@@ -23,6 +23,7 @@ pub(crate) struct StoppedCapture {
     pub started: u64,
     pub ended: Option<u64>,
     pub observed_elapsed: u64,
+    pub has_recording: bool,
     // Hold every lease until the database projection has returned.
     _audio: Vec<ReplayWriter>,
     _journals: Vec<CoverageJournal>,
@@ -227,8 +228,17 @@ fn boundaries(dir: &Path, proof: &CaptureSnapshot) -> io::Result<Vec<Boundary>> 
 /// clean manifest or guesses a capture end.
 pub(crate) fn prepare(dir: &Path, stop: &AtomicBool) -> io::Result<Option<StoppedCapture>> {
     let (owner, proof) = snapshot(dir)?;
+    let empty_marker = dir.join(crate::persist::NO_DELIVERED_AUDIO);
+    optional_ordinary(&empty_marker)?;
+    let has_raw = proof.checkpoint.system_bytes != 0
+        || proof.checkpoint.mic_bytes != 0
+        || proof.system_tail_bytes != 0
+        || proof.mic_tail_bytes != 0;
+    let has_recording = (has_raw && !present(&empty_marker)?)
+        || std::fs::metadata(dir.join("stt.jsonl")).is_ok_and(|m| m.len() > 0);
     crate::raw_replay::repair(dir, &proof, stop)?;
-    let Some((started, ended)) = proof.frozen_capture_clock() else {
+    let clock = proof.frozen_capture_clock();
+    if clock.is_none() || !has_recording {
         let retained = retained_sources(dir, &proof.checkpoint.session_id)?;
         if stop.load(Ordering::Acquire) {
             return Err(io::ErrorKind::Interrupted.into());
@@ -237,14 +247,16 @@ pub(crate) fn prepare(dir: &Path, stop: &AtomicBool) -> io::Result<Option<Stoppe
             dir: dir.to_owned(),
             session: proof.checkpoint.session_id,
             started: proof.checkpoint.started_at_ms,
-            ended: None,
+            ended: clock.map(|(_, end)| end),
             observed_elapsed: proof.checkpoint.elapsed_ms,
+            has_recording,
             _audio: vec![],
             _journals: vec![],
             _retained: retained,
             _capture: owner,
         }));
-    };
+    }
+    let (started, ended) = clock.expect("verified frozen clock");
     let bounds = boundaries(dir, &proof)?;
     if bounds.is_empty() {
         return Err(invalid("interrupted capture has no canonical source plan"));
@@ -280,6 +292,7 @@ pub(crate) fn prepare(dir: &Path, stop: &AtomicBool) -> io::Result<Option<Stoppe
         started,
         ended: Some(ended),
         observed_elapsed: proof.checkpoint.elapsed_ms,
+        has_recording,
         _capture: owner,
         _audio: audio,
         _journals: journals,

@@ -78,7 +78,7 @@
 //! from a flapping device cannot reset the budget.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::clock::Clock;
@@ -522,24 +522,49 @@ type SinkFn = Box<dyn FnMut() -> Box<dyn FrameSink> + Send>;
 // can never fault its replacement. MAX denotes no fault; the first timestamp
 // is kept so delayed polling and retry spacing do not shorten the gap.
 const NO_CALLBACK_FAULT: u64 = u64::MAX;
+
+const CALLBACK_CLOSED: u8 = 1;
+const CALLBACK_IN_FLIGHT: u8 = 2;
+
+struct CallbackDelivery<'a>(&'a AtomicU8);
+
+impl<'a> CallbackDelivery<'a> {
+    fn admit(admission: &'a AtomicU8) -> Option<Self> {
+        // A generation has one sink, and FrameSink requires &mut self. Only
+        // retirement can race admission, so a single strong CAS suffices.
+        admission
+            .compare_exchange(0, CALLBACK_IN_FLIGHT, Ordering::Relaxed, Ordering::Relaxed)
+            .ok()?;
+        Some(Self(admission))
+    }
+}
+
+impl Drop for CallbackDelivery<'_> {
+    fn drop(&mut self) {
+        // Publish the sink's writes before clearing the in-flight bit.
+        self.0.fetch_and(!CALLBACK_IN_FLIGHT, Ordering::Release);
+    }
+}
+
 struct FaultObservingSink {
     inner: Box<dyn FrameSink>,
     fault: Arc<AtomicU64>,
-    active: Arc<AtomicBool>,
+    admission: Arc<AtomicU8>,
     clock: Arc<dyn Clock>,
 }
 impl FrameSink for FaultObservingSink {
     fn on_frames(&mut self, pcm: &[f32], ts: CaptureTimestamp, flags: FrameFlags) {
-        if self.active.load(Ordering::Acquire)
-            && self.fault.load(Ordering::Acquire) == NO_CALLBACK_FAULT
-        {
+        let Some(_delivery) = CallbackDelivery::admit(&self.admission) else {
+            return;
+        };
+        if self.fault.load(Ordering::Acquire) == NO_CALLBACK_FAULT {
             self.inner.on_frames(pcm, ts, flags);
         }
     }
     fn on_error(&mut self, error: TapError) {
-        if !self.active.load(Ordering::Acquire) {
+        let Some(_delivery) = CallbackDelivery::admit(&self.admission) else {
             return;
-        }
+        };
         if error.is_transient_device_fault() {
             let _ = self.fault.compare_exchange(
                 NO_CALLBACK_FAULT,
@@ -598,7 +623,7 @@ pub struct CaptureSupervisor {
     open: OpenFn,
     make_sink: SinkFn,
     callback_fault: Arc<AtomicU64>,
-    callback_active: Arc<AtomicBool>,
+    callback_admission: Arc<AtomicU8>,
     tap: Option<Box<dyn AudioTap>>,
     format: Option<StreamFormat>,
     watchdog: Watchdog,
@@ -659,7 +684,7 @@ impl CaptureSupervisor {
             open: Box::new(open),
             make_sink: Box::new(make_sink),
             callback_fault: Arc::new(AtomicU64::new(NO_CALLBACK_FAULT)),
-            callback_active: Arc::new(AtomicBool::new(false)),
+            callback_admission: Arc::new(AtomicU8::new(CALLBACK_CLOSED)),
             tap: None,
             format: None,
             watchdog,
@@ -684,21 +709,27 @@ impl CaptureSupervisor {
 
     fn observing_sink(&mut self) -> Box<dyn FrameSink> {
         self.retire_callbacks();
-        self.callback_active = Arc::new(AtomicBool::new(true));
+        self.callback_admission = Arc::new(AtomicU8::new(0));
         self.callback_fault = Arc::new(AtomicU64::new(NO_CALLBACK_FAULT));
         Box::new(FaultObservingSink {
             inner: (self.make_sink)(),
             fault: Arc::clone(&self.callback_fault),
-            active: Arc::clone(&self.callback_active),
+            admission: Arc::clone(&self.callback_admission),
             clock: Arc::clone(&self.clock),
         })
     }
 
-    // Admission fence, not a native callback join. A callback already admitted
-    // before retirement can finish; native stop owns quiescence. Neither this
-    // control-side store nor callback-side loads wait on the audio thread.
+    // Close admission and preserve any in-flight delivery in the same word.
     fn retire_callbacks(&self) {
-        self.callback_active.store(false, Ordering::Release);
+        self.callback_admission
+            .fetch_or(CALLBACK_CLOSED, Ordering::AcqRel);
+    }
+
+    /// Whether admission is closed and every admitted delivery to this
+    /// generation's sink has finished. Acquires the completed sink writes.
+    #[must_use]
+    pub fn callbacks_quiescent(&self) -> bool {
+        self.callback_admission.load(Ordering::Acquire) == CALLBACK_CLOSED
     }
 
     fn start_observed(&mut self, tap: &mut dyn AudioTap) -> Result<StreamFormat, TapError> {
@@ -872,16 +903,15 @@ impl CaptureSupervisor {
     /// [`stop`](Self::stop) calls `tap.stop()` inline, which is fine on a
     /// thread that may block: the CLI's pump owns its supervisors and stops
     /// them itself. The daemon cannot. A wedged Core Audio device blocks in
-    /// `stop()`, and the daemon's finalize path (#85) is built to close taps on
-    /// a `spawn_blocking` thread under its own deadline so that a stuck device
-    /// strands one background task rather than the pump. This hands the live tap
-    /// out so the caller can close it there; the supervisor keeps none of it.
+    /// `stop()`, so the daemon's finalize path (#85) closes detached taps off
+    /// the pump thread. The supervisor no longer owns the detached tap.
     ///
     /// In every other respect this is [`stop`](Self::stop): the supervisor goes
     /// [`State::Idle`], will not rebuild, and clears its debounce. Returns
     /// `None` if no tap was running. Native callbacks may continue until the
     /// caller stops or drops it, but new deliveries into its sink are revoked.
-    /// A callback admitted before revocation can still finish.
+    /// A callback admitted before revocation can still finish. Use
+    /// [`Self::callbacks_quiescent`] before treating the ring as final.
     pub fn take_running_tap(&mut self) -> Option<Box<dyn AudioTap>> {
         self.retire_callbacks();
         let tap = self.tap.take();

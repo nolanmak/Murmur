@@ -188,6 +188,7 @@ pub struct Manifest {
     /// are resolved by [`Manifest::track_formats`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mic_format: Option<TrackFormat>,
+    /// Capture end if checkpointed at Stop, otherwise the finalization time.
     /// Absent until a clean finalize. Its absence is the recovery signal.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ended_at_ms: Option<u64>,
@@ -627,11 +628,30 @@ impl SessionWal {
     /// Close the session cleanly, stamping `ended_at_ms`.
     ///
     /// After this the session is no longer offered for recovery.
-    pub fn finalize(mut self) -> std::io::Result<PathBuf> {
+    pub fn finalize(self) -> std::io::Result<PathBuf> {
+        self.finalize_keeping_lease().map(|(dir, _owner)| dir)
+    }
+
+    /// [`finalize`](Self::finalize), handing back the capture lease instead
+    /// of releasing it.
+    ///
+    /// The daemon holds the lease until the meeting is in the library: from
+    /// the moment the WAL is finalized until then, the session directory is
+    /// the only record of the meeting, and start-up recovery in this or
+    /// another process must not index it while its finisher is still alive.
+    /// The lease covers only this session's directory.
+    pub fn finalize_keeping_lease(
+        mut self,
+    ) -> std::io::Result<(PathBuf, crate::capture_clock::CaptureOwner)> {
         self.flush()?;
-        self.manifest.ended_at_ms = Some(now_ms());
+        let capture_end = self
+            .capture_checkpoint
+            .as_ref()
+            .filter(|checkpoint| checkpoint.stop_requested)
+            .and_then(|checkpoint| checkpoint.started_at_ms.checked_add(checkpoint.elapsed_ms));
+        self.manifest.ended_at_ms = Some(capture_end.unwrap_or_else(now_ms));
         self.write_manifest()?;
-        Ok(self.dir)
+        Ok((self.dir, self.capture_owner))
     }
 
     /// Close the session, transcode both legs to Opus, and unlink the PCM.
@@ -1265,6 +1285,26 @@ fn session_id() -> String {
     // The counter prevents same-process/same-clock collisions. Atomic directory
     // reservation remains the authority across processes, PID reuse and clocks.
     format!("{:013}-{:08x}-{serial:016x}", now_ms(), std::process::id())
+}
+
+#[cfg(test)]
+mod finalization_tests {
+    use super::*;
+
+    #[test]
+    fn failed_final_flush_leaves_the_manifest_unfinalized() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut wal = SessionWal::create(root.path(), 16_000, 1)?;
+        wal.checkpoint_capture(100, true)?;
+        let dir = wal.dir().to_owned();
+        // A buffered write to a read-only file fails at the final flush.
+        wal.stt = BufWriter::new(File::open(dir.join("stt.jsonl"))?);
+        wal.stt.write_all(b"pending data")?;
+
+        assert!(wal.finalize().is_err());
+        assert_eq!(read_manifest(&dir)?.ended_at_ms, None);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

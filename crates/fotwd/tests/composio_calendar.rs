@@ -1198,6 +1198,40 @@ fn the_invitee_names_switch_is_saved() {
 }
 
 #[test]
+fn an_unreadable_invitee_names_switch_reports_how_to_reset_it() {
+    let mut db = db();
+    let key = fotwd::invitees::ENABLED_KEY;
+    fotwd::invitees::set_enabled(&mut db, false).unwrap();
+    db.conn()
+        .execute(
+            "UPDATE settings SET value = CAST(?2 AS TEXT) WHERE key = ?1",
+            (key, &b"false\xff"[..]),
+        )
+        .unwrap();
+    let store = Box::leak(Box::new(InMemoryKeyStore::new()));
+    let control = composio::CalendarSettingsControl::new(db, store, FakeComposio::replying(vec![]));
+    let state = control.read();
+    assert!(!state.invitee_names);
+    assert!(state.invitee_names_needs_repair);
+    assert!(state.error.unwrap().contains("Save your choice again"));
+
+    control
+        .act(CalendarAction::SetInviteeNames { enabled: false })
+        .unwrap();
+    let state = control.read();
+    assert!(!state.invitee_names);
+    assert!(!state.invitee_names_needs_repair);
+    assert!(state.error.is_none());
+
+    control
+        .act(CalendarAction::SetInviteeNames { enabled: true })
+        .unwrap();
+    let state = control.read();
+    assert!(state.invitee_names);
+    assert!(state.error.is_none());
+}
+
+#[test]
 fn fixing_recent_names_looks_up_each_calendar_meetings_invite() {
     let now = fotw_store::now_ms();
     let mut db = db();
@@ -1321,4 +1355,18 @@ fn fixing_recent_names_adds_new_invitees_to_a_partial_list() {
     let stored = c.invitees_for_tests(&id);
     assert_eq!(stored.names, ["Pat Rivera", "Rafiya"]);
     assert_eq!(stored.corrections[0].from, "Raphael");
+}
+
+#[test]
+fn fixing_recent_names_reports_an_invalid_invitee_map() {
+    let mut db = db();
+    let mut meeting = fotw_store::NewMeeting::new("dev-1", "UTC");
+    meeting.started_at_ms = fotw_store::now_ms() - 3_600_000;
+    meeting.calendar_uid = Some("checklist".to_owned());
+    db.meetings().create(meeting).unwrap();
+    db.put_setting(fotwd::invitees::SETTINGS_KEY, "{").unwrap();
+    let store = Box::leak(Box::new(InMemoryKeyStore::new()));
+    let control = composio::CalendarSettingsControl::new(db, store, FakeComposio::replying(vec![]));
+    let error = control.fix_recent_names().unwrap_err();
+    assert!(error.contains("Could not update saved invitees"));
 }

@@ -422,6 +422,30 @@ impl ArtifactVersion {
         self.summary.is_some() || self.document.is_some()
     }
 }
+
+fn save_artifact_receipt(
+    db: &mut Db,
+    meeting_id: &str,
+    version: &ArtifactVersion,
+) -> Result<(), GithubError> {
+    crate::receipts::update(db, ARTIFACT_RECEIPTS_KEY, |all| {
+        all.insert(meeting_id.to_owned(), version.clone());
+        true
+    })
+    .map_err(|_| GithubError::Failed("files pushed but document receipt could not be saved".into()))
+}
+
+fn save_transcript_receipt(
+    db: &mut Db,
+    meeting_id: &str,
+    receipt: &GithubReceipt,
+) -> fotw_store::Result<()> {
+    crate::receipts::update(db, RECEIPTS_KEY, |all| {
+        all.insert(meeting_id.to_owned(), receipt.clone());
+        true
+    })
+}
+
 fn read_artifact_receipts(db: &Db) -> HashMap<String, ArtifactVersion> {
     db.get_setting(ARTIFACT_RECEIPTS_KEY)
         .ok()
@@ -731,8 +755,7 @@ pub(crate) fn export_ready(
 }
 
 /// The settings in force, falling back to the defaults — a missing or
-/// unparseable row is a fresh library, never an error. The same shape as
-/// [`crate::retention::settings`], for the same reason.
+/// unparseable row uses the default export settings.
 fn read_settings(db: &Db) -> GithubSettings {
     db.get_setting(SETTINGS_KEY)
         .ok()
@@ -904,18 +927,19 @@ impl GithubExport for GithubExporter {
                     "the library refused to export the meeting".to_owned(),
                 ))
             })?;
-            let existing = read_receipts(&db).remove(meeting_id);
-            let path = existing.as_ref().map_or_else(
-                || {
-                    transcript_path(
-                        &settings.path_prefix,
-                        meeting.started_at_ms,
-                        &meeting.title,
-                        meeting_id,
-                    )
-                },
-                |r| r.path.clone(),
-            );
+            let mut receipts = read_receipts(&db);
+            let existing = receipts.remove(meeting_id);
+            let path = match &existing {
+                Some(r) => r.path.clone(),
+                None => {
+                    let name = crate::okf::library_filename(&mut db, &meeting).map_err(|_| {
+                        Prepare::Failed(GithubError::Failed(
+                            "the library refused to read the meeting".to_owned(),
+                        ))
+                    })?;
+                    mint_path(&settings, &meeting, &name, &receipts)
+                }
+            };
             let version = ArtifactVersion::from_doc(&doc, &settings);
             let stem = path.strip_suffix(".md").unwrap_or(&path);
             let mut companions = Vec::new();
@@ -1401,26 +1425,10 @@ impl GithubExporter {
         let mut receipt_lost = false;
         {
             let mut db = self.lock_db();
-            let mut artifacts = read_artifact_receipts(&db);
-            artifacts.insert(meeting_id.to_owned(), version.clone());
-            let artifact_json = serde_json::to_string(&artifacts)
-                .map_err(|_| GithubError::Failed("could not encode document receipts".into()))?;
-            db.put_setting(ARTIFACT_RECEIPTS_KEY, &artifact_json)
-                .map_err(|_| {
-                    GithubError::Failed(
-                        "files pushed but document receipt could not be saved".into(),
-                    )
-                })?;
-            let mut receipts = read_receipts(&db);
-            receipts.insert(meeting_id.to_owned(), receipt.clone());
-            match serde_json::to_string(&receipts) {
-                Ok(json) => {
-                    if let Err(e) = db.put_setting(RECEIPTS_KEY, &json) {
-                        diag!("  ! pushed, but could not save the receipt: {e}");
-                        receipt_lost = true;
-                    }
-                }
-                Err(e) => diag!("  ! pushed, but could not encode the receipt: {e}"),
+            save_artifact_receipt(&mut db, meeting_id, version)?;
+            if let Err(e) = save_transcript_receipt(&mut db, meeting_id, &receipt) {
+                diag!("  ! pushed, but could not save the receipt: {e}");
+                receipt_lost = true;
             }
         }
         // Acted on after that block and never inside it: the retry table is
@@ -1542,19 +1550,118 @@ fn classify(out: &GhOutput) -> GithubError {
     GithubError::Failed(short)
 }
 
-/// `prefix/YYYY-MM-DD-title-slug-idfragment.md` — the prefix plus the shared
-/// [`crate::okf::transcript_filename`], so the GitHub path and a local OKF
-/// export name the same meeting the same file.
-fn transcript_path(prefix: &str, started_at_ms: i64, title: &str, meeting_id: &str) -> String {
-    format!(
-        "{prefix}{}",
-        crate::okf::transcript_filename(started_at_ms, title, meeting_id)
-    )
+/// The path for a meeting's first push: the prefix plus the name
+/// [`crate::okf::library_filename`] gives it, which is the name a local OKF
+/// export of the same library gives the meeting at that moment. Afterwards
+/// the two can differ: the receipt pins this path, while the local name
+/// follows the library.
+///
+/// Unless another meeting's receipt already holds that path in this
+/// repository. A receipt pins its path for good (a retitle does not move it),
+/// so one minted under another title, or by a build that cut the id fragment
+/// shorter than it needed, can name the file this meeting would otherwise
+/// get. Committing there would replace that meeting's file while it still
+/// reads as synced, so this meeting takes the whole-id name instead, which no
+/// other meeting can have.
+fn mint_path(
+    settings: &GithubSettings,
+    meeting: &fotw_store::Meeting,
+    name: &str,
+    others: &HashMap<String, GithubReceipt>,
+) -> String {
+    let prefix = &settings.path_prefix;
+    let path = format!("{prefix}{name}");
+    let taken = others
+        .values()
+        .any(|r| r.repo == settings.repo && r.path == path);
+    if taken {
+        format!(
+            "{prefix}{}",
+            crate::okf::full_id_filename(meeting.started_at_ms, &meeting.title, &meeting.id)
+        )
+    } else {
+        path
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn transcript(db: &mut Db, id: &str, clock: u64) {
+        save_transcript_receipt(
+            db,
+            id,
+            &GithubReceipt {
+                path: format!("fixture-{clock}.md"),
+                pushed_at_ms: clock,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+
+    fn artifact(db: &mut Db, id: &str, version: u64) {
+        save_artifact_receipt(
+            db,
+            id,
+            &ArtifactVersion {
+                summary: None,
+                document: Some(i64::try_from(version).unwrap()),
+                repo: "fixture/repo".into(),
+                branch: "main".into(),
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn receipt_transcript_independent_writers() {
+        crate::receipts::tests::independent_writers(RECEIPTS_KEY, transcript);
+    }
+
+    #[test]
+    fn receipt_artifact_independent_writers() {
+        crate::receipts::tests::independent_writers(ARTIFACT_RECEIPTS_KEY, artifact);
+    }
+
+    #[test]
+    fn receipt_transcript_repush_after_clock_step_back() {
+        let fixture = crate::receipts::tests::Fixture::new();
+        let (mut first, mut second) = (fixture.open(), fixture.open());
+        transcript(&mut first, "fixture", 20);
+        transcript(&mut second, "fixture", 10);
+        let receipt = &read_receipts(&fixture.open())["fixture"];
+        assert_eq!(receipt.path, "fixture-10.md");
+        assert_eq!(receipt.pushed_at_ms, 10);
+    }
+
+    #[test]
+    fn receipt_github_legacy_blobs() {
+        let fixture = crate::receipts::tests::Fixture::new();
+        let mut db = fixture.open();
+        let transcript = r#"{ "fixture": {"repo":"fixture/repo","path":"fixture.md","commit":"abc","pushed_at_ms":10} }"#;
+        let artifact =
+            r#"{ "fixture": {"summary":null,"document":2,"repo":"fixture/repo","branch":"main"} }"#;
+        db.put_setting(RECEIPTS_KEY, transcript).unwrap();
+        db.put_setting(ARTIFACT_RECEIPTS_KEY, artifact).unwrap();
+        drop(db);
+        let reader = fixture.open();
+        assert_eq!(read_receipts(&reader)["fixture"].started_at_ms, 0);
+        assert_eq!(read_receipts(&reader)["fixture"].title, "");
+        assert_eq!(read_artifact_receipts(&reader)["fixture"].document, Some(2));
+        assert_eq!(
+            reader.get_setting(RECEIPTS_KEY).unwrap().as_deref(),
+            Some(transcript)
+        );
+        assert_eq!(
+            reader
+                .get_setting(ARTIFACT_RECEIPTS_KEY)
+                .unwrap()
+                .as_deref(),
+            Some(artifact)
+        );
+    }
 
     #[test]
     fn only_an_unambiguous_private_answer_counts_as_private() {

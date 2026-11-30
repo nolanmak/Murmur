@@ -979,26 +979,18 @@ impl CalendarSettingsControl {
                 Ok(None) => "no matching event".to_owned(),
                 Err(e) => format!("lookup failed ({e})"),
             };
-            let known = crate::invitees::read(&self.lock(), &id).names;
-            let mut names = known.clone();
-            if let Ok(Some(link)) = link {
-                for name in link.invitees {
-                    if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
-                        names.push(name);
-                    }
-                }
-            }
-            if names.is_empty() {
+            let additional_names = match link {
+                Ok(Some(link)) => link.invitees,
+                _ => Vec::new(),
+            };
+            let (count, corrections) =
+                crate::invitees::refresh_with_invitees(&mut self.lock(), &id, &additional_names)?;
+            if count == 0 {
                 crate::journal::record(&format!("names    : meeting {id}: {found}; no names"));
                 continue;
             }
-            if names != known {
-                crate::invitees::store_names(&mut self.lock(), &id, &names)?;
-            }
-            let corrections = crate::invitees::refresh_corrections(&mut self.lock(), &id)?;
             crate::journal::record(&format!(
-                "names    : meeting {id}: {found}; {} kept, {} correction(s)",
-                names.len(),
+                "names    : meeting {id}: {found}; {count} kept, {} correction(s)",
                 corrections.len()
             ));
             if !corrections.is_empty() {
@@ -1060,6 +1052,7 @@ fn apple_access() -> String {
 impl CalendarControl for CalendarSettingsControl {
     fn read(&self) -> CalendarSettingsResponse {
         let settings = ComposioSettings::read(&self.lock());
+        let invitee_names = crate::invitees::enabled(&self.lock());
         CalendarSettingsResponse {
             apple_access: apple_access(),
             composio_key_saved: self
@@ -1068,10 +1061,11 @@ impl CalendarControl for CalendarSettingsControl {
                 .unwrap_or(false),
             composio_acknowledged: settings.acknowledged_egress,
             google_accounts: settings.accounts,
-            invitee_names: crate::invitees::enabled(&self.lock()),
+            invitee_names: matches!(invitee_names, Ok(None | Some(true))),
+            invitee_names_needs_repair: invitee_names.is_err(),
             notice: None,
             redirect_url: None,
-            error: None,
+            error: invitee_names.err(),
         }
     }
 

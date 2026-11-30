@@ -123,9 +123,8 @@ impl Resampler16k {
 
     /// Resample an entire interleaved buffer, returning interleaved output.
     ///
-    /// Any input frames left over at the end are carried into the next call,
-    /// so streaming a meeting through repeated calls loses nothing at the
-    /// boundaries.
+    /// Each complete input block produces output in this call. Incomplete
+    /// input blocks are carried into the next call.
     pub fn process_all(&mut self, interleaved: &[f32]) -> Result<Vec<f32>, ResampleError> {
         let ch = self.channels as usize;
         self.pending.extend_from_slice(interleaved);

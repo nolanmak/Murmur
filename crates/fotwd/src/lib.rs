@@ -32,6 +32,7 @@ pub mod okf;
 pub mod onboard;
 pub mod persist;
 pub mod post_pass;
+mod receipts;
 pub mod recording;
 mod recording_limit;
 pub mod recovery;
@@ -40,10 +41,12 @@ pub mod retention;
 pub mod secrets;
 pub mod serve;
 pub mod session;
+pub mod share;
 pub mod speechd;
 pub mod stt;
 pub mod summarize;
 mod summary_guard;
+pub mod talk;
 /// Names the integration tests share, so none of them hand-writes one that
 /// resolves to a real engine — #83. Absent from every shipped build; see the
 /// `test-guards` feature in `Cargo.toml`.

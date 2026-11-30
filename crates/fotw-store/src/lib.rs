@@ -50,6 +50,7 @@ mod repo;
 mod search;
 mod session_notes;
 mod setting_version;
+mod shares;
 mod speech;
 
 pub use crate::archive::{
@@ -71,10 +72,11 @@ pub use crate::notes::{MAX_NOTE_BYTES, NoteDocument};
 pub use crate::post_pass::{
     CANCELLED as POST_PASS_CANCELLED, POST_PASS_WAIT_MS, PostPassJob, PostPassState,
 };
-pub use crate::repo::{EnrichPass, MeetingRepo};
+pub use crate::repo::{AGENT_SESSION_PROVIDER, EnrichPass, MeetingRepo};
 pub use crate::search::{FTS_TABLES, SearchHit, SearchQuery, SearchSource, SearchWeights};
 
 pub use crate::session_notes::{SessionNoteDocument, SessionNoteDraftSummary};
 pub use crate::setting_version::SettingVersion;
+pub use crate::shares::{NewShare, ShareBegin, ShareIncluded, ShareOutcome, ShareRow, ShareState};
 
 pub use crate::speech::{SpeechCommit, SpeechEpoch, SpeechProvenance, SpeechSegment, SpeechSource};

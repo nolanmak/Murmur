@@ -125,5 +125,7 @@ pub mod capture;
 pub mod cleanup;
 /// Transcription policy settings and daemon control seam.
 pub mod model_setup;
+pub mod share;
 pub mod speech;
 pub mod speech_recovery;
+pub mod talk;

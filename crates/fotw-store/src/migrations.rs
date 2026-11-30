@@ -14,7 +14,7 @@ use crate::key::DbKey;
 ///
 /// Bump this in the same commit that appends to [`migration_set`]; the two
 /// drifting apart is what [`crate::Db::open`]'s refusal is guarding against.
-pub const LATEST_SCHEMA_VERSION: usize = 15;
+pub const LATEST_SCHEMA_VERSION: usize = 16;
 
 /// Every migration, oldest first. Append only — a released migration is
 /// immutable, because editing one changes the schema of databases that already
@@ -74,8 +74,10 @@ fn migration_set(new_library: bool) -> Migrations<'static> {
         .comment("a transcript's rows belong to the transcript's meeting"),
         M::up(include_str!("schema/0014_release_event_times.sql"))
             .comment("matched event times on release rows and the wrong_event decision"),
+        M::up(include_str!("schema/0015_shares.sql"))
+            .comment("device-local share-by-email rows and recipient ledger"),
         M::up_with_hook(
-            include_str!("schema/0015_summary_template_provenance.sql"),
+            include_str!("schema/0016_summary_template_provenance.sql"),
             |tx| check_references(tx, &["summaries", "action_items"]),
         )
         .comment("summary template provenance from file slugs"),
@@ -368,7 +370,7 @@ mod tests {
     #[test]
     fn summary_template_provenance_preserves_existing_summaries_and_search() {
         let mut conn = Connection::open_in_memory().unwrap();
-        migration_set(true).to_version(&mut conn, 14).unwrap();
+        migration_set(true).to_version(&mut conn, 15).unwrap();
         conn.execute_batch(
             "INSERT INTO meetings (id, title, started_at_ms, tz, state, created_at, updated_at, origin_device_id)
                VALUES ('m1', 'Planning', 0, 'UTC', 'ready', 0, 0, 'local');
@@ -428,7 +430,8 @@ mod tests {
             "v13 has no wrong_event decision"
         );
 
-        migrations.to_version(&mut conn, 14).unwrap();
+        migrations.to_latest(&mut conn).unwrap();
+        assert_eq!(super::LATEST_SCHEMA_VERSION, 16);
 
         let (title, start, end): (String, Option<i64>, Option<i64>) = conn
             .query_row(

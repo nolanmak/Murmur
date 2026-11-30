@@ -259,6 +259,47 @@ fn a_promotion_interrupted_before_the_database_row_is_finished_on_the_next_start
     assert_eq!(rows[0].audio.len(), 2, "the recording rows never landed");
 }
 
+/// The session directory is the only record of which published media belongs
+/// to the meeting until the `recordings` rows exist. If writing the rows
+/// fails (or the process dies there), the directory must still be on disk so
+/// the next start can write them; retiring it first loses that for good.
+#[test]
+fn a_promotion_whose_rows_cannot_be_written_keeps_the_session_for_the_next_start() {
+    let root = tmpdir("rows-before-retire");
+    let dir = finished_session(&root);
+    let meeting_id = {
+        let mut db = db_at(&root);
+        let mut m = NewMeeting::new("dev-1", "UTC");
+        m.started_at_ms = NOW as i64;
+        db.meetings().create(m).unwrap()
+    };
+    {
+        // The row write fails on this connection only: the same failure a
+        // process dying at that step leaves behind.
+        let mut db = db_at(&root);
+        db.conn()
+            .execute_batch(
+                "CREATE TEMP TRIGGER fixture_refuse_rows BEFORE INSERT ON recordings \
+                 BEGIN SELECT RAISE(FAIL, 'fixture: row write refused'); END;",
+            )
+            .unwrap();
+        let failed = retention::promote_session(&mut db, &root, &dir, &meeting_id, NOW);
+        assert!(failed.is_err(), "the injected row failure was not reported");
+    }
+    assert!(
+        dir.exists(),
+        "the session directory was retired before the rows that reference its media existed"
+    );
+    assert!(db_at(&root).audio_inventory().unwrap()[0].audio.is_empty());
+
+    let mut db = db_at(&root);
+    let done = retention::resume_promotions(&mut db, &root);
+    assert_eq!(done.len(), 1, "the next start did not find the promotion");
+    assert!(done[0].is_ok(), "{done:?}");
+    assert!(!dir.exists(), "retired once the rows exist");
+    assert_eq!(db.audio_inventory().unwrap()[0].audio.len(), 2);
+}
+
 #[test]
 fn deleting_a_promoted_meeting_reaches_the_audio_promotion_actually_wrote() {
     // §9.6 unlinks `media/<yyyy>/<mm>/<meeting_id>/` recursively, and
@@ -463,13 +504,58 @@ fn applying_a_sweep_unlinks_the_audio_marks_the_rows_and_leaves_the_transcript_a
 }
 
 #[test]
+fn a_retention_preview_leaves_the_library_byte_identical() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut db = db_at(root);
+    let id = seeded_meeting(
+        &mut db,
+        root,
+        "Checklist review",
+        NOW - MS_PER_DAY,
+        32,
+        true,
+    );
+    transcript_ready_at(&mut db, &id, NOW - MS_PER_DAY);
+    let stale = (NOW + MS_PER_DAY) as i64;
+    db.set_purge_after(&id, Some(stale)).unwrap();
+    let rows = db.audio_inventory().unwrap();
+    let paths: Vec<_> = rows[0]
+        .audio
+        .iter()
+        .map(|a| root.join(&a.rel_path))
+        .collect();
+    assert_eq!(paths.len(), 2);
+    let media_before: Vec<_> = paths.iter().map(|p| std::fs::read(p).unwrap()).collect();
+
+    // Keep the connection open so the snapshot covers only the sweep.
+    let database_bytes =
+        || ["db.sqlite3", "db.sqlite3-wal"].map(|name| std::fs::read(root.join(name)).unwrap());
+    let before = database_bytes();
+
+    let report = retention::sweep(&mut db, root, NOW, SweepMode::DryRun).unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(report.files_removed, 0);
+    let after_deadline = db.audio_inventory().unwrap()[0].purge_after_ms;
+
+    let media_after: Vec<_> = paths.iter().map(|p| std::fs::read(p).unwrap()).collect();
+    assert_eq!(media_before, media_after);
+    let unchanged = database_bytes() == before;
+    assert!(
+        unchanged && after_deadline == Some(stale),
+        "preview changed database bytes: {}; purge deadline before: {stale}, after: {after_deadline:?}",
+        !unchanged
+    );
+}
+
+#[test]
 fn a_sweep_refreshes_the_purge_deadline_so_the_library_can_say_when_audio_goes() {
     let root = tmpdir("deadline");
     let mut db = db_at(&root);
     let id = seeded_meeting(&mut db, &root, "young", NOW - MS_PER_DAY, MIB, true);
     transcript_ready_at(&mut db, &id, NOW - MS_PER_DAY);
 
-    retention::sweep(&mut db, &root, NOW, SweepMode::DryRun).unwrap();
+    retention::sweep(&mut db, &root, NOW, SweepMode::Apply).unwrap();
     let deadline = db.audio_inventory().unwrap()[0].purge_after_ms.unwrap();
     assert_eq!(deadline as u64, NOW - MS_PER_DAY + 30 * MS_PER_DAY);
 
@@ -477,7 +563,7 @@ fn a_sweep_refreshes_the_purge_deadline_so_the_library_can_say_when_audio_goes()
     // lie about the one setting the user chose specifically to be told the
     // truth about.
     db.set_retain_audio(&id, "forever", None).unwrap();
-    retention::sweep(&mut db, &root, NOW, SweepMode::DryRun).unwrap();
+    retention::sweep(&mut db, &root, NOW, SweepMode::Apply).unwrap();
     assert_eq!(db.audio_inventory().unwrap()[0].purge_after_ms, None);
 }
 
@@ -491,27 +577,119 @@ fn the_budget_comes_from_the_library_and_survives_a_restart() {
     {
         let mut db = db_at(&root);
         assert_eq!(
-            retention::settings(&db),
+            retention::sweep(&mut db, &root, NOW, SweepMode::DryRun)
+                .unwrap()
+                .settings,
             fotw_pipeline::retention::RetentionSettings::default(),
             "an unconfigured library must fall back to the §9.5 defaults"
         );
         retention::set_settings(&mut db, &want).unwrap();
     }
-    let db = db_at(&root);
-    assert_eq!(retention::settings(&db), want);
+    let mut db = db_at(&root);
+    assert_eq!(
+        retention::sweep(&mut db, &root, NOW, SweepMode::DryRun)
+            .unwrap()
+            .settings,
+        want
+    );
 }
 
 #[test]
-fn a_corrupt_settings_value_falls_back_to_the_defaults_instead_of_disabling_retention() {
-    // Guessing wrong here in the other direction — refusing to sweep — fills
-    // the disk silently, which is the failure this whole feature exists to
-    // prevent.
-    let root = tmpdir("corrupt-settings");
-    let mut db = db_at(&root);
-    db.put_setting("retention", "not json at all").unwrap();
+fn an_unreadable_retention_policy_cannot_authorize_earlier_deletion() {
+    check_invalid_policy_preserves_audio(true);
+}
+
+#[test]
+fn a_malformed_retention_policy_cannot_authorize_earlier_deletion() {
+    check_invalid_policy_preserves_audio(false);
+}
+
+fn check_invalid_policy_preserves_audio(unreadable: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut db = db_at(root);
+    let key = retention::SETTINGS_KEY;
+    let policy = fotw_pipeline::retention::RetentionSettings {
+        default_days: 90,
+        ..Default::default()
+    };
+    retention::set_settings(&mut db, &policy).unwrap();
+    let id = seeded_meeting(
+        &mut db,
+        root,
+        "Checklist review",
+        NOW - 46 * MS_PER_DAY,
+        32,
+        true,
+    );
+    transcript_ready_at(&mut db, &id, NOW - 45 * MS_PER_DAY);
+    let deadline = (NOW + 45 * MS_PER_DAY) as i64;
+    db.set_purge_after(&id, Some(deadline)).unwrap();
+    let control = retention::sweep(&mut db, root, NOW, SweepMode::Apply).unwrap();
+    assert!(control.errors.is_empty(), "{:?}", control.errors);
+    assert!(control.plan.evictions.is_empty());
+    let paths: Vec<_> = db.audio_inventory().unwrap()[0]
+        .audio
+        .iter()
+        .map(|a| root.join(&a.rel_path))
+        .collect();
+    assert_eq!(paths.len(), 2);
+    let before: Vec<_> = paths.iter().map(|p| std::fs::read(p).unwrap()).collect();
+
+    let mut damaged = db.get_setting(key).unwrap().unwrap();
+    assert_eq!(damaged.pop(), Some('}'));
+    db.put_setting(key, &damaged).unwrap();
+    if unreadable {
+        db.conn()
+            .execute(
+                "UPDATE settings SET value = CAST(?2 AS TEXT) WHERE key = ?1",
+                (key, &b"policy\xff"[..]),
+            )
+            .unwrap();
+        assert!(db.get_setting(key).is_err());
+    }
+
+    let result = retention::sweep(&mut db, root, NOW, SweepMode::Apply);
+    let preserved = paths
+        .iter()
+        .zip(&before)
+        .filter(|(path, bytes)| {
+            std::fs::read(path)
+                .as_ref()
+                .is_ok_and(|actual| actual == *bytes)
+        })
+        .count();
+    let removed = result.as_ref().map(|report| report.files_removed);
+    let indexed = db.audio_inventory().unwrap()[0].audio.len();
+    if unreadable {
+        let bytes: Vec<u8> = db
+            .conn()
+            .query_row(
+                "SELECT CAST(value AS BLOB) FROM settings WHERE key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(bytes, b"policy\xff");
+    } else {
+        assert_eq!(
+            db.get_setting(key).unwrap().as_deref(),
+            Some(damaged.as_str())
+        );
+    }
+    assert!(
+        result.is_err() && preserved == paths.len() && indexed == paths.len(),
+        "sweep returned file count {removed:?}; unchanged files: {preserved}/{}; indexed tracks: {indexed}",
+        paths.len()
+    );
+    assert!(
+        result
+            .unwrap_err()
+            .contains("fotwd retention --days 90 --budget-gib 20")
+    );
     assert_eq!(
-        retention::settings(&db),
-        fotw_pipeline::retention::RetentionSettings::default()
+        db.audio_inventory().unwrap()[0].purge_after_ms,
+        Some(deadline)
     );
 }
 
@@ -596,4 +774,93 @@ fn a_live_session_on_disk_counts_as_a_recording_and_a_crashed_one_stops_counting
     // And a cleanly finished one never blocks it at all.
     wal.finalize().unwrap();
     assert!(!retention::recording_in_flight(&sessions, mtime));
+}
+
+#[test]
+fn mismatched_promotion_identity_cannot_retire_the_only_source() {
+    use fotw_pipeline::promote;
+
+    let root = tmpdir("mismatched-promotion");
+    let dir = finished_session(&root);
+    let mut db = db_at(&root);
+    let correct = db
+        .meetings()
+        .create(NewMeeting::new("fixture", "UTC"))
+        .unwrap();
+    let wrong = db
+        .meetings()
+        .create(NewMeeting::new("fixture", "UTC"))
+        .unwrap();
+    promote::claim(&dir, &correct, NOW).unwrap();
+    promote::encode(&dir).unwrap();
+    let mut stamped = promote::publish(&dir, &root).unwrap();
+    stamped.meeting_id = wrong;
+    promote::stamp(&dir, &stamped).unwrap();
+    let _ = retention::resume_promotions(&mut db, &root);
+    assert!(
+        dir.exists(),
+        "retired the source under a different meeting's identity"
+    );
+    assert!(
+        db.audio_inventory()
+            .unwrap()
+            .iter()
+            .all(|row| row.audio.is_empty())
+    );
+}
+
+#[test]
+fn a_stamped_archive_missing_retained_audio_does_not_become_playable() {
+    use fotw_pipeline::promote;
+    use std::io::Write;
+
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let dir = finished_session(root);
+    let mut db = db_at(root);
+    let meeting = db
+        .meetings()
+        .create(NewMeeting::new("fixture", "UTC"))
+        .unwrap();
+    promote::claim(&dir, &meeting, NOW).unwrap();
+    promote::encode(&dir).unwrap();
+    let stamped = promote::publish(&dir, root).unwrap();
+    promote::stamp(&dir, &stamped).unwrap();
+    let mut raw = std::fs::OpenOptions::new()
+        .append(true)
+        .open(dir.join("system.pcm"))
+        .unwrap();
+    raw.write_all(&[1, 0].repeat(1600)).unwrap();
+    raw.sync_data().unwrap();
+
+    let results = retention::resume_promotions(&mut db, root);
+    assert_eq!(results.len(), 1);
+    assert!(results[0].is_err());
+    assert!(dir.exists());
+    assert!(
+        db.audio_inventory().unwrap()[0].audio.is_empty(),
+        "the library offered a stamped recording that omits retained audio"
+    );
+}
+
+#[test]
+fn a_refused_second_channel_rolls_back_both_playback_rows() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let dir = finished_session(root);
+    let mut db = db_at(root);
+    let meeting = db
+        .meetings()
+        .create(NewMeeting::new("fixture", "UTC"))
+        .unwrap();
+    db.conn()
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse_mic BEFORE INSERT ON recordings WHEN new.channel='mic'
+         BEGIN SELECT RAISE(FAIL, 'fixture microphone write refused'); END;",
+        )
+        .unwrap();
+
+    assert!(retention::promote_session(&mut db, root, &dir, &meeting, NOW).is_err());
+    assert!(dir.exists());
+    assert!(db.audio_inventory().unwrap()[0].audio.is_empty());
 }
