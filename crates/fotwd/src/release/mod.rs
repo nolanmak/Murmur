@@ -1233,7 +1233,13 @@ mod tests {
 
     #[test]
     fn send_one_and_send_notice_are_the_only_callers_of_mail_runner_send() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        // The runtime value follows the source when tests run from a relocated
+        // build (an archive run elsewhere); the compile-time one is the fallback.
+        let root = std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf(),
+            Into::into,
+        );
+        let root = root.as_path();
         let mut files = Vec::new();
         for dir in ["src", "tests", "benches", "examples"] {
             if root.join(dir).is_dir() {
