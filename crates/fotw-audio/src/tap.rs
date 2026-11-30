@@ -62,6 +62,9 @@ pub trait AudioTap: Send {
     fn start(&mut self, sink: Box<dyn FrameSink>) -> Result<StreamFormat, TapError>;
 
     /// Stop delivering frames. Idempotent.
+    ///
+    /// On `Ok(())`, all delivery into the sink has finished and no further
+    /// delivery may begin.
     fn stop(&mut self) -> Result<(), TapError>;
 
     /// Report positive Stop evidence before potentially slow resource cleanup.

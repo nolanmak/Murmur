@@ -3815,6 +3815,14 @@ fn pump_drain(
             aec.poll();
         }
 
+        #[cfg(test)]
+        if drain_by.is_some() && !moved {
+            pump_drain_tests::observe_drain(pump_drain_tests::DrainEvent::Empty(LegSamples {
+                system: sys_written,
+                mic: mic_written,
+            }));
+        }
+
         match drain_by {
             // Still recording. Nothing to do but wait for more audio.
             None if !moved => std::thread::sleep(IDLE_POLL),
@@ -3825,6 +3833,19 @@ fn pump_drain(
             // finalize below still runs, which is the whole point: a session
             // left unfinalized is one `promote::pending` skips for good.
             Some(by) if Instant::now() >= by => {
+                if let Some(sup) = supervision.as_mut() {
+                    for meta in std::iter::once(&mut sup.system).chain(sup.mic.iter_mut()) {
+                        // Admission is closed. A delivery can still be in
+                        // flight even when its ring has no samples to count.
+                        if !meta.supervisor.callbacks_quiescent() {
+                            meta.archive_warnings.push(format!(
+                                "a callback was still in flight when the {:?} drain deadline \
+                                 expired. Its audio may be missing.",
+                                stop.drain
+                            ));
+                        }
+                    }
+                }
                 abandoned = LegSamples {
                     system: sys.slots() as u64,
                     mic: mic.slots() as u64,
@@ -3836,6 +3857,14 @@ fn pump_drain(
             }
             Some(_) => {}
         }
+    }
+
+    #[cfg(test)]
+    if let Some(deadline) = drain_by {
+        pump_drain_tests::observe_drain(pump_drain_tests::DrainEvent::Ended {
+            deadline,
+            at: Instant::now(),
+        });
     }
 
     if let Some(gate) = &transcription.stt.echo_gate {
@@ -4719,7 +4748,38 @@ mod pump_drain_tests {
     }
 
     use fotw_audio::testing::{ManualClock, MockPlatform};
+    use std::cell::RefCell;
     use std::sync::{Mutex, mpsc};
+
+    pub(super) enum DrainEvent {
+        Empty(LegSamples),
+        Ended { deadline: Instant, at: Instant },
+    }
+
+    thread_local! {
+        static DRAIN_EVENTS: RefCell<Option<mpsc::Sender<DrainEvent>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn observe_drain(event: DrainEvent) {
+        DRAIN_EVENTS.with_borrow(|events| {
+            if let Some(events) = events {
+                let _ = events.send(event);
+            }
+        });
+    }
+
+    fn wait_for_empty_pass(events: &mpsc::Receiver<DrainEvent>, samples: LegSamples) -> TestResult {
+        let timeout = Instant::now() + CALLBACK_TIMEOUT;
+        loop {
+            match events.recv_timeout(timeout.saturating_duration_since(Instant::now()))? {
+                DrainEvent::Empty(written) if written == samples => return Ok(()),
+                DrainEvent::Ended { .. } => {
+                    return Err("pump ended before the expected empty pass".into());
+                }
+                DrainEvent::Empty(_) => {}
+            }
+        }
+    }
 
     const CALLBACK_TIMEOUT: Duration = Duration::from_secs(5);
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -4874,6 +4934,7 @@ mod pump_drain_tests {
         mic: Option<PumpLeg>,
         stt: SttFeeds,
         drain: Duration,
+        events: Option<mpsc::Sender<DrainEvent>>,
     ) -> Result<PumpCounts, String> {
         let mic_format = mic.as_ref().map(|_| capture_format());
         let (mic, mic_ring) = match mic {
@@ -4881,7 +4942,8 @@ mod pump_drain_tests {
             None => (None, AudioRing::with_capacity_frames(2).1),
         };
         let stopped = AtomicBool::new(true);
-        pump_drain(
+        DRAIN_EVENTS.set(events);
+        let result = pump_drain(
             wal,
             sys,
             mic_ring,
@@ -4901,7 +4963,9 @@ mod pump_drain_tests {
                 interval: Duration::from_millis(10),
                 last: Instant::now(),
             }),
-        )
+        );
+        DRAIN_EVENTS.set(None);
+        result
     }
 
     #[test]
@@ -4925,18 +4989,22 @@ mod pump_drain_tests {
             });
             entered.recv_timeout(CALLBACK_TIMEOUT)?;
             let (done, finalized) = mpsc::channel();
+            let (observe, events) = mpsc::channel();
             threads.spawn(move || {
-                let _ = done.send(stopped_pump(wal, system, None, no_feeds(), GENEROUS_DRAIN));
+                let _ = done.send(stopped_pump(
+                    wal,
+                    system,
+                    None,
+                    no_feeds(),
+                    GENEROUS_DRAIN,
+                    Some(observe),
+                ));
             });
             stop_entered.recv_timeout(CALLBACK_TIMEOUT)?;
-            // Keep the ring empty for several pump polls while delivery is
-            // pending. Completion is driven by the release channel.
-            let early = finalized.recv_timeout(IDLE_POLL * 3);
+            // The callback is still held when the pump reads both rings empty.
+            wait_for_empty_pass(&events, LegSamples::default())?;
             release.send(())?;
-            Ok(early.or_else(|error| match error {
-                mpsc::RecvTimeoutError::Timeout => finalized.recv_timeout(CALLBACK_TIMEOUT),
-                mpsc::RecvTimeoutError::Disconnected => Err(error),
-            })??)
+            Ok(finalized.recv_timeout(CALLBACK_TIMEOUT)??)
         })?;
         finish_stop.send(())?;
         assert!(entered.try_recv().is_err(), "a callback entered after Stop");
@@ -4978,34 +5046,58 @@ mod pump_drain_tests {
                 ..no_feeds()
             };
 
-            let counts = std::thread::scope(|threads| -> TestResult<_> {
+            std::thread::scope(|threads| -> TestResult {
                 let mut sys_sink = sys_cb.sink;
                 let mut mic_sink = mic_cb.sink;
-                let system_delivery = threads.spawn(move || deliver(&mut *sys_sink, &[0.5; 960]));
-                let mic_delivery = threads.spawn(move || deliver(&mut *mic_sink, &[-0.5; 1920]));
+                threads.spawn(move || deliver(&mut *sys_sink, &[0.5; 960]));
+                threads.spawn(move || deliver(&mut *mic_sink, &[-0.5; 1920]));
                 sys_cb.entered.recv_timeout(CALLBACK_TIMEOUT)?;
                 mic_cb.entered.recv_timeout(CALLBACK_TIMEOUT)?;
 
                 let (done, finalized) = mpsc::channel();
+                let (observe, events) = mpsc::channel();
                 threads.spawn(move || {
-                    let _ = done.send(stopped_pump(wal, system, Some(mic), feeds, GENEROUS_DRAIN));
+                    let _ = done.send(stopped_pump(
+                        wal,
+                        system,
+                        Some(mic),
+                        feeds,
+                        GENEROUS_DRAIN,
+                        Some(observe),
+                    ));
                 });
                 stop_entered.recv_timeout(CALLBACK_TIMEOUT)?;
-                let (first, delivery, second) = if mic_first {
-                    (mic_cb.release, mic_delivery, sys_cb.release)
+                wait_for_empty_pass(&events, LegSamples::default())?;
+                let (first, second, written) = if mic_first {
+                    (
+                        mic_cb.release,
+                        sys_cb.release,
+                        LegSamples {
+                            system: 0,
+                            mic: 1920,
+                        },
+                    )
                 } else {
-                    (sys_cb.release, system_delivery, mic_cb.release)
+                    (
+                        sys_cb.release,
+                        mic_cb.release,
+                        LegSamples {
+                            system: 960,
+                            mic: 0,
+                        },
+                    )
                 };
                 first.send(())?;
-                delivery.join().map_err(|_| "fixture callback panicked")?;
-                let early = finalized.recv_timeout(IDLE_POLL * 3);
+                // Force another empty pass after the first leg was written
+                // while the other leg's callback is still held.
+                let empty_pass = wait_for_empty_pass(&events, written);
                 second.send(())?;
-                assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
-                Ok(finalized.recv_timeout(CALLBACK_TIMEOUT)??)
+                let counts = finalized.recv_timeout(CALLBACK_TIMEOUT)??;
+                assert_eq!((counts.system_samples, counts.mic_samples), (960, 1920));
+                empty_pass?;
+                Ok(())
             })?;
             finish_stop.send(())?;
-
-            assert_eq!((counts.system_samples, counts.mic_samples), (960, 1920));
             assert_eq!(std::fs::metadata(dir.join("system.pcm"))?.len(), 1920);
             assert_eq!(std::fs::metadata(dir.join("mic.pcm"))?.len(), 3840);
             let system_pcm = system_feed.0.lock().map_err(|_| "poisoned system feed")?;
@@ -5031,15 +5123,36 @@ mod pump_drain_tests {
             let old_delivery = threads.spawn(move || deliver(&mut *old_sink, &[0.5; 160]));
             old.entered.recv_timeout(CALLBACK_TIMEOUT)?;
             let (done, finalized) = mpsc::channel();
+            let (observe, events) = mpsc::channel();
             threads.spawn(move || {
-                let start = Instant::now();
-                let counts = stopped_pump(wal, system, None, no_feeds(), drain);
-                let _ = done.send((start.elapsed(), counts));
+                let _ = done.send(stopped_pump(
+                    wal,
+                    system,
+                    None,
+                    no_feeds(),
+                    drain,
+                    Some(observe),
+                ));
             });
             stop_entered.recv_timeout(CALLBACK_TIMEOUT)?;
-            let (elapsed, counts) = finalized.recv_timeout(CALLBACK_TIMEOUT)?;
-            assert!(elapsed >= drain);
-            assert_eq!(counts?.system_samples, 0);
+            let counts = finalized.recv_timeout(CALLBACK_TIMEOUT)??;
+            let (deadline, ended) = events
+                .try_iter()
+                .find_map(|event| match event {
+                    DrainEvent::Ended { deadline, at } => Some((deadline, at)),
+                    DrainEvent::Empty(_) => None,
+                })
+                .ok_or("pump did not report the end of the drain")?;
+            assert!(ended >= deadline, "pump exited before its armed deadline");
+            assert_eq!(counts.system_samples, 0);
+            assert_eq!(counts.ring_losses.abandoned, LegSamples::default());
+            assert_eq!(
+                counts.archive_warnings,
+                [format!(
+                    "capture [system]: a callback was still in flight when the {drain:?} drain \
+                     deadline expired. Its audio may be missing."
+                )]
+            );
             assert!(SessionState::read(&dir)?.manifest.ended_at_ms.is_some());
 
             let next_wal = SessionWal::create(root.path(), CAPTURE_RATE, CHANNELS)?;
@@ -5052,8 +5165,14 @@ mod pump_drain_tests {
             old_delivery.join().map_err(|_| "old callback panicked")?;
             finish_stop.send(())?;
             next.release.send(())?;
-            let next_counts =
-                stopped_pump(next_wal, next_system, None, no_feeds(), GENEROUS_DRAIN)?;
+            let next_counts = stopped_pump(
+                next_wal,
+                next_system,
+                None,
+                no_feeds(),
+                GENEROUS_DRAIN,
+                None,
+            )?;
             assert_eq!(next_counts.system_samples, 80);
             assert_eq!(std::fs::metadata(dir.join("system.pcm"))?.len(), 0);
             assert_eq!(
