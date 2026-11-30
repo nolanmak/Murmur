@@ -924,7 +924,7 @@ mod tests {
             to: &["attendee@example.com".to_owned()],
             subject: "Synthetic release",
             body: "Synthetic test data",
-            attachment: None,
+            attachments: &[],
         };
         assert_eq!(
             runner.send(SendPermit(()), &config, &message),
