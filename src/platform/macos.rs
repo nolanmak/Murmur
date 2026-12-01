@@ -5,7 +5,8 @@ use crate::{
     core::{CompletionEffect, Dictation, Phase},
     indicator::{self, Indicator, Look},
     insertion::{
-        Preflight, Probe, Target, allowed, preflight, prewarm_attributes, same_window, settle_focus,
+        ACCESSIBILITY_ATTRIBUTES, Preflight, Probe, Target, allowed, preflight, same_window,
+        settle_focus,
     },
     local_clipboard::Lease as LocalLease,
     local_delivery::{Failure as DeliveryFailure, Outcome as DeliveryOutcome},
@@ -111,6 +112,13 @@ fn cfstr(s: &str) -> Owned {
     let s = CString::new(s).expect("static AX name or validated text");
     Owned(unsafe { CFStringCreateWithCString(ptr::null(), s.as_ptr(), 0x08000100) })
 }
+fn request_accessibility(app: &Owned) {
+    // Unsupported attributes are harmless. Focus still has to expose an eligible input.
+    for name in ACCESSIBILITY_ATTRIBUTES {
+        let key = cfstr(name);
+        unsafe { AXUIElementSetAttributeValue(app.0, key.0, kCFBooleanTrue) };
+    }
+}
 fn attribute(element: CF, name: &str) -> Option<Owned> {
     let mut out = ptr::null();
     let key = cfstr(name);
@@ -146,13 +154,7 @@ impl Focus {
         let system = Owned(unsafe { AXUIElementCreateSystemWide() });
         let focused_app = attribute(system.0, "AXFocusedApplication");
         if let Some(app) = focused_app.as_ref() {
-            // Chromium/Electron may not expose focused editors until requested.
-            // Try capabilities rather than maintaining an app-name allowlist.
-            // Unsupported attributes are ignored; a real focused input is still required.
-            for name in ["AXEnhancedUserInterface", "AXManualAccessibility"] {
-                let key = cfstr(name);
-                unsafe { AXUIElementSetAttributeValue(app.0, key.0, kCFBooleanTrue) };
-            }
+            request_accessibility(app);
         }
         let element = attribute(system.0, "AXFocusedUIElement")
             .or_else(|| {
@@ -1472,15 +1474,8 @@ impl Shell {
         if pid <= 0 || (pid == last && at.elapsed() < Duration::from_secs(3)) {
             return;
         }
-        let bundle = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
-            .and_then(|app| app.bundleIdentifier())
-            .map(|id| id.to_string())
-            .unwrap_or_default();
         let app = Owned(unsafe { AXUIElementCreateApplication(pid) });
-        for name in prewarm_attributes(&bundle) {
-            let key = cfstr(name);
-            unsafe { AXUIElementSetAttributeValue(app.0, key.0, kCFBooleanTrue) };
-        }
+        request_accessibility(&app);
         self.prewarmed = (pid, Instant::now());
     }
     fn begin_attempt(&mut self, focus: Option<Focus>, status: &str) {

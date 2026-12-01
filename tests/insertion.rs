@@ -29,6 +29,9 @@ fn any_app_text_input_uses_paste_without_a_bundle_allowlist() {
         "net.whatsapp.WhatsApp",
         "com.tinyspeck.slackmacgap",
         "com.hnc.Discord",
+        "com.apple.Notes",
+        "com.apple.MobileSMS",
+        "com.google.Chrome",
         "com.example.unknown",
         "",
     ] {
@@ -66,17 +69,17 @@ fn browser_editors_and_address_bars_use_native_paste() {
 }
 #[test]
 fn terminal_surfaces_use_paste_instead_of_direct_ax_writes() {
-    use murmur::insertion::terminal_surface;
-    assert!(terminal_surface("com.apple.Terminal", "AXTextArea", ""));
-    assert!(terminal_surface("com.mitchellh.ghostty", "AXGroup", ""));
-    assert!(terminal_surface(
+    use murmur::insertion::native_paste_surface;
+    assert!(native_paste_surface("com.apple.Terminal", "AXTextArea", ""));
+    assert!(native_paste_surface("com.mitchellh.ghostty", "AXGroup", ""));
+    assert!(native_paste_surface(
         "com.googlecode.iterm2",
         "AXScrollArea",
         ""
     ));
-    assert!(!terminal_surface("com.example.app", "AXGroup", ""));
-    assert!(!terminal_surface("com.apple.Terminal", "AXButton", ""));
-    assert!(!terminal_surface(
+    assert!(!native_paste_surface("com.example.app", "AXGroup", ""));
+    assert!(!native_paste_surface("com.apple.Terminal", "AXButton", ""));
+    assert!(!native_paste_surface(
         "com.apple.Terminal",
         "AXTextField",
         "AXSecureTextField"
@@ -207,7 +210,7 @@ mod settle {
 }
 
 mod start {
-    use murmur::insertion::{Preflight, Probe, preflight, prewarm_attributes};
+    use murmur::insertion::{ACCESSIBILITY_ATTRIBUTES, Preflight, Probe, preflight};
     use murmur::local_delivery::Failure;
 
     #[test]
@@ -239,31 +242,11 @@ mod start {
     }
 
     #[test]
-    fn prewarm_turns_on_electron_accessibility_everywhere_and_browser_mode_only_for_chromium() {
-        for bundle in [
-            "com.hnc.Discord",
-            "com.tinyspeck.slackmacgap",
-            "com.apple.Notes",
-            "",
-        ] {
-            assert_eq!(
-                prewarm_attributes(bundle),
-                ["AXManualAccessibility"],
-                "{bundle}"
-            );
-        }
-        for bundle in [
-            "com.google.Chrome",
-            "com.brave.Browser",
-            "com.microsoft.edgemac",
-            "company.thebrowser.Browser",
-        ] {
-            assert_eq!(
-                prewarm_attributes(bundle),
-                ["AXManualAccessibility", "AXEnhancedUserInterface"],
-                "{bundle}"
-            );
-        }
+    fn accessibility_initialization_requests_both_chromium_and_electron_attributes() {
+        assert_eq!(
+            ACCESSIBILITY_ATTRIBUTES,
+            ["AXManualAccessibility", "AXEnhancedUserInterface"]
+        );
     }
 }
 #[test]
