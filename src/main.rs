@@ -102,6 +102,9 @@ fn configure_speech() -> Result<(), String> {
         if provider.local_engine() != Some(LocalEngine::Whisper) {
             return Err(SPEECH_USAGE.into());
         }
+        if settings.local_endpoint != url {
+            settings.whisper_model = None;
+        }
         settings.local_endpoint = url.into();
     }
     settings.select(provider);

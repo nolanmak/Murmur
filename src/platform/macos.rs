@@ -285,6 +285,7 @@ fn paste_text(
 enum Input {
     Flags(bool, bool),
     HotkeyDown,
+    EngineCycle,
     HotkeyAbort,
     Cancel,
     TapDisabled,
@@ -296,6 +297,8 @@ struct TapContext {
     origin: Instant,
     busy: std::cell::Cell<bool>,
     control: RefCell<crate::control_key::ControlKey>,
+    chord: crate::control_key::EngineChord,
+    intercept_chord: bool,
 }
 struct EventTap {
     port: Owned,
@@ -322,6 +325,13 @@ unsafe extern "C" fn callback(_proxy: CF, kind: u32, event: CF, info: *mut c_voi
     }
     let flags = unsafe { CGEventGetFlags(event) };
     let code = unsafe { CGEventGetIntegerValueField(event, 9) };
+    if context.intercept_chord && context.chord.matches(kind, code, flags, false) {
+        let repeat = unsafe { CGEventGetIntegerValueField(event, 8) != 0 };
+        if !repeat && !context.busy.get() {
+            let _ = context.sender.try_send(Input::EngineCycle);
+        }
+        return ptr::null();
+    }
     // Control is dictation; Control+Option marks it "answer aloud".
     let Ok(mut control) = context.control.try_borrow_mut() else {
         return event;
@@ -347,7 +357,10 @@ unsafe extern "C" fn callback(_proxy: CF, kind: u32, event: CF, info: *mut c_voi
     event
 }
 impl EventTap {
-    fn new(sender: mpsc::SyncSender<Input>) -> Option<Self> {
+    fn new(
+        sender: mpsc::SyncSender<Input>,
+        chord: crate::control_key::EngineChord,
+    ) -> Option<Self> {
         let mut context = Box::new(TapContext {
             sender,
             dropped: AtomicBool::new(false),
@@ -355,17 +368,24 @@ impl EventTap {
             origin: Instant::now(),
             busy: std::cell::Cell::new(false),
             control: RefCell::new(Default::default()),
+            chord,
+            intercept_chord: unsafe { AXIsProcessTrusted() },
         });
-        let port = unsafe {
+        let create = |context: &mut TapContext| unsafe {
             CGEventTapCreate(
                 1,
                 0,
-                1, // Listen only: Control does not need to suppress or replay typing.
+                u32::from(!context.intercept_chord),
                 (1 << 12) | (1 << 10),
                 callback,
-                (&mut *context as *mut TapContext).cast(),
+                (context as *mut TapContext).cast(),
             )
         };
+        let mut port = create(&mut context);
+        if port.is_null() && context.intercept_chord {
+            context.intercept_chord = false;
+            port = create(&mut context);
+        }
         if port.is_null() {
             return None;
         }
@@ -394,28 +414,26 @@ impl Drop for EventTap {
         }
     }
 }
-/// A spoken engine command and what the worker learned before the UI applies it.
-struct SpokenCommand {
-    command: crate::engine_command::Command,
-    local: Result<(), String>,
-    cloud: Result<(), String>,
-    offline_all: bool,
-}
 enum Spoken {
     Text(crate::cleanup::Outcome),
-    Command(
-        String,
-        crate::engine_command::Command,
-        Result<(), String>,
-        Result<(), String>,
-    ),
+    Command(crate::engine_command::Command),
 }
+
+type SwitchResult = Result<
+    (
+        crate::speech::Selection,
+        Option<crate::speech::EngineProfile>,
+    ),
+    String,
+>;
+const ENGINE_PREVIEW: Duration = Duration::from_secs(2);
+
 enum InstallEvent {
     Progress(String),
     Done(Result<(), String>),
 }
 struct Completion {
-    command: Option<SpokenCommand>,
+    command: Option<crate::engine_command::Command>,
     cleanup: Option<crate::cleanup::Disposition>,
     input_failed: bool,
     generation: u64,
@@ -596,10 +614,13 @@ impl Pill {
     fn reveal(&self) {
         let (width, height) = (self.frame.size.width, self.frame.size.height);
         match self.look {
-            Look::Listening => self.bars.iter().for_each(|bar| bar.setHidden(false)),
-            Look::Starting | Look::Processing => {
+            Look::Listening | Look::TaggedListening => {
+                self.bars.iter().for_each(|bar| bar.setHidden(false))
+            }
+            Look::Starting | Look::TaggedStarting | Look::Processing => {
                 let pitch = indicator::DOT_SIZE + indicator::DOT_GAP;
-                let left = (width - indicator::DOTS as f64 * pitch + indicator::DOT_GAP) / 2.0;
+                let area = if self.look.tagged() { 50.0 } else { width };
+                let left = (area - indicator::DOTS as f64 * pitch + indicator::DOT_GAP) / 2.0;
                 for (i, dot) in self.dots.iter().enumerate() {
                     let x = left + i as f64 * pitch;
                     dot.setFrame(NSRect::new(
@@ -610,26 +631,28 @@ impl Pill {
                     dot.setHidden(false);
                 }
             }
-            Look::Notice | Look::Live => {
-                // The label cell insets its text by 2pt on each side.
-                let inset = indicator::NOTICE_PADDING - 2.0;
-                let line = self.label.intrinsicContentSize().height.ceil();
-                self.label.setFrame(NSRect::new(
-                    NSPoint::new(inset, ((height - line) / 2.0).round()),
-                    NSSize::new(width - 2.0 * inset, line),
-                ));
-                self.label.setHidden(false);
-            }
             _ => {}
+        }
+        if matches!(self.look, Look::Notice | Look::Live) || self.look.tagged() {
+            // The label cell insets its text by 2pt on each side.
+            let inset = indicator::NOTICE_PADDING - 2.0;
+            let left = if self.look.tagged() { 48.0 } else { inset };
+            let line = self.label.intrinsicContentSize().height.ceil();
+            self.label.setFrame(NSRect::new(
+                NSPoint::new(left, ((height - line) / 2.0).round()),
+                NSSize::new(width - left - inset, line),
+            ));
+            self.label.setHidden(false);
         }
     }
     fn animate(&self, now: u64) {
         let (width, height) = (self.frame.size.width, self.frame.size.height);
         match self.look {
-            Look::Listening => {
+            Look::Listening | Look::TaggedListening => {
+                let area = if self.look.tagged() { 50.0 } else { width };
                 let pitch = indicator::BAR_WIDTH + indicator::BAR_GAP;
                 let left =
-                    (width - indicator::BARS as f64 * pitch + indicator::BAR_GAP).round() / 2.0;
+                    (area - indicator::BARS as f64 * pitch + indicator::BAR_GAP).round() / 2.0;
                 for (i, bar) in self.bars.iter().enumerate() {
                     let bar_height = indicator::bar_height(i, now);
                     bar.setFrame(NSRect::new(
@@ -638,7 +661,7 @@ impl Pill {
                     ));
                 }
             }
-            Look::Starting => {
+            Look::Starting | Look::TaggedStarting => {
                 for (i, dot) in self.dots.iter().enumerate() {
                     dot.setAlphaValue(indicator::dot_alpha(i, now));
                 }
@@ -678,7 +701,14 @@ struct Shell {
     /// Status lines from an explicit Parakeet model install.
     install_events: Option<mpsc::Receiver<InstallEvent>>,
     /// The engine before the last switch, for "Murmur, undo".
-    previous_provider: Option<crate::speech::Provider>,
+    previous_profile: Option<crate::speech::EngineProfile>,
+    engine_availability: super::macos_engine_switch::Availability,
+    engine_probe: Option<mpsc::Receiver<super::macos_engine_switch::Availability>>,
+    engine_probe_at: Instant,
+    engine_preview: Option<(crate::speech::EngineProfile, Instant)>,
+    engine_switch: Option<mpsc::Receiver<SwitchResult>>,
+    engine_chord: crate::control_key::EngineChord,
+    recording_tag: String,
     language_menu: super::macos_language::LanguageMenu,
     vocabulary_menu: super::macos_vocabulary::VocabularyMenu,
     cleanup_menu: super::macos_cleanup::CleanupMenu,
@@ -729,6 +759,7 @@ struct Shell {
     clipboard_lease: crate::remote_clipboard::Lease,
     local_lease: LocalLease,
     local_fixture: bool,
+    remote_fixture: bool,
     fixture_target: Option<Focus>,
     clipboard_attempt: Option<crate::remote::Attempt>,
     selected_remote: crate::remote_review::Selection<RustDeskWindow>,
@@ -748,7 +779,23 @@ impl Shell {
         if speech.error().is_some() {
             status.set_text(INVALID_SPEECH);
         }
-        let transcription_menu = super::macos_transcription::TranscriptionMenu::new()?;
+        let mut transcription_menu = super::macos_transcription::TranscriptionMenu::new()?;
+        let settings = speech.settings().cloned().unwrap_or_default();
+        let mut choices = settings.engine_profiles.clone();
+        for provider in crate::speech::Provider::ALL {
+            let profile = settings.profile(provider);
+            if !choices.contains(&profile) {
+                choices.push(profile);
+            }
+        }
+        let engine_availability = super::macos_engine_switch::Availability {
+            choices: choices
+                .into_iter()
+                .map(|profile| (profile, Err("Checking readiness…".into())))
+                .collect(),
+            active_whisper: None,
+        };
+        transcription_menu.set_availability(&engine_availability.choices);
         let language_menu =
             super::macos_language::LanguageMenu::new(crate::vocabulary::Profile::path())?;
         let vocabulary_menu =
@@ -757,13 +804,6 @@ impl Shell {
             crate::cleanup_config::Settings::path(),
             crate::cleanup_config::NetworkPolicy::path(),
         )?;
-        transcription_menu.refresh(
-            speech.provider(),
-            cleanup_menu.speech_label(
-                speech_label(speech.provider()),
-                offline_label(speech.settings()),
-            ),
-        );
         let native_menu = Menu::new();
         let application_menu = muda::Submenu::new("Murmur", true);
         application_menu
@@ -931,11 +971,15 @@ impl Shell {
                 .unwrap_or_else(|_| std::env::temp_dir().join("murmur-microphone-restarts")),
         );
         let (sender, input) = mpsc::sync_channel(128);
-        let tap = EventTap::new(sender.clone());
+        let engine_chord = speech
+            .settings()
+            .map(|settings| settings.engine_hotkey_code)
+            .unwrap_or_default();
+        let tap = EventTap::new(sender.clone(), engine_chord);
         let permissions = permission_snapshot(signed_ad_hoc());
         eprintln!("{}", permissions.report(tap.is_some()));
         let (completed, result) = mpsc::channel();
-        Ok(Self {
+        let mut shell = Self {
             core: Dictation::default(),
             sleep_events: super::macos_sleep::SleepEvents::new(),
             control: Arc::new(AtomicU8::new(2)),
@@ -950,7 +994,14 @@ impl Shell {
             speech,
             transcription_menu,
             install_events: None,
-            previous_provider: None,
+            previous_profile: None,
+            engine_availability,
+            engine_probe: None,
+            engine_probe_at: Instant::now(),
+            engine_preview: None,
+            engine_switch: None,
+            engine_chord,
+            recording_tag: String::new(),
             language_menu,
             vocabulary_menu,
             cleanup_menu,
@@ -1005,24 +1056,50 @@ impl Shell {
             clipboard_lease: Default::default(),
             local_lease: LocalLease::default(),
             local_fixture,
+            remote_fixture,
             fixture_target: None,
             clipboard_attempt: None,
             selected_remote: Default::default(),
             prewarmed: (0, Instant::now()),
             prewarm_checked: Instant::now(),
-        })
+        };
+        shell.refresh_speech_menu();
+        Ok(shell)
     }
     fn status(&self, message: &str) {
         eprintln!("status: {message}");
         self.status.set_text(message);
     }
     fn refresh_speech_menu(&mut self) {
-        let title = self.cleanup_menu.speech_label(
-            speech_label(self.speech.provider()),
-            offline_label(self.speech.settings()),
+        let selected = self.selected_profile();
+        let configured = selected.clone().map_or_else(
+            || speech_label(self.speech.provider()).to_string(),
+            |profile| {
+                format!(
+                    "Transcription: {}",
+                    self.with_active_whisper(profile).label()
+                )
+            },
         );
-        self.transcription_menu
-            .refresh(self.speech.provider(), title);
+        let title = self
+            .cleanup_menu
+            .speech_label(&configured, offline_label(self.speech.settings()));
+        self.transcription_menu.refresh(selected.as_ref(), title);
+    }
+    fn selected_profile(&self) -> Option<crate::speech::EngineProfile> {
+        let settings = self.speech.settings()?;
+        Some(settings.profile(settings.provider.clone()))
+    }
+    fn with_active_whisper(
+        &self,
+        mut profile: crate::speech::EngineProfile,
+    ) -> crate::speech::EngineProfile {
+        if profile.provider.local_engine() == Some(crate::speech::LocalEngine::Whisper)
+            && profile.model.is_none()
+        {
+            profile.model = self.engine_availability.active_whisper.clone();
+        }
+        profile
     }
     /// Load and warm Parakeet in the background when the next dictation may
     /// use it, so the first utterance pays no model load or Core ML compile.
@@ -1048,37 +1125,22 @@ impl Shell {
     }
     fn handle_transcription(&mut self, action: super::macos_transcription::Action) {
         use super::macos_transcription::Action;
-        if self.core.phase != Phase::Idle || self.install_events.is_some() {
-            self.refresh_speech_menu();
-            self.show("Finish dictation or the model install before changing transcription");
+        self.engine_preview = None;
+        self.refresh_speech_menu();
+        if self.core.phase != Phase::Idle
+            || self.install_events.is_some()
+            || self.engine_switch.is_some()
+        {
+            self.show("Finish dictation or the model change before changing transcription");
             return;
         }
         match action {
-            Action::Choose(provider) => {
-                let before = self.speech.provider().cloned();
-                match crate::speech::Settings::path()
-                    .and_then(|path| self.speech.choose(provider, &path))
-                {
-                    Ok(()) => {
-                        release_streaming_if_left(before.as_ref(), self.speech.provider());
-                        if before.as_ref() != self.speech.provider() {
-                            self.previous_provider = before;
-                        }
-                        self.refresh_speech_menu();
-                        self.warm_local_engine();
-                        self.show("Transcription engine saved for the next recording");
-                    }
-                    Err(error) => {
-                        self.refresh_speech_menu();
-                        self.show(&error);
-                    }
-                }
+            Action::Choose(profile) => {
+                self.switch_engine(super::macos_engine_switch::Choice::Profile(profile), true)
             }
             Action::InstallParakeet => self.install_parakeet(),
         }
     }
-    /// The only path that downloads a model in the app: an explicit menu
-    /// action while no dictation runs. Dictation refuses until it finishes.
     fn install_parakeet(&mut self) {
         let (tx, rx) = mpsc::channel();
         self.install_events = Some(rx);
@@ -1133,33 +1195,172 @@ impl Shell {
             }
         }
     }
-    fn apply_engine_command(&mut self, spoken: &SpokenCommand) {
-        use crate::engine_command::Decision;
-        let current = self.speech.provider().cloned();
-        match crate::engine_command::decide(
-            spoken.command,
-            current.as_ref(),
-            self.previous_provider.as_ref(),
-            self.speech.local_engine(),
-            spoken.offline_all,
-            &spoken.local,
-            &spoken.cloud,
-        ) {
-            Decision::Switch { to, message } => {
-                match crate::speech::Settings::path().and_then(|path| self.speech.choose(to, &path))
-                {
-                    Ok(()) => {
-                        release_streaming_if_left(current.as_ref(), self.speech.provider());
-                        self.previous_provider = current;
-                        self.refresh_speech_menu();
-                        self.warm_local_engine();
-                        self.show(&message);
+    fn apply_engine_command(&mut self, command: crate::engine_command::Command) {
+        use super::macos_engine_switch::Choice;
+        use crate::engine_command::{Command, target};
+        let Some(settings) = self.speech.settings() else {
+            self.show_engine_result("Speech settings are invalid");
+            return;
+        };
+        let choice = match command {
+            Command::Which => {
+                let profile = self.with_active_whisper(
+                    settings.effective_profile(self.cleanup_menu.offline_all()),
+                );
+                self.show_engine_result(&format!("Using {}", profile.label()));
+                return;
+            }
+            Command::Undo => self.previous_profile.clone().map(Choice::Profile),
+            Command::Model(name) => Some(Choice::NamedModel(name)),
+            Command::Use(_) => target(command, None, settings.local_engine)
+                .map(|provider| Choice::Profile(settings.profile(provider))),
+        };
+        match choice {
+            Some(profile) => self.switch_engine(profile, false),
+            None => self.show_engine_result("Nothing to undo"),
+        }
+    }
+    fn switch_engine(&mut self, profile: super::macos_engine_switch::Choice, menu: bool) {
+        if self.engine_switch.is_some() || self.core.phase != Phase::Idle {
+            return;
+        }
+        let label = profile.label();
+        let mut selection = self.speech.clone();
+        let (send, receive) = mpsc::channel();
+        self.engine_switch = Some(receive);
+        self.engine_probe = None;
+        self.show_engine_result(&format!("Checking {label}…"));
+        std::thread::spawn(move || {
+            let result = crate::speech::Settings::path().and_then(|path| {
+                super::macos_engine_switch::switch(&mut selection, &path, profile, menu)
+                    .map(|previous| (selection, previous))
+            });
+            let _ = send.send(result);
+        });
+    }
+    fn cycle_engine(&mut self) {
+        if self.core.phase != Phase::Idle
+            || self.engine_switch.is_some()
+            || self.install_events.is_some()
+        {
+            return;
+        }
+        let current = self
+            .engine_preview
+            .as_ref()
+            .map(|(profile, _)| profile.clone())
+            .or_else(|| self.selected_profile());
+        let offline = self.cleanup_menu.offline_all();
+        let ready: Vec<_> = self
+            .engine_availability
+            .choices
+            .iter()
+            .filter(|(profile, status)| {
+                status.is_ok() && !(offline && profile.provider.uses_cloud())
+            })
+            .map(|(profile, _)| profile)
+            .collect();
+        let Some(next) = crate::engine_command::next_ready(&ready, current.as_ref()) else {
+            self.show_engine_result("No transcription engines are ready");
+            return;
+        };
+        let label = self.with_active_whisper(next.clone()).label();
+        self.engine_preview = Some((next, Instant::now() + ENGINE_PREVIEW));
+        self.show_engine_result(&label);
+    }
+    fn poll_engines(&mut self) {
+        if let Some(receiver) = &self.engine_switch {
+            let result = match receiver.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => Err("Transcription switch stopped".into()),
+            };
+            self.engine_switch = None;
+            self.engine_probe_at = Instant::now();
+            match result {
+                Ok((selection, previous)) => {
+                    release_streaming_if_left(self.speech.provider(), selection.provider());
+                    self.speech = selection;
+                    let selected = self.selected_profile();
+                    if previous
+                        != selected
+                            .clone()
+                            .map(|profile| self.with_active_whisper(profile))
+                    {
+                        self.previous_profile = previous;
                     }
-                    Err(error) => self.show(&error),
+                    self.refresh_speech_menu();
+                    self.warm_local_engine();
+                    if let Some(profile) = selected {
+                        self.show_engine_result(&format!(
+                            "Using {} · next dictation",
+                            self.with_active_whisper(profile).label()
+                        ));
+                    }
+                }
+                Err(error) => {
+                    let current = self
+                        .selected_profile()
+                        .map(|profile| crate::engine_command::label(&profile.provider))
+                        .unwrap_or("current engine");
+                    let detail = format!("{error} — staying on {current}");
+                    if error == "Local Whisper is not ready (engine stopped)" {
+                        self.show_engine_result(&format!("Whisper stopped · staying on {current}"));
+                        self.status(&detail);
+                    } else {
+                        self.show_engine_result(&detail);
+                    }
                 }
             }
-            Decision::Refuse(message) | Decision::Report(message) => self.show(&message),
         }
+        if let Some((_, deadline)) = &self.engine_preview
+            && Instant::now() >= *deadline
+            && let Some((profile, _)) = self.engine_preview.take()
+        {
+            self.switch_engine(super::macos_engine_switch::Choice::Profile(profile), false);
+            return;
+        }
+        if let Some(receiver) = &self.engine_probe {
+            match receiver.try_recv() {
+                Ok(availability) => {
+                    self.engine_availability = availability;
+                    self.transcription_menu
+                        .set_availability(&self.engine_availability.choices);
+                    self.refresh_speech_menu();
+                    self.engine_probe = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.engine_probe = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if self.engine_probe.is_none()
+            && !self.local_fixture
+            && !self.remote_fixture
+            && self.core.phase == Phase::Idle
+            && self.install_events.is_none()
+            && Instant::now() >= self.engine_probe_at
+        {
+            let settings = self.speech.settings().cloned().unwrap_or_default();
+            let (send, receive) = mpsc::channel();
+            self.engine_probe = Some(receive);
+            self.engine_probe_at = Instant::now() + Duration::from_secs(5);
+            let offline_all = self.cleanup_menu.offline_all() || self.cleanup_menu.network_error();
+            std::thread::spawn(move || {
+                let _ = send.send(super::macos_engine_switch::availability(
+                    &settings,
+                    offline_all,
+                ));
+            });
+        }
+    }
+    fn show_engine_result(&mut self, message: &str) {
+        self.microphone_notice = None;
+        self.status(message);
+        let now = self.now();
+        let text = self
+            .indicator
+            .notice(message, now, ENGINE_PREVIEW.as_millis() as u64);
+        self.pill.set_text(&text);
     }
     fn show(&mut self, message: &str) {
         // A fresh result owns the transient notice. If native cleanup is still
@@ -1176,11 +1377,13 @@ impl Shell {
     /// Re-reads every grant, walks launch onboarding and refreshes the named warning.
     fn check_permissions(&mut self) {
         let snapshot = permission_snapshot(self.permissions.ad_hoc);
-        if permissions::newly_granted(&self.permissions, &snapshot)
-            .contains(&Grant::InputMonitoring)
-        {
-            // A listener created before the grant may never receive events.
-            self.tap = EventTap::new(self.sender.clone());
+        let granted = permissions::newly_granted(&self.permissions, &snapshot);
+        if granted.contains(&Grant::InputMonitoring) || granted.contains(&Grant::Accessibility) {
+            // Input Monitoring restores event delivery. Accessibility lets
+            // the tap consume the engine chord before it reaches the field.
+            if let Some(tap) = EventTap::new(self.sender.clone(), self.engine_chord) {
+                self.tap = Some(tap);
+            }
         }
         self.permissions = snapshot;
         if self.onboarding.waiting() && self.prompted_at.elapsed() >= PROMPT_WAIT {
@@ -1258,7 +1461,13 @@ impl Shell {
         }
     }
     fn start(&mut self) {
+        self.engine_preview = None;
         self.microphone_readiness.cancel();
+        if self.engine_switch.is_some() {
+            self.cancel();
+            self.show_engine_result("Transcription engine is changing · try again when ready");
+            return;
+        }
         if self.microphone_startup.state() != crate::capture::MicrophoneState::Idle {
             self.last.begin();
             self.cancel();
@@ -1315,8 +1524,17 @@ impl Shell {
         let receiving = self.receiving.clone();
         let startup = self.microphone_startup.clone();
         let progress = self.speech_progress.clone();
+        self.recording_tag = self
+            .speech
+            .settings()
+            .map(|settings| {
+                self.with_active_whisper(
+                    settings.effective_profile(self.cleanup_menu.offline_all()),
+                )
+                .tag()
+            })
+            .unwrap_or_default();
         let speech = self.speech.clone();
-        let previous = self.previous_provider.clone();
         let remote_cleanup = self.recording_remote;
         let cleanup_service = self.cleanup_service.clone();
         std::thread::spawn(move || {
@@ -1366,40 +1584,7 @@ impl Shell {
                     // A whole-utterance engine command is never cleaned up,
                     // expanded or inserted; it is applied by the UI instead.
                     if let Some(command) = crate::engine_command::parse(&raw) {
-                        // Probe the local engine this command would land on.
-                        let engine = crate::engine_command::target(
-                            command,
-                            previous.as_ref(),
-                            speech.local_engine(),
-                        );
-                        let streaming =
-                            engine.as_ref() == Some(&crate::speech::Provider::LocalStreaming);
-                        let engine = engine.and_then(|target| target.local_engine());
-                        let local = match (engine, speech.settings()) {
-                            // Switching to streaming needs it loaded and warm.
-                            // In the saved language, like every switch probe.
-                            _ if streaming => {
-                                crate::local_streaming::Endpoint::shared()
-                                    .switch_probe(&vocabulary.language)
-                                    .await
-                            }
-                            (None, _) => Ok(()),
-                            (Some(_), None) => Err("Speech settings are invalid".to_string()),
-                            (Some(engine), Some(settings)) => {
-                                crate::engine_command::probe_local(
-                                    settings,
-                                    engine,
-                                    &vocabulary.language,
-                                )
-                                .await
-                            }
-                        };
-                        let cloud = if command.may_need_cloud() {
-                            crate::config::load().map(|_| ())
-                        } else {
-                            Ok(())
-                        };
-                        return Ok::<_, String>(Spoken::Command(raw, command, local, cloud));
+                        return Ok::<_, String>(Spoken::Command(command));
                     }
                     let outcome = cleanup_service
                         .run(
@@ -1418,14 +1603,9 @@ impl Shell {
                         cleanup_notice = Some(outcome.disposition);
                         Ok(outcome.text)
                     }
-                    Spoken::Command(raw, command, local, cloud) => {
-                        spoken_command = Some(SpokenCommand {
-                            command,
-                            local,
-                            cloud,
-                            offline_all: policy.offline_all,
-                        });
-                        Ok(raw)
+                    Spoken::Command(command) => {
+                        spoken_command = Some(command);
+                        Ok(String::new())
                     }
                 }
             });
@@ -1527,6 +1707,7 @@ impl Shell {
         self.status("Finishing… · Esc to cancel");
     }
     fn suspend_for_sleep(&mut self) {
+        self.engine_preview = None;
         self.microphone_readiness.cancel();
         self.control.store(2, Ordering::Release);
         let interrupted = self.core.cancel();
@@ -1695,11 +1876,20 @@ impl Shell {
         {
             self.prewarm();
         }
+        let offline_before = self.cleanup_menu.offline_all();
         if self.cleanup_menu.refresh_if_due() {
+            if offline_before != self.cleanup_menu.offline_all() {
+                self.engine_preview = None;
+                self.engine_probe = None;
+                self.engine_probe_at = Instant::now();
+            }
             self.refresh_speech_menu();
         }
-        self.transcription_menu
-            .set_enabled(self.core.phase == Phase::Idle && self.install_events.is_none());
+        self.transcription_menu.set_enabled(
+            self.core.phase == Phase::Idle
+                && self.install_events.is_none()
+                && self.engine_switch.is_none(),
+        );
         self.drain_install_events();
         self.cleanup_menu
             .menu
@@ -1752,7 +1942,11 @@ impl Shell {
                 self.microphone_readiness.cancel();
             }
             match event {
+                Input::EngineCycle => self.cycle_engine(),
                 Input::HotkeyDown => {
+                    if self.engine_preview.take().is_some() {
+                        self.indicator.clear();
+                    }
                     let now = self.now();
                     self.indicator.arm(now)
                 }
@@ -1774,8 +1968,14 @@ impl Shell {
                     }
                     _ => {}
                 },
-                Input::Cancel => self.cancel(),
+                Input::Cancel => {
+                    if self.engine_preview.take().is_some() {
+                        self.indicator.clear();
+                    }
+                    self.cancel();
+                }
                 Input::TapDisabled => {
+                    self.engine_preview = None;
                     self.cancel();
                     if let Some(tap) = &self.tap {
                         unsafe { CGEventTapEnable(tap.port.0, true) }
@@ -1785,11 +1985,16 @@ impl Shell {
         }
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             if super::macos_cleanup::CleanupMenu::handles(event.id.as_ref()) {
-                if self.core.phase != Phase::Idle {
-                    self.show("Finish dictation before changing cleanup or privacy");
+                if self.core.phase != Phase::Idle || self.engine_switch.is_some() {
+                    self.show(
+                        "Finish dictation or the engine change before changing cleanup or privacy",
+                    );
                     continue;
                 }
+                self.engine_preview = None;
                 if let Some(result) = self.cleanup_menu.handle(event.id.as_ref()) {
+                    self.engine_probe = None;
+                    self.engine_probe_at = Instant::now();
                     self.refresh_speech_menu();
                     self.warm_local_engine();
                     match result {
@@ -1800,8 +2005,8 @@ impl Shell {
                 continue;
             }
             if super::macos_vocabulary::VocabularyMenu::handles(event.id.as_ref()) {
-                if self.core.phase != Phase::Idle {
-                    self.show("Finish dictation before editing vocabulary");
+                if self.core.phase != Phase::Idle || self.engine_switch.is_some() {
+                    self.show("Finish dictation or the engine change before editing vocabulary");
                     continue;
                 }
                 // A modal editor must not collect shortcuts for replay when it
@@ -1839,7 +2044,14 @@ impl Shell {
                 }
                 continue;
             }
+            if self.engine_switch.is_some() && event.id.as_ref().starts_with("language:") {
+                self.show("Finish the engine change before changing language");
+                continue;
+            }
             if let Some(result) = self.language_menu.handle(event.id.as_ref()) {
+                self.engine_probe_at = Instant::now();
+                self.engine_probe = None;
+                self.engine_preview = None;
                 match result {
                     Ok(message) => self.show(&message),
                     Err(error) => self.show(&error),
@@ -1997,6 +2209,10 @@ impl Shell {
                     self.show(error);
                 }
                 "quit" => {
+                    if self.engine_switch.is_some() {
+                        self.show("Wait for the engine change before quitting");
+                        continue;
+                    }
                     self.control.store(2, Ordering::Release);
                     std::process::exit(0)
                 }
@@ -2025,14 +2241,17 @@ impl Shell {
                 self.indicator.disarm();
                 continue;
             }
-            let Some(effect) = self.core.complete(done.generation, done.result) else {
-                continue;
+            let effect = if done.command.is_some() {
+                self.core.complete_command(done.generation)
+            } else {
+                self.core.complete(done.generation, done.result)
             };
+            let Some(effect) = effect else { continue };
             match effect {
-                CompletionEffect::Transcript(_) if done.command.is_some() => {
-                    if let Some(spoken) = done.command.as_ref() {
-                        self.apply_engine_command(spoken);
-                    }
+                CompletionEffect::Command => {
+                    self.apply_engine_command(
+                        done.command.expect("command completion carries a command"),
+                    );
                 }
                 CompletionEffect::Transcript(text) => {
                     let text = if std::mem::take(&mut self.recording_speak) {
@@ -2090,12 +2309,13 @@ impl Shell {
         }
         if self.retry_at.elapsed() > Duration::from_secs(3) {
             if self.tap.is_none() {
-                self.tap = EventTap::new(self.sender.clone());
+                self.tap = EventTap::new(self.sender.clone(), self.engine_chord);
             }
             self.retry_at = Instant::now();
             self.check_permissions();
             self.pill.place();
         }
+        self.poll_engines();
         self.poll_microphone_readiness();
         let now = self.now();
         let stage = self.speech_progress.stage();
@@ -2138,21 +2358,22 @@ impl Shell {
             self.warning.is_some(),
             microphone,
         );
-        // A streaming engine's partial replaces the listening bars while
-        // Control is held (#100). Display only: it is never inserted.
-        if matches!(look, Look::Listening | Look::Starting)
-            && let Some(text) = self.speech_progress.live()
-        {
-            look =
-                self.indicator
-                    .look_live(now, self.core.phase, receiving, self.warning.is_some());
-            if look == Look::Live {
+        if matches!(look, Look::Listening | Look::Starting) && !self.recording_tag.is_empty() {
+            if let Some(text) = self.speech_progress.live() {
+                look = Look::Live;
+                let text = indicator::live_text(&format!("{text} · {}", self.recording_tag));
                 if self.pill.look == Look::Live {
-                    self.pill.set_live_text(&indicator::live_text(&text));
+                    self.pill.set_live_text(&text);
                 } else {
-                    // Entering Live: the next render lays the label out.
-                    self.pill.set_text(&indicator::live_text(&text));
+                    self.pill.set_text(&text);
                 }
+            } else {
+                look = if look == Look::Starting {
+                    Look::TaggedStarting
+                } else {
+                    Look::TaggedListening
+                };
+                self.pill.set_text(&self.recording_tag);
             }
         }
         if self.pill.look == Look::Success

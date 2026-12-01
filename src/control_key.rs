@@ -62,3 +62,25 @@ impl ControlKey {
         }
     }
 }
+
+/// Engine selection uses a virtual keycode with Option+Shift. These modifiers
+/// are fixed so configuration cannot overlap Control dictation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct EngineChord(pub u16);
+
+impl Default for EngineChord {
+    fn default() -> Self {
+        Self(46) // ANSI M
+    }
+}
+
+impl EngineChord {
+    pub fn matches(self, kind: u32, code: i64, flags: u64, repeat: bool) -> bool {
+        const SHIFT: u64 = 1 << 17;
+        kind == KEY_DOWN
+            && code == i64::from(self.0)
+            && !repeat
+            && flags & (CONTROL | OPTION | SHORTCUT) == OPTION | SHIFT
+    }
+}

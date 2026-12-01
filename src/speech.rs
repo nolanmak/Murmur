@@ -1,7 +1,7 @@
 //! Persisted provider settings, independent of cloud credentials.
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Provider {
     #[default]
@@ -79,6 +79,64 @@ impl LocalEngine {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WhisperModel {
+    pub name: String,
+    pub sha256: String,
+}
+
+impl WhisperModel {
+    fn display_name(&self) -> &str {
+        if self.name == self.sha256 {
+            self.name.get(..8).unwrap_or(&self.name)
+        } else {
+            &self.name
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EngineProfile {
+    pub provider: Provider,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<WhisperModel>,
+}
+
+impl From<Provider> for EngineProfile {
+    fn from(provider: Provider) -> Self {
+        Self {
+            provider,
+            model: None,
+        }
+    }
+}
+
+impl EngineProfile {
+    pub fn label(&self) -> String {
+        let provider = crate::engine_command::label(&self.provider);
+        match &self.model {
+            Some(model) => format!("{provider} · {}", model.display_name()),
+            None if self.provider == Provider::Deepgram => format!("{provider} · Nova-3"),
+            None => provider.into(),
+        }
+    }
+
+    pub fn tag(&self) -> String {
+        match self.provider {
+            Provider::Deepgram => "☁︎ Nova-3".into(),
+            Provider::LocalParakeet => "⌂ Parakeet".into(),
+            Provider::LocalStreaming => "⌂ Nemotron".into(),
+            Provider::LocalWhisper => format!(
+                "⌂ {}",
+                self.model
+                    .as_ref()
+                    .map_or("Whisper", WhisperModel::display_name)
+            ),
+            Provider::DeepgramThenParakeet | Provider::DeepgramThenWhisper => "☁︎→⌂".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -90,6 +148,12 @@ pub struct Settings {
     /// Whisper, so existing users move only when they choose to.
     #[serde(default = "LocalEngine::legacy")]
     pub local_engine: LocalEngine,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whisper_model: Option<WhisperModel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub engine_profiles: Vec<EngineProfile>,
+    #[serde(default)]
+    pub engine_hotkey_code: crate::control_key::EngineChord,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -97,6 +161,9 @@ impl Default for Settings {
             provider: Provider::Deepgram,
             local_endpoint: "http://127.0.0.1:17863".into(),
             local_engine: LocalEngine::Parakeet,
+            whisper_model: None,
+            engine_profiles: vec![],
+            engine_hotkey_code: Default::default(),
         }
     }
 }
@@ -113,7 +180,11 @@ impl Settings {
     ) -> Result<crate::local_stt::LocalTranscriber, String> {
         Ok(match engine {
             LocalEngine::Whisper => crate::local_stt::LocalTranscriber::Whisper(
-                crate::local_stt::LocalEndpoint::new(&self.local_endpoint)?,
+                crate::local_stt::LocalEndpoint::new(&self.local_endpoint)?.expect_model(
+                    self.whisper_model
+                        .as_ref()
+                        .map(|model| model.sha256.clone()),
+                ),
             ),
             LocalEngine::Parakeet => crate::local_stt::LocalTranscriber::Parakeet(
                 crate::local_parakeet::Endpoint::shared(),
@@ -128,6 +199,22 @@ impl Settings {
         }
         self.provider = provider;
     }
+    pub fn profile(&self, provider: Provider) -> EngineProfile {
+        let model = (provider.local_engine() == Some(LocalEngine::Whisper))
+            .then(|| self.whisper_model.clone())
+            .flatten();
+        EngineProfile { provider, model }
+    }
+
+    pub fn effective_profile(&self, offline_all: bool) -> EngineProfile {
+        let provider = if offline_all && self.provider.uses_cloud() {
+            Provider::local(self.effective_local_engine())
+        } else {
+            self.provider.clone()
+        };
+        self.profile(provider)
+    }
+
     pub fn capture_provider(
         &self,
         credentials: impl FnOnce() -> Result<crate::config::Credentials, String>,
@@ -200,7 +287,34 @@ impl Settings {
         settings
     }
     pub fn validate(&self) -> Result<(), String> {
-        crate::local_stt::LocalEndpoint::new(&self.local_endpoint).map(|_| ())
+        crate::local_stt::LocalEndpoint::new(&self.local_endpoint)?;
+        let valid_model = |model: &WhisperModel| {
+            !model.name.is_empty()
+                && model.name.len() <= 64
+                && model
+                    .name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+                && model.sha256.len() == 64
+                && model
+                    .sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        if self
+            .whisper_model
+            .as_ref()
+            .is_some_and(|model| !valid_model(model))
+            || self.engine_profiles.iter().any(|profile| {
+                profile.model.as_ref().is_some_and(|model| {
+                    profile.provider.local_engine() != Some(LocalEngine::Whisper)
+                        || !valid_model(model)
+                })
+            })
+        {
+            return Err("Invalid Whisper model in speech settings".into());
+        }
+        Ok(())
     }
     pub fn save(&self, path: &Path) -> Result<(), String> {
         self.validate()?;
@@ -271,6 +385,15 @@ impl Selection {
     pub fn choose(&mut self, provider: Provider, path: &Path) -> Result<(), String> {
         let mut settings = self.0.as_ref().cloned().unwrap_or_default();
         settings.select(provider);
+        self.commit_when_ready(settings, path, |_| Ok(()))
+    }
+    pub fn commit_when_ready(
+        &mut self,
+        settings: Settings,
+        path: &Path,
+        check: impl FnOnce(&Settings) -> Result<(), String>,
+    ) -> Result<(), String> {
+        check(&settings)?;
         settings.save(path)?;
         self.0 = Ok(settings);
         Ok(())

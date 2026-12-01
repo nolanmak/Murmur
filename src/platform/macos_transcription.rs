@@ -1,16 +1,16 @@
 //! Native Transcription menu (#101): one checked engine choice, the explicit
 //! Parakeet model install, and the local models' licenses.
-use crate::speech::Provider;
+use crate::speech::EngineProfile;
 use muda::{CheckMenuItem, MenuItem, PredefinedMenuItem, Submenu};
 
 pub enum Action {
-    Choose(Provider),
+    Choose(EngineProfile),
     InstallParakeet,
 }
 
 pub struct TranscriptionMenu {
     pub menu: Submenu,
-    items: Vec<(Provider, CheckMenuItem)>,
+    items: Vec<(EngineProfile, CheckMenuItem, bool)>,
     install: MenuItem,
 }
 
@@ -30,18 +30,6 @@ pub const LICENSES: [&str; 6] = [
 impl TranscriptionMenu {
     pub fn new() -> Result<Self, String> {
         let menu = Submenu::with_id("transcription_menu", "Transcription", true);
-        let mut items = Vec::new();
-        for provider in Provider::ALL {
-            let item = CheckMenuItem::with_id(
-                format!("transcription:{}", id(&provider)),
-                crate::engine_command::label(&provider),
-                true,
-                false,
-                None,
-            );
-            menu.append(&item).map_err(|e| e.to_string())?;
-            items.push((provider, item));
-        }
         menu.append(&PredefinedMenuItem::separator())
             .map_err(|e| e.to_string())?;
         let install = MenuItem::with_id(INSTALL, "Install Parakeet model…", true, None);
@@ -55,18 +43,18 @@ impl TranscriptionMenu {
         menu.append(&licenses).map_err(|e| e.to_string())?;
         Ok(Self {
             menu,
-            items,
+            items: Vec::new(),
             install,
         })
     }
 
     /// Show `title` and check the saved choice (none when settings are invalid).
-    pub fn refresh(&self, selected: Option<&Provider>, title: &str) {
+    pub fn refresh(&self, selected: Option<&EngineProfile>, title: &str) {
         if self.menu.text() != title {
             self.menu.set_text(title);
         }
-        for (provider, item) in &self.items {
-            let checked = selected == Some(provider);
+        for (profile, item, _) in &self.items {
+            let checked = selected == Some(profile);
             if item.is_checked() != checked {
                 item.set_checked(checked);
             }
@@ -75,8 +63,8 @@ impl TranscriptionMenu {
 
     /// Choices and installs wait for an idle dictation.
     pub fn set_enabled(&self, enabled: bool) {
-        for (_, item) in &self.items {
-            item.set_enabled(enabled);
+        for (_, item, ready) in &self.items {
+            item.set_enabled(enabled && *ready);
         }
         self.install.set_enabled(enabled);
     }
@@ -89,21 +77,53 @@ impl TranscriptionMenu {
         if id == INSTALL {
             return Some(Action::InstallParakeet);
         }
-        let choice = id.strip_prefix("transcription:")?;
-        Provider::ALL
-            .into_iter()
-            .find(|provider| self::id(provider) == choice)
-            .map(Action::Choose)
+        self.items
+            .iter()
+            .find(|(_, item, ready)| *ready && item.id().as_ref() == id)
+            .map(|(profile, _, _)| Action::Choose(profile.clone()))
     }
-}
 
-fn id(provider: &Provider) -> &'static str {
-    match provider {
-        Provider::Deepgram => "deepgram",
-        Provider::LocalParakeet => "local-parakeet",
-        Provider::LocalWhisper => "local-whisper",
-        Provider::LocalStreaming => "local-streaming",
-        Provider::DeepgramThenParakeet => "deepgram-then-parakeet",
-        Provider::DeepgramThenWhisper => "deepgram-then-whisper",
+    pub fn set_availability(&mut self, availability: &[(EngineProfile, Result<(), String>)]) {
+        if !self
+            .items
+            .iter()
+            .map(|(profile, _, _)| profile)
+            .eq(availability.iter().map(|(profile, _)| profile))
+        {
+            for (_, item, _) in self.items.drain(..) {
+                let _ = self.menu.remove(&item);
+            }
+            for (index, (profile, _)) in availability.iter().enumerate() {
+                let model_id = profile.model.as_ref().map_or_else(String::new, |model| {
+                    format!(":{}:{}", model.name, model.sha256)
+                });
+                let item = CheckMenuItem::with_id(
+                    format!("transcription:profile:{:?}{model_id}", profile.provider),
+                    profile.label(),
+                    false,
+                    false,
+                    None,
+                );
+                if self.menu.insert(&item, index).is_ok() {
+                    self.items.push((profile.clone(), item, false));
+                }
+            }
+        }
+        for (profile, item, ready) in &mut self.items {
+            if let Some((_, status)) = availability.iter().find(|(choice, _)| choice == profile) {
+                *ready = status.is_ok();
+                let title = match status {
+                    Ok(()) => profile.label(),
+                    Err(reason) => format!(
+                        "{} · {}",
+                        profile.label(),
+                        crate::indicator::shorten(reason)
+                    ),
+                };
+                if item.text() != title {
+                    item.set_text(title);
+                }
+            }
+        }
     }
 }

@@ -21,23 +21,22 @@ impl ProfileFile for Profile {
         )
     }
     fn read(path: &Path) -> Result<Self, String> {
-        use std::io::Read;
-        let file = std::fs::File::open(path).map_err(|_| "Cannot read vocabulary profile")?;
-        let mut bytes = Vec::new();
-        file.take((MAX_PROFILE_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)
-            .map_err(|_| "Cannot read vocabulary profile")?;
-        Self::parse(&bytes)
+        let profile = read_profile(path)?;
+        validate_reserved_cues(&profile)?;
+        Ok(profile)
     }
     fn load(path: &Path) -> Result<Self, String> {
         match std::fs::metadata(path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            _ => Self::read(path),
+            // Preserve older profiles so dictation continues and the editor
+            // can rename legacy snippets. New imports and writes enforce the prefix.
+            _ => read_profile(path),
         }
     }
     /// Replace a validated profile. Imports intentionally replace all fields.
     fn save(&self, path: &Path) -> Result<(), String> {
         self.validate()?;
+        validate_reserved_cues(self)?;
         let _lock = lock_profile(path)?;
         persist(self, path)
     }
@@ -51,8 +50,29 @@ impl ProfileFile for Profile {
         let mut profile = Self::load(path)?;
         edit(&mut profile)?;
         profile.validate()?;
+        validate_reserved_cues(&profile)?;
         persist(&profile, path)
     }
+}
+fn read_profile(path: &Path) -> Result<Profile, String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|_| "Cannot read vocabulary profile")?;
+    let mut bytes = Vec::new();
+    file.take((MAX_PROFILE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Cannot read vocabulary profile")?;
+    Profile::parse(&bytes)
+}
+
+fn validate_reserved_cues(profile: &Profile) -> Result<(), String> {
+    if profile
+        .snippets
+        .iter()
+        .any(|snippet| snippet.name.to_lowercase().starts_with("murmur"))
+    {
+        return Err("Snippet names beginning with Murmur are reserved for engine commands".into());
+    }
+    Ok(())
 }
 fn persist(profile: &Profile, path: &Path) -> Result<(), String> {
     let parent = path
