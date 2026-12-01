@@ -101,7 +101,27 @@ impl NativeAssets {
         self.block = Some(block);
         self.queue = Some(queue);
     }
-    fn device(&self) -> Device {
+    pub fn launch_system_start(
+        &self,
+        proc: DeviceIoProcId,
+    ) -> Result<std::sync::mpsc::Receiver<Result<(), String>>, String> {
+        let device = self.device().0.0;
+        let (send, result) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("system-tap-start".into())
+            .spawn(move || {
+                // SAFETY: both IDs came from the private aggregate. Core Audio
+                // resolves them; the worker does not borrow the Rust owner.
+                let _ = send.send(check(
+                    unsafe { AudioDeviceStart(device, Some(proc)) },
+                    "AudioDeviceStart",
+                ));
+            })
+            .map_err(|error| format!("could not launch system tap start: {error}"))?;
+        Ok(result)
+    }
+
+    pub fn device(&self) -> Device {
         let device = match self.device.as_ref().expect("configured capture device") {
             DeviceOwner::Physical(device) => device,
             DeviceOwner::Aggregate(device) => device.as_ref(),
@@ -166,7 +186,8 @@ impl CaptureAssets for NativeAssets {
         match self.device {
             None | Some(DeviceOwner::Physical(_)) => Ok(()),
             Some(DeviceOwner::Aggregate(_)) => {
-                // SAFETY: IOProc is destroyed and drained before its aggregate.
+                // SAFETY: this is our private aggregate. If start is
+                // pending, destroying the device also invalidates its IOProc.
                 check(
                     unsafe { AudioHardwareDestroyAggregateDevice(self.device().0.0) },
                     "AudioHardwareDestroyAggregateDevice",
