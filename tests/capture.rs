@@ -433,6 +433,8 @@ enum CaptureFault {
     Discontinuity,
     NonFinite,
     FormatChanged,
+    FormatChangedDuringStart,
+    StalledAtRelease,
     DuringStop,
     RouteAfterStop,
     RouteAtSuccessfulStop,
@@ -457,6 +459,9 @@ impl AudioTap for FaultTap {
         true
     }
     fn start(&mut self, mut sink: Box<dyn FrameSink>) -> Result<StreamFormat, TapError> {
+        if matches!(self.fault, CaptureFault::FormatChangedDuringStart) {
+            return Err(TapError::StreamFormatChanged);
+        }
         if matches!(self.fault, CaptureFault::FormatChanged) {
             sink.on_error(TapError::StreamFormatChanged);
         }
@@ -479,7 +484,9 @@ impl AudioTap for FaultTap {
         if let Some(event) = self.event {
             self.changes.raise(event);
         }
-        self.control.store(1, Ordering::Release);
+        if !matches!(self.fault, CaptureFault::StalledAtRelease) {
+            self.control.store(1, Ordering::Release);
+        }
         Ok(self.format())
     }
     fn stop(&mut self) -> Result<(), TapError> {
@@ -515,10 +522,23 @@ async fn event_capture(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server_changes = changes.clone();
+    let control = Arc::new(AtomicU8::new(0));
+    let server_control = control.clone();
     let server = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
         let mut ws = accept_async(socket).await.unwrap();
         while let Some(Ok(msg)) = ws.next().await {
+            if matches!(fault, CaptureFault::StalledAtRelease)
+                && matches!(msg, Message::Binary(_))
+                && server_control.load(Ordering::Acquire) == 0
+            {
+                // Deliver release on the same poll that first sees the expired
+                // watchdog. The fake tap emits no further audio.
+                tokio::time::pause();
+                server_control.store(1, Ordering::Release);
+                tokio::time::advance(Duration::from_millis(3100)).await;
+                tokio::time::resume();
+            }
             if let Message::Text(t) = msg
                 && t.contains("CloseStream")
             {
@@ -533,7 +553,6 @@ async fn event_capture(
             }
         }
     });
-    let control = Arc::new(AtomicU8::new(0));
     let stopped = Arc::new(AtomicUsize::new(0));
     let tap = FaultTap {
         id: TapId::mic("fault-fixture"),
@@ -545,7 +564,7 @@ async fn event_capture(
         event,
     };
     let result = tokio::time::timeout(
-        Duration::from_secs(3),
+        Duration::from_secs(8),
         murmur::capture::run_provider_with_events(
             Box::new(tap),
             murmur::capture::CaptureProvider::Deepgram {
@@ -607,6 +626,49 @@ async fn capture_format_change_requires_a_new_dictation_instead_of_partial_text(
     assert!(error.contains("new dictation"), "{error}");
     assert!(error.contains("no text inserted"), "{error}");
 }
+#[tokio::test]
+async fn native_format_change_during_start_names_the_fault_and_releases_the_microphone() {
+    use murmur::capture::{InputPreparation, MicrophoneStartup, PreparedInput};
+
+    let control = Arc::new(AtomicU8::new(0));
+    let stopped = Arc::new(AtomicUsize::new(0));
+    let tap = FaultTap {
+        id: TapId::mic("format-fixture"),
+        fault: CaptureFault::FormatChangedDuringStart,
+        control: control.clone(),
+        stopped: stopped.clone(),
+        sink: None,
+        changes: fotw_audio::device_change::DeviceChangeSignal::new(),
+        event: None,
+    };
+    let startup = MicrophoneStartup::default();
+    let input_failed = Arc::new(AtomicBool::new(false));
+    let input = InputPreparation::new(move || Ok(PreparedInput::new(Box::new(tap))))
+        .with_fault_signal(input_failed.clone());
+    let error = prepared_fixture(input, control, startup.clone())
+        .await
+        .unwrap_err();
+    wait_for_input_idle(&startup).await;
+    assert_eq!(stopped.load(Ordering::SeqCst), 1);
+    assert!(input_failed.load(Ordering::Acquire));
+    assert!(error.contains("format changed"), "{error}");
+    assert!(error.contains("new dictation"), "{error}");
+    assert!(error.contains("no text inserted"), "{error}");
+}
+
+#[tokio::test]
+async fn release_after_microphone_stall_rejects_partial_speech_and_allows_fresh_dictation() {
+    let error = fault_capture(CaptureFault::StalledAtRelease)
+        .await
+        .unwrap_err();
+    assert!(error.contains("stopped delivering audio"), "{error}");
+    assert!(error.contains("no text inserted"), "{error}");
+    assert_eq!(
+        fault_capture(CaptureFault::None).await.unwrap(),
+        "Fixture speech."
+    );
+}
+
 #[tokio::test]
 async fn capture_fault_during_stop_wins_over_fast_provider_completion() {
     assert!(
