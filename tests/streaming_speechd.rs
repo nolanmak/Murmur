@@ -4,7 +4,7 @@
 //! offline from the FlyOnTheWall source Cargo already checked out for this
 //! build, resolved with this repository's lockfile.
 use murmur::fallback::Progress;
-use murmur::local_streaming::{Endpoint, Service, SpeechdBackend};
+use murmur::local_streaming::{Backend, Endpoint, Service, SpeechdBackend};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU8;
 use std::sync::{Arc, OnceLock};
@@ -42,9 +42,30 @@ fn fake_helper() -> PathBuf {
             .find(|p| p.is_file())
             .expect("Cargo's checkout of the pinned FlyOnTheWall revision");
         let target = std::env::var_os("CARGO_TARGET_DIR")
-            .map_or_else(|| root.join("target"), PathBuf::from)
+            .map_or_else(|| root.join("target"), |dir| root.join(dir))
             .join("streaming-fake");
         std::fs::create_dir_all(&target).unwrap();
+        // Exercise a helper that explicitly closes immediately after the error.
+        let fake = std::fs::read_to_string(source).unwrap();
+        let failure = r#"message: "fake-dictation was told to fail".to_owned(),
+                    fatal: false,
+                    supported: Vec::new(),
+                });"#;
+        assert_eq!(fake.matches(failure).count(), 1);
+        let source = target.join("fotw-speechd-fake.rs");
+        std::fs::write(
+            &source,
+            fake.replace(
+                failure,
+                &format!(
+                    "{failure}\n                out.send(&Reply::Closed {{
+                    stream: id,
+                    reason: CloseReason::Finished,
+                }});"
+                ),
+            ),
+        )
+        .unwrap();
         std::fs::write(
             target.join("Cargo.toml"),
             format!(
@@ -152,6 +173,30 @@ async fn a_cancelled_dictation_leaves_the_next_one_a_fresh_stream() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_after_the_error_and_close_reports_the_engine_reason() {
+    let config = fotw_speechd_client::SpeechdConfig::new(fake_helper(), std::env::temp_dir())
+        .arg("--fake-engines");
+    let backend = SpeechdBackend::new(Ok(config), "fake-dictation");
+    backend.load().await.unwrap();
+    let mut stream = backend.open(Some("en".into())).await.unwrap();
+    stream.send(&[i16::MIN; 10]).await.unwrap();
+
+    // An empty send checks whether the client has closed the route without
+    // sending another audio frame or reading the queued error event.
+    let reason = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Err(reason) = stream.send(&[]).await {
+                break reason;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the error closes the stream");
+    assert_eq!(reason, "fake-dictation was told to fail (Engine)");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_engine_error_mid_stream_keeps_every_sample_for_the_retry() {
     let endpoint = endpoint()
         .prepare("en", Duration::from_secs(10))
@@ -178,7 +223,11 @@ async fn an_engine_error_mid_stream_keeps_every_sample_for_the_retry() {
         "{}",
         failure.reason
     );
-    assert_eq!(failure.pcm.len(), 6_010, "every captured sample is kept");
+    assert_eq!(
+        failure.pcm,
+        [vec![100; 4_000], vec![i16::MIN; 10], vec![100; 2_000]].concat(),
+        "every captured sample is kept in order"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

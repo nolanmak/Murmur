@@ -648,6 +648,21 @@ impl Backend for SpeechdBackend {
 /// A helper stream; dropping it cancels it, even after `finish`, so an Esc
 /// while the final is computed frees the engine for the next dictation.
 struct HelperStream(fotw_speechd_client::SpeechStream);
+impl HelperStream {
+    async fn write_failure(&mut self, error: ClientError) -> String {
+        if matches!(error, ClientError::StreamClosed) {
+            // The client removes the stream route before delivering its terminal
+            // event. A write can see the closed route while that event is in flight.
+            while let Some(event) = self.next().await {
+                if let Event::Failed(reason) = event {
+                    return reason;
+                }
+            }
+        }
+        error.to_string()
+    }
+}
+
 impl Drop for HelperStream {
     fn drop(&mut self) {
         self.0.cancel();
@@ -655,10 +670,20 @@ impl Drop for HelperStream {
 }
 impl LiveStream for HelperStream {
     fn send<'a>(&'a mut self, pcm: &'a [i16]) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move { self.0.send_audio(pcm).await.map_err(|e| e.to_string()) })
+        Box::pin(async move {
+            match self.0.send_audio(pcm).await {
+                Ok(()) => Ok(()),
+                Err(error) => Err(self.write_failure(error).await),
+            }
+        })
     }
     fn finish(&mut self) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async move { self.0.finish().await.map_err(|e| e.to_string()) })
+        Box::pin(async move {
+            match self.0.finish().await {
+                Ok(()) => Ok(()),
+                Err(error) => Err(self.write_failure(error).await),
+            }
+        })
     }
     fn next(&mut self) -> BoxFuture<'_, Option<Event>> {
         Box::pin(async move {
