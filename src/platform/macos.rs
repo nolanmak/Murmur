@@ -1902,7 +1902,12 @@ impl Shell {
                                 self.login_retry = Some(action);
                                 self.login_toggle
                                     .set_text("Open at login: Setup failed — click to retry");
-                                self.show("Open at login failed — check Library/LaunchAgents and Murmur Application Support permissions, then retry");
+                                let hint = if error.kind() == std::io::ErrorKind::InvalidInput {
+                                    "Open at login failed — move Murmur to Applications and reopen it"
+                                } else {
+                                    "Open at login failed — check Library/LaunchAgents and Murmur Application Support permissions, then retry"
+                                };
+                                self.show(hint);
                             }
                         }
                     }

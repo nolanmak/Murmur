@@ -2,6 +2,7 @@
 //! Launching the bundle (not the bare executable) keeps macOS permissions attached
 //! to the app. On by default; turning it off is remembered across launches.
 use std::{
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
 };
@@ -19,25 +20,36 @@ pub fn app_bundle(executable: &Path) -> Option<PathBuf> {
         .then(|| bundle.to_path_buf())
 }
 
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
+pub fn agent_plist(bundle: &Path) -> io::Result<String> {
+    let path = bundle
+        .to_str()
+        .filter(|path| {
+            bundle.is_absolute()
+                && path.chars().all(|c| {
+                    matches!(c, '\t' | '\n' | '\r' | ' '..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}')
+                })
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "move Murmur to an absolute path representable in a login plist",
+            )
+        })?
+        .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
-}
-
-pub fn agent_plist(bundle: &Path) -> String {
-    format!(
+        .replace('\r', "&#13;");
+    Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>{LABEL}</string>
-<key>ProgramArguments</key><array><string>/usr/bin/open</string><string>{}</string></array>
+<key>ProgramArguments</key><array><string>/usr/bin/open</string><string>{path}</string></array>
 <key>RunAtLoad</key><true/>
 <key>ProcessType</key><string>Interactive</string>
 </dict></plist>
-"#,
-        escape(&bundle.to_string_lossy())
-    )
+"#
+    ))
 }
 
 pub struct LoginItem {
@@ -69,12 +81,15 @@ impl LoginItem {
     /// True only for the registration for this bundle, never just file existence.
     pub fn is_enabled(&self, bundle: &Path) -> bool {
         matches!(self.is_opted_out(), Ok(false))
-            && std::fs::read_to_string(self.agent_path())
-                .is_ok_and(|text| text == agent_plist(bundle))
+            && agent_plist(bundle).is_ok_and(|plist| is_current_agent(&self.agent_path(), &plist))
     }
 
     fn is_opted_out(&self) -> io::Result<bool> {
-        self.opt_out_path().try_exists()
+        match fs::symlink_metadata(self.opt_out_path()) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// Refresh the agent, or finish removing it when the user opted out.
@@ -87,13 +102,13 @@ impl LoginItem {
     }
 
     fn install(&self, bundle: &Path) -> io::Result<bool> {
-        let plist = agent_plist(bundle);
+        let plist = agent_plist(bundle)?;
         let path = self.agent_path();
-        if std::fs::read_to_string(&path).is_ok_and(|current| current == plist) {
+        if is_current_agent(&path, &plist) {
             return Ok(false);
         }
         let parent = path.parent().expect("agent path has a parent");
-        std::fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent)?;
         // Same-directory rename: failed writes cannot truncate a working agent.
         let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
         temporary.write_all(plist.as_bytes())?;
@@ -113,16 +128,25 @@ impl LoginItem {
                 return Err(error);
             }
         } else {
-            std::fs::create_dir_all(opt_out.parent().expect("opt-out path has a parent"))?;
-            std::fs::File::create(&opt_out)?.sync_all()?;
+            fs::create_dir_all(opt_out.parent().expect("opt-out path has a parent"))?;
+            match fs::File::create_new(&opt_out) {
+                Ok(marker) => marker.sync_all()?,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
             remove_if_present(&self.agent_path())?;
         }
         Ok(())
     }
 }
 
+fn is_current_agent(path: &Path, plist: &str) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+        && fs::read_to_string(path).is_ok_and(|current| current == plist)
+}
+
 fn remove_if_present(path: &Path) -> io::Result<bool> {
-    match std::fs::remove_file(path) {
+    match fs::remove_file(path) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
