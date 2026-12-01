@@ -137,10 +137,10 @@ before launching the engine. `status` reports `missing_vad_model` or
 
 **Upgrading an existing install:** after updating the scripts, run
 `setup --vad-only` (or `import-model --vad`) before the next `start`, otherwise
-start refuses. Login-item copies of the scripts (for example
-`~/Library/Application Support/murmur/engine-scripts/`) must be refreshed with
-both files, and the Murmur app must include the matching client change: older
-builds reject the new `vad` capability field.
+start refuses. A successful `setup` or `import-model` from the updated scripts
+using the default state directory refreshes both login-item scripts in
+`~/Library/Application Support/murmur/engine-scripts/`. Use a Murmur build
+that understands the `vad` capability field.
 
 Real-model acceptance runs outside the offline tests with
 `scripts/eval-local-vad.py` against two managed runtimes using the same model,

@@ -151,6 +151,26 @@ def install(state, source, expected, vad=False):
             os.unlink(name)
 
 
+def refresh_engine_scripts(directory):
+    directory = directory.resolve()
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    source_dir = Path(__file__).resolve().parent
+    # Publish the dependency before the launcher. A login helper can keep using
+    # the old launcher until its replacement is complete.
+    for name in ("whisper_gateway.py", "local-whisper.py"):
+        source = source_dir / name
+        target = directory / name
+        if source == target:
+            continue
+        fd, temporary = tempfile.mkstemp(prefix=name + ".", dir=directory)
+        os.close(fd)
+        try:
+            shutil.copy2(source, temporary)
+            os.replace(temporary, target)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise ValueError("local runtime redirects are forbidden")
@@ -354,18 +374,11 @@ def main():
     internal.add_argument("port", type=int)
     internal.add_argument("timeout", type=float)
     args = parser.parse_args()
-    state = (
-        (
-            args.state_dir
-            or Path.home()
-            / "Library"
-            / "Application Support"
-            / args.app
-            / "local-whisper"
-        )
-        .expanduser()
-        .resolve()
+    state_path = (
+        args.state_dir
+        or Path.home() / "Library" / "Application Support" / args.app / "local-whisper"
     )
+    state = state_path.expanduser().resolve()
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     state.chmod(0o700)
     if args.command == "_supervise":
@@ -444,6 +457,8 @@ def main():
             else:
                 with args.path.open("rb") as source:
                     install(state, source, args.sha256, vad=args.vad)
+            if args.state_dir is None:
+                refresh_engine_scripts(state_path.parent / "engine-scripts")
             result = {}
             for key, name in (("model", "model.bin"), ("vad_model", "vad.bin")):
                 if (state / name).is_file():

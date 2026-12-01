@@ -81,3 +81,10 @@ file against SHA-256 hashes. Their licenses:
 | Silero VAD | https://huggingface.co/FluidInference/silero-vad-coreml | MIT |
 | Parakeet realtime EOU 120M | https://huggingface.co/FluidInference/parakeet-realtime-eou-120m-coreml | NVIDIA Open Model License |
 | Nemotron 3.5 ASR Streaming 0.6B | https://huggingface.co/FluidInference/Nemotron-3.5-ASR-Streaming-Multilingual-0.6b-CoreML | OpenMDW-1.1 |
+
+## Managed whisper.cpp engine
+
+The managed runtime installs the GGML conversion of Silero VAD v6.2.0
+through explicit setup or model import. Silero VAD is licensed under MIT.
+See [the pinned model source](https://huggingface.co/ggml-org/whisper-vad/tree/9ffd54a1e1ee413ddf265af9913beaf518d1639b)
+and the Silero attribution in `NOTICE`.
