@@ -480,7 +480,6 @@ impl Pill {
         label.setFont(Some(&NSFont::systemFontOfSize_weight(11.0, unsafe {
             NSFontWeightMedium
         })));
-        label.setTextColor(Some(&NSColor::colorWithWhite_alpha(0.96, 1.0)));
         label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         label.setHidden(true);
         content.addSubview(&label);
@@ -541,6 +540,13 @@ impl Pill {
             ),
             _ => (NSColor::colorWithWhite_alpha(0.06, 0.88), white(0.16)),
         };
+        let text_gray = if self.look == Look::Warning {
+            0.08
+        } else {
+            0.96
+        };
+        self.label
+            .setTextColor(Some(&NSColor::colorWithWhite_alpha(text_gray, 1.0)));
         self.body.setFillColor(&fill);
         self.body.setBorderColor(&border);
     }
@@ -610,7 +616,7 @@ impl Pill {
                     dot.setHidden(false);
                 }
             }
-            Look::Notice | Look::Live => {
+            Look::Warning | Look::Notice | Look::Live => {
                 // The label cell insets its text by 2pt on each side.
                 let inset = indicator::NOTICE_PADDING - 2.0;
                 let line = self.label.intrinsicContentSize().height.ceil();
@@ -1178,6 +1184,7 @@ impl Shell {
         let snapshot = permission_snapshot(self.permissions.ad_hoc);
         if permissions::newly_granted(&self.permissions, &snapshot)
             .contains(&Grant::InputMonitoring)
+            || (snapshot.input_monitoring && self.tap.is_none())
         {
             // A listener created before the grant may never receive events.
             self.tap = EventTap::new(self.sender.clone());
@@ -1195,7 +1202,7 @@ impl Shell {
         }
         let warning = snapshot.warning().or_else(|| {
             self.tap.is_none().then(|| {
-                "Keyboard access unavailable — use Start dictation in the Control menu".into()
+                "Keyboard access unavailable — Reopen Murmur or use Start dictation in the Control menu".into()
             })
         });
         if warning != self.warning {
@@ -1208,13 +1215,14 @@ impl Shell {
     }
     /// Refuses a dictation that cannot be delivered, naming the grant and opening its pane.
     fn permitted(&mut self, route: Route) -> bool {
-        self.permissions = permission_snapshot(self.permissions.ad_hoc);
-        let Err(grant) = self.permissions.gate(route) else {
+        let snapshot = permission_snapshot(self.permissions.ad_hoc);
+        let Err(grant) = snapshot.gate(route) else {
             return true;
         };
+        self.last.begin();
         self.cancel();
-        fix(grant, &self.permissions);
-        self.show(&permissions::blocked_message(grant, &self.permissions));
+        open_settings(grant);
+        self.show(&permissions::blocked_message(grant, &snapshot));
         false
     }
     fn ready(&self) -> String {
@@ -1224,26 +1232,24 @@ impl Shell {
         {
             return message.into();
         }
+        if let Some(warning) = &self.warning {
+            return warning.clone();
+        }
         if self.cleanup_menu.network_error() {
             return "Privacy settings invalid · choose Offline-all to repair".into();
         }
         if self.speech.error().is_some() {
             return INVALID_SPEECH.into();
         }
-        match &self.warning {
-            Some(warning) => warning.clone(),
-            None if self.microphone_readiness.message().is_some() => {
-                let message = self.microphone_readiness.message().unwrap();
-                match &self.readiness_reason {
-                    Some(reason)
-                        if self.microphone_readiness.status()
-                            != crate::readiness::Status::Ready =>
-                    {
-                        format!("{reason} · {message}")
-                    }
-                    _ => message.into(),
+        match self.microphone_readiness.message() {
+            Some(message) => match &self.readiness_reason {
+                Some(reason)
+                    if self.microphone_readiness.status() != crate::readiness::Status::Ready =>
+                {
+                    format!("{reason} · {message}")
                 }
-            }
+                _ => message.into(),
+            },
             None if self.remote_mode => "Hold Control to record for remote review".into(),
             None => "Hold Control to dictate".into(),
         }
@@ -1258,6 +1264,18 @@ impl Shell {
         }
     }
     fn start(&mut self) {
+        // Gate both shortcut and menu starts before focus preflight or capture.
+        let remote_target = RustDeskWindow::selected();
+        let route = if remote_target.is_some() {
+            Route::RustDesk
+        } else if self.remote_mode {
+            Route::RemoteReview
+        } else {
+            Route::Local
+        };
+        if !self.permitted(route) {
+            return;
+        }
         self.microphone_readiness.cancel();
         if self.microphone_startup.state() != crate::capture::MicrophoneState::Idle {
             self.last.begin();
@@ -1270,36 +1288,21 @@ impl Shell {
             self.show(&self.ready());
             return;
         }
+        // A new attempt supersedes any previous copy or review action.
+        self.last.begin();
         // The install menu item promises dictation waits for it, whatever the
         // engine. The hotkey path has already entered Recording, so cancel.
         if let Some(hold) = crate::local_parakeet::Endpoint::shared()
             .service()
             .dictation_hold()
         {
-            self.last.begin();
             self.cancel();
             self.show(hold);
             return;
         }
-        self.recording_remote_target = RustDeskWindow::selected();
-        self.recording_remote = crate::remote_review::recording_destination(
-            self.remote_mode,
-            self.recording_remote_target.is_some(),
-        );
-        // A new user attempt supersedes any old remote-review/copy action.
-        // Clear it before preflight so a failed attempt cannot leave a stale
-        // "Transcript ready" action that appears to belong to this attempt.
-        self.last.begin();
-        let route = if self.recording_remote && self.recording_remote_target.is_none() {
-            Route::RemoteReview
-        } else {
-            Route::Local
-        };
-        // Check before recording: without Accessibility a local dictation can only
-        // end as "Transcript ready · choose Copy Last Transcript".
-        if !self.permitted(route) {
-            return;
-        }
+        self.recording_remote =
+            crate::remote_review::recording_destination(self.remote_mode, remote_target.is_some());
+        self.recording_remote_target = remote_target;
         let focus = match self.preflight_focus() {
             Ok(focus) => focus,
             Err(reason) => {
@@ -1308,6 +1311,10 @@ impl Shell {
                 return;
             }
         };
+        // Focus settling can outlast a grant change. Recheck before capture.
+        if !self.permitted(route) {
+            return;
+        }
         self.begin_attempt(focus, "◌ Starting microphone…");
         let control = self.control.clone();
         let completed = self.completed.clone();
@@ -1987,11 +1994,11 @@ impl Shell {
                 }
                 "setup" => {
                     self.cancel();
-                    self.permissions = permission_snapshot(self.permissions.ad_hoc);
-                    match self.permissions.missing().first() {
+                    let snapshot = permission_snapshot(self.permissions.ad_hoc);
+                    match snapshot.missing().first() {
                         Some(&grant) => {
-                            fix(grant, &self.permissions);
-                            self.show(&permissions::blocked_message(grant, &self.permissions));
+                            open_settings(grant);
+                            self.show(&permissions::blocked_message(grant, &snapshot));
                         }
                         None => self.show("All permissions granted"),
                     }
@@ -2096,9 +2103,6 @@ impl Shell {
             self.focus = None;
         }
         if self.retry_at.elapsed() > Duration::from_secs(3) {
-            if self.tap.is_none() {
-                self.tap = EventTap::new(self.sender.clone());
-            }
             self.retry_at = Instant::now();
             self.check_permissions();
             self.pill.place();
@@ -2166,8 +2170,13 @@ impl Shell {
                 }
             }
         }
-        if self.pill.look == Look::Success
-            && matches!(look, Look::Idle | Look::Warning | Look::Armed)
+        if look == Look::Warning
+            && let Some(warning) = &self.warning
+        {
+            self.pill.set_text(&indicator::shorten(warning));
+        }
+        if (look == Look::Warning && self.pill.look != Look::Warning)
+            || (self.pill.look == Look::Success && matches!(look, Look::Idle | Look::Armed))
         {
             self.status(&self.ready());
         }
@@ -2541,13 +2550,6 @@ fn signed_ad_hoc() -> bool {
     !value.is_null()
         && unsafe { CFNumberGetValue(value, 3, (&raw mut flags).cast()) }
         && permissions::is_ad_hoc(flags)
-}
-/// Explicit user action: the system prompt when one can still appear, otherwise Settings.
-fn fix(grant: Grant, snapshot: &Snapshot) {
-    match permissions::request(grant, snapshot) {
-        Request::MicrophonePrompt => request_microphone(),
-        _ => open_settings(grant),
-    }
 }
 fn perform(request: Request) {
     match request {

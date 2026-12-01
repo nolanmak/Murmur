@@ -34,7 +34,8 @@ fn shell_messages_map_to_success_cancel_or_notice() {
 fn idle_pill_is_far_smaller_than_active_looks() {
     let (w, h) = Look::Idle.size(0.0);
     assert!(w <= 40.0 && h <= 8.0);
-    assert_eq!(Look::Warning.size(0.0), (w, h));
+    let (warning_width, warning_height) = Look::Warning.size(180.0);
+    assert!(warning_width >= 180.0 && warning_height > h);
     for look in [Look::Armed, Look::Success] {
         let (aw, ah) = look.size(0.0);
         assert!(aw > w && ah > h && aw <= 48.0 && ah <= 8.0, "{look:?}");
