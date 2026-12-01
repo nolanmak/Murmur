@@ -55,12 +55,12 @@ MURMUR_REQUIRE_IDENTITY=1 to fail instead. The bundle is signed and verified in
 It does not install a trust certificate or require a signing account. Start capture from the app bundle,
 not a shell process, so macOS assigns permissions to this app.
 
-1. On first launch Murmur asks for Microphone, Accessibility and Input Monitoring one
-   at a time. Until all are granted, the menu status names each missing permission and
-   **Set up permissions** opens the right System Settings pane.
-2. After granting Input Monitoring, choose **Reopen Murmur**; macOS applies it only to
-   a new launch. Dictation that could not be delivered (no Microphone, or no
-   Accessibility for local insertion) is refused before recording.
+1. At launch Murmur requests missing Microphone, Accessibility and Input Monitoring
+   grants one at a time. The idle pill and menu status name the missing grants.
+   **Set up permissions** opens the pane for the first missing grant.
+2. After granting Input Monitoring, choose **Reopen Murmur** if hold-Control
+   still does not work. Local dictation, automatic RustDesk dictation and remote
+   review all require Microphone and Accessibility before recording.
 3. Keep Wispr Flow on Fn. This app does not bind Fn.
    Hold **Control for 350 ms** to begin dictation; a quick tap remains a normal Control key.
    Modified Control shortcuts pass through normally.

@@ -33,17 +33,17 @@ pub enum Look {
     Live,
 }
 impl Look {
-    /// Target (width, height); `text_width` only sizes the notice pill.
+    /// Target (width, height); `text_width` sizes the labeled warning and notice pills.
     pub fn size(self, text_width: f64) -> (f64, f64) {
         match self {
-            Look::Idle | Look::Warning => (36.0, 6.0),
+            Look::Idle => (36.0, 6.0),
             Look::Armed | Look::Success => (44.0, 8.0),
             Look::Starting | Look::Processing => (50.0, 20.0),
             Look::Listening => (64.0, 22.0),
             // A partial changes several times a second; a fixed width keeps
             // the pill from easing (and hiding its text) on each one.
             Look::Live => (NOTICE_MAX_WIDTH, NOTICE_HEIGHT),
-            Look::Notice => (
+            Look::Warning | Look::Notice => (
                 (text_width + 2.0 * NOTICE_PADDING)
                     .ceil()
                     .clamp(44.0, NOTICE_MAX_WIDTH),

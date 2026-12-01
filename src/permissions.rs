@@ -39,9 +39,11 @@ impl Grant {
 /// Where a dictation would be delivered, which decides the grants it needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
-    /// Inserted into the focused field or a detected RustDesk window (needs Accessibility).
+    /// Inserted into the focused field.
     Local,
-    /// Held for explicit review and clipboard copy.
+    /// Delivered using a detected RustDesk window.
+    RustDesk,
+    /// Held for explicit review tied to a RustDesk window.
     RemoteReview,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,7 +54,7 @@ pub struct Snapshot {
     /// Ad-hoc grants are pinned to one build's cdhash and vanish on rebuild.
     pub ad_hoc: bool,
 }
-const AD_HOC_HINT: &str = "Ad-hoc build: grants from earlier builds don't carry over, so remove Murmur in System Settings and add it again";
+const AD_HOC_HINT: &str = "For ad-hoc builds, grants from earlier builds don't carry over. To restore access, remove Murmur from the list in System Settings and add it again";
 impl Snapshot {
     pub fn missing(&self) -> Vec<Grant> {
         [
@@ -69,10 +71,12 @@ impl Snapshot {
         if self.microphone != Access::Granted {
             return Err(Grant::Microphone);
         }
-        if route == Route::Local && !self.accessibility {
-            return Err(Grant::Accessibility);
+        match route {
+            Route::Local | Route::RustDesk | Route::RemoteReview if !self.accessibility => {
+                Err(Grant::Accessibility)
+            }
+            _ => Ok(()),
         }
-        Ok(())
     }
     /// Persistent idle status naming every missing grant.
     pub fn warning(&self) -> Option<String> {
@@ -118,11 +122,16 @@ impl Snapshot {
 }
 /// Shown when a dictation is refused; the pill keeps the first clause.
 pub fn blocked_message(grant: Grant, snapshot: &Snapshot) -> String {
-    let next = match request(grant, snapshot) {
-        Request::MicrophonePrompt => "Allow it in the system prompt",
-        _ => "Opening System Settings",
+    let reopen = if grant == Grant::InputMonitoring {
+        " · Reopen Murmur after granting access"
+    } else {
+        ""
     };
-    snapshot.with_hint(format!("{} off · {}. {next}", grant.name(), grant.effect()))
+    snapshot.with_hint(format!(
+        "{} off · {}. Opening System Settings{reopen}",
+        grant.name(),
+        grant.effect()
+    ))
 }
 /// `…/Murmur.app` for an executable inside a bundle; `None` for bare binaries.
 pub fn app_bundle(exe: &std::path::Path) -> Option<std::path::PathBuf> {

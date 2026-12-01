@@ -8,12 +8,15 @@ const ALL_GRANTED: Snapshot = Snapshot {
     ad_hoc: false,
 };
 
+const ROUTES: [Route; 3] = [Route::Local, Route::RustDesk, Route::RemoteReview];
+
 #[test]
 fn nothing_is_missing_when_every_grant_is_present() {
     assert!(ALL_GRANTED.missing().is_empty());
     assert_eq!(ALL_GRANTED.warning(), None);
-    assert_eq!(ALL_GRANTED.gate(Route::Local), Ok(()));
-    assert_eq!(ALL_GRANTED.gate(Route::RemoteReview), Ok(()));
+    for route in ROUTES {
+        assert_eq!(ALL_GRANTED.gate(route), Ok(()));
+    }
 }
 
 #[test]
@@ -40,16 +43,16 @@ fn missing_grants_are_listed_microphone_then_accessibility_then_input_monitoring
 }
 
 #[test]
-fn local_dictation_is_blocked_before_recording_without_accessibility() {
+fn every_route_is_blocked_before_recording_without_accessibility() {
     // Accessibility is what inserts text; recording without it can only end in
     // "Transcript ready · choose Copy Last Transcript".
     let snapshot = Snapshot {
         accessibility: false,
         ..ALL_GRANTED
     };
-    assert_eq!(snapshot.gate(Route::Local), Err(Grant::Accessibility));
-    // Remote review only copies to the clipboard after an explicit review.
-    assert_eq!(snapshot.gate(Route::RemoteReview), Ok(()));
+    for route in ROUTES {
+        assert_eq!(snapshot.gate(route), Err(Grant::Accessibility));
+    }
 }
 
 #[test]
@@ -60,8 +63,9 @@ fn every_route_is_blocked_without_microphone_and_microphone_is_reported_first() 
             accessibility: false,
             ..ALL_GRANTED
         };
-        assert_eq!(snapshot.gate(Route::Local), Err(Grant::Microphone));
-        assert_eq!(snapshot.gate(Route::RemoteReview), Err(Grant::Microphone));
+        for route in ROUTES {
+            assert_eq!(snapshot.gate(route), Err(Grant::Microphone));
+        }
     }
 }
 
@@ -122,6 +126,7 @@ fn several_missing_grants_are_all_named() {
     let warning = snapshot.warning().unwrap();
     for name in ["Microphone", "Accessibility", "Input Monitoring"] {
         assert!(warning.contains(name), "{warning}");
+        assert!(shorten(&warning).contains(name), "{warning}");
     }
 }
 
@@ -133,6 +138,7 @@ fn ad_hoc_builds_explain_that_old_grants_do_not_carry_over() {
         ..ALL_GRANTED
     };
     let warning = snapshot.warning().unwrap();
+    assert!(warning.contains("grants from earlier builds don't carry over"));
     assert!(warning.contains("remove Murmur"), "{warning}");
     assert!(warning.contains("add it again"), "{warning}");
     let blocked = blocked_message(Grant::Accessibility, &snapshot);
@@ -344,9 +350,8 @@ fn blocked_message_matches_what_actually_opens() {
         microphone: Access::Undetermined,
         ..ALL_GRANTED
     };
-    let prompt = blocked_message(Grant::Microphone, &undetermined);
-    assert!(prompt.contains("prompt"), "{prompt}");
-    assert!(!prompt.contains("System Settings"), "{prompt}");
+    let settings = blocked_message(Grant::Microphone, &undetermined);
+    assert!(settings.contains("Opening System Settings"), "{settings}");
     let denied = Snapshot {
         microphone: Access::Denied,
         ..ALL_GRANTED
