@@ -111,25 +111,35 @@ cloud credentials in fallback mode select local immediately. The local health
 probe is bounded to two seconds and runs before microphone startup. Releasing
 or cancelling during that probe requires a new deliberate recording.
 
-The cloud connection has a two-second deadline. Eligible transient errors get
-at most one retry, replaying the retained utterance; the minimum backoff is
-100 ms, with provider Retry-After honored only when it fits the connection
-budget. Finalization has a three-second overall budget after release, including
-any retry. A controlled Tokio clock regression verifies that a late retry cannot
-restart that budget. Local inference then has its own 180-second deadline. A 120-second
-PCM bound applies regardless of connection state. Cloud partials are never
-concatenated with local text. The capture generation and original-field checks
-still own insertion; inference completion alone never authorizes a paste.
+The initial cloud connection and any startup retry share a two-second budget.
+Eligible transient errors get at most one retry per utterance, with replay from
+the beginning. The minimum backoff is 100 ms. A provider's Retry-After is
+honored in full when it fits the remaining budget. Auth and quota failures go
+straight to local. Finalization has a three-second overall budget from when
+capture observes release, including microphone stop and any cloud retry.
+When the budget expires, the cloud socket is dropped and local inference waits
+for the microphone's final audio before starting its own 180-second deadline.
 
-Tests: `cargo test --locked --test fallback --test capture --test streaming
---test local_stt`. Behavioral red cases demonstrated failure on cloud disconnect,
-missing readiness preflight, invalid-request fallback, transient retry, and DNS
-runtime shutdown. Focused green tests cover the corresponding corrections,
-whole-utterance audio, cancellation, rate limits, capture bounds and ordinary
-cloud success. The full workspace suite, Clippy, repository checks and managed
-runtime tests pass; the development app builds and verifies its signature.
-Native microphone/keyboard/
-insertion checks remain outstanding in #58; these tests do not establish them.
+The retained PCM allocation is capped at 1,920,000 samples (3,840,000 bytes).
+A cloud retry replays from the same buffer used for local inference. The
+winner supplies the whole transcript. The capture generation and original-field
+checks still own insertion. The status names the engine during local readiness
+checks and identifies the winning provider on completion.
+
+The library suite passed all 14 tests after the fixes, including paused-clock
+coverage for the cloud cutoff, auth, quota and rate limits. The following
+filters each failed before the corresponding fix.
+
+| Filter for `cargo test --offline --locked --lib <filter>` | Observed failure |
+| --- | --- |
+| `stalled_initial_handshake_demotes_within_one_start_budget` | The provider was still retrying at the startup cutoff. |
+| `stopping_capture_does_not_extend_the_cloud_final_budget` | Deepgram remained active after the release budget expired. |
+| `maximum_capture_clips_scheduler_overshoot_and_resampler_padding` | Capacity reached 3,839,680 samples against a 1,920,000-sample cap. |
+
+Run `cargo test --offline --locked --test fallback --test capture --test
+streaming --test local_stt` where loopback fixtures can bind. The native
+microphone, keyboard, supported-app insertion and timing checks remain open
+in #58.
 
 Historical M4 smoke evidence recorded on the source branch (2026-10-24),
 not rerun as part of this fallback extraction: isolated whisper.cpp 1.9.1 with pinned base.en

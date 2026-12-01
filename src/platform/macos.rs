@@ -2053,7 +2053,9 @@ impl Shell {
                     );
                     self.last.set(text.clone());
                     if !self.recording_remote && text.contains('\n') {
-                        self.show("Formatted text ready · choose Copy Last Transcript");
+                        self.show(&self.speech_progress.stage().completion_message(
+                            "Formatted text ready · choose Copy Last Transcript",
+                        ));
                     } else if self.recording_remote_target.is_some() {
                         self.copy_automatic_remote(&text);
                     } else if self.recording_remote {
@@ -2108,7 +2110,11 @@ impl Shell {
             } else {
                 "Transcribing"
             };
-            self.status(&format!("{verb} · {} · Esc to cancel", stage.label()));
+            if matches!(stage, crate::fallback::Stage::CheckingLocal(_)) {
+                self.status(&format!("{} · Esc to cancel", stage.label()));
+            } else {
+                self.status(&format!("{verb} · {} · Esc to cancel", stage.label()));
+            }
         }
         let receiving = self.receiving.load(Ordering::Acquire);
         let microphone = self.microphone_startup.state();
