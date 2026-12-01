@@ -384,7 +384,7 @@ fn upsert_recording(
     // rest under `age` (STREAM/ChaCha20-Poly1305); that is not built yet,
     // and a column that claims otherwise would be a lie the export and
     // backup paths would then repeat to the user.
-    conn.execute(
+    let changed = conn.execute(
         "INSERT INTO recordings (
              id, meeting_id, channel, rel_path, codec, container,
              sample_rate, channels, bitrate_bps, duration_ms, bytes,
@@ -413,6 +413,12 @@ fn upsert_recording(
             origin,
         ],
     )?;
+    if changed != 1 {
+        return Err(StoreError::InvalidArgument(format!(
+            "playback row write for meeting {meeting_id}, channel {} was skipped",
+            rec.channel
+        )));
+    }
 
     conn.query_row(
         "SELECT id FROM recordings WHERE meeting_id = ?1 AND channel = ?2",
