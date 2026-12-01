@@ -1416,6 +1416,59 @@ async fn auto_unlocks_from_human_decisions_for_the_current_engine() {
     assert!(!r.control.settings().auto_unlocked);
 }
 
+#[test]
+fn decision_tallies_count_human_outcomes_across_engines() {
+    let db = Db::open_in_memory(&DbKey::from_bytes([9; 32])).unwrap();
+    let conn = db.conn();
+    let library = |approved_unchanged, approved_edited, dropped| store::DecisionTally {
+        engine_id: None,
+        approved_unchanged,
+        approved_edited,
+        dropped,
+    };
+    assert_eq!(
+        store::decision_tallies(conn).unwrap(),
+        vec![library(0, 0, 0)]
+    );
+
+    for (engine, outcome, count) in [
+        (ENGINE, decision::APPROVED_UNCHANGED, 20),
+        (ENGINE, decision::APPROVED_EDITED, 4),
+        (ENGINE, decision::DROPPED, 1),
+        ("other-engine", decision::APPROVED_UNCHANGED, 18),
+        ("other-engine", decision::APPROVED_EDITED, 2),
+        ("other-engine", decision::DROPPED, 4),
+        (ENGINE, decision::AUTO, 1),
+        ("other-engine", decision::SENT_AGAIN, 1),
+        ("excluded-engine", decision::WRONG_EVENT, 1),
+    ] {
+        for _ in 0..count {
+            store::record_decision(conn, "m", engine, outcome, 1).unwrap();
+        }
+    }
+
+    let tallies = store::decision_tallies(conn).unwrap();
+    assert_eq!(tallies[0], library(38, 6, 5));
+    assert_eq!(tallies[0].total(), 49);
+    store::record_decision(conn, "m", "other-engine", decision::DROPPED, 2).unwrap();
+    let tallies = store::decision_tallies(conn).unwrap();
+    assert_eq!(tallies[0].total(), store::AUTO_UNLOCK_REVIEW_MIN);
+    assert_eq!(
+        tallies,
+        vec![
+            library(38, 6, 6),
+            store::DecisionTally {
+                engine_id: Some(ENGINE.into()),
+                ..library(20, 4, 1)
+            },
+            store::DecisionTally {
+                engine_id: Some("other-engine".into()),
+                ..library(18, 2, 5)
+            },
+        ]
+    );
+}
+
 #[tokio::test]
 async fn the_fingerprint_ignores_notes_and_the_title() {
     let r = rig();

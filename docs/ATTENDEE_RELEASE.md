@@ -553,8 +553,15 @@ check and the sender equality are what pin the account.
   the summary. The controls are that approval is the default, auto unlocks
   only from your own decisions, auto sends only with zero findings and known
   recipients, there is a send delay, and there is an eval gate. The unlock
-  thresholds (20 decisions, 80%) will be revisited once there are 50 human
-  decisions.
+  thresholds (20 decisions, 80%) are due for review once a single library
+  reaches 50 human decisions across all engines. Run
+  `fotwd release-unlock-review [dir]` on that library to see progress and the
+  counts for each outcome, both overall and by engine id. Divide edited
+  approvals by all approvals to measure how often approvals needed edits,
+  and drops by all human decisions to measure the drop rate. Use the
+  per-engine counts to assess whether pooling decisions would hide
+  differences in unchanged approval rates. The report is advisory and
+  leaves the unlock policy in effect until it is revised.
 - **R2. Invited is not the same as present.** An invitee who left early or
   never joined still receives the whole retained meeting. The
   `about_recipient` category covers every recipient, whenever they were there.
