@@ -43,8 +43,8 @@ jobs:
         run: cargo test --locked --example local_transcribe
       - run: cargo run --locked --example cleanup_eval
       - run: python3 scripts/check-repo.py
-      - name: Test managed local Whisper lifecycle
-        run: python3 -m unittest discover -s scripts -p 'test_local_whisper.py'
+      - name: Test local Whisper lifecycle and QA reporting
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - if: runner.os == 'macOS'
         name: Test owned native vocabulary dialogs
         run: |
