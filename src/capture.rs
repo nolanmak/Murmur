@@ -9,6 +9,9 @@ use std::sync::{
 use std::time::Duration;
 /// Maximum wait for a microphone startup operation.
 pub const MIC_START_DEADLINE: Duration = Duration::from_secs(4);
+const MIC_STALL_DEADLINE: Duration = Duration::from_secs(3);
+const MIC_FORMAT_CHANGED: &str =
+    "Microphone format changed; start a new dictation; no text inserted";
 struct Sink {
     producer: Producer<f32>,
     failed: Arc<AtomicU8>,
@@ -71,7 +74,7 @@ fn audio_failure(failed: &AtomicU8) -> Option<&'static str> {
         2 => Some("Microphone disconnected; no text inserted"),
         3 => Some("Microphone audio was interrupted; no text inserted"),
         4 => Some("Microphone delivered invalid samples; no text inserted"),
-        6 => Some("Microphone format changed; start a new dictation; no text inserted"),
+        6 => Some(MIC_FORMAT_CHANGED),
         _ => Some("Microphone failure; no text inserted"),
     }
 }
@@ -278,7 +281,7 @@ impl NativeInput {
         let format_changed = matches!(&result, Err(TapError::FormatChangedAfterStop));
         let result = result.map_err(|_| {
             if format_changed {
-                "Microphone format changed; start a new dictation; no text inserted"
+                MIC_FORMAT_CHANGED
             } else if released {
                 "Microphone stopped; native cleanup reported an error; no text inserted; try again"
             } else if self.stopped.load(Ordering::Acquire) {
@@ -421,8 +424,12 @@ async fn start_within_deadline(
                     .as_mut()
                     .expect("owned tap")
                     .start(sink)
-                    .map_err(|_| {
-                        "Cannot start microphone; check permission and input device".to_string()
+                    .map_err(|error| {
+                        match error {
+                            TapError::StreamFormatChanged => MIC_FORMAT_CHANGED,
+                            _ => "Cannot start microphone; check permission and input device",
+                        }
+                        .to_string()
                     })
             };
             match start {
@@ -913,7 +920,7 @@ pub async fn run_provider_raw_with_preparation(
     };
     tokio::pin!(network);
     let started = std::time::Instant::now();
-    let mut last_frame = started;
+    let mut last_frame = tokio::time::Instant::now();
     let mut finishing = false;
     let mut finish_started = None;
     let mut sender = Some(tx);
@@ -933,6 +940,11 @@ pub async fn run_provider_raw_with_preparation(
               if !finishing && let Some(error)=observed_device_failure(&changes, &fault) {return Err(error.into());}
                  if let Some(error)=audio_failure(&failed){return Err(error.into());}
               if !finishing {
+               // Check the watchdog before release can mark the utterance complete.
+               if last_frame.elapsed() > MIC_STALL_DEADLINE && consumer.is_empty() {
+                   fault.store(true, Ordering::Release);
+                   return Err("Microphone stopped delivering audio; no text inserted".into());
+               }
                if control.load(Ordering::Acquire)==1 || started.elapsed()>=Duration::from_secs(120) {
                 guard.close(&control).await?;
                 // Successful stop closes the capture epoch. Later route notifications
@@ -943,8 +955,7 @@ pub async fn run_provider_raw_with_preparation(
                }
                let mut captured=Vec::with_capacity(consumer.slots());
                while let Ok(sample)=consumer.pop(){captured.push(sample);}
-               if !captured.is_empty(){last_frame=std::time::Instant::now();}
-               if last_frame.elapsed()>Duration::from_secs(3)&&!finishing{fault.store(true, Ordering::Release);return Err("Microphone stopped delivering audio; no text inserted".into());}
+               if !captured.is_empty(){last_frame=tokio::time::Instant::now();}
                let samples=converter.process(&captured,finishing)?;
                if !samples.is_empty() && let Some(sender)=&sender {
                 sender.try_send(Downmixer::to_i16(&samples)).map_err(|_|"Transcription cannot keep up; no text inserted")?;
