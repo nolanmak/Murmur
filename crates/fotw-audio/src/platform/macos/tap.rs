@@ -9,8 +9,7 @@
 //!    entirely by capturing the whole system mixdown.
 //! 2. `AudioHardwareCreateProcessTap` — the TCC-gated call. The permission
 //!    prompt does not fire here; it fires on `AudioDeviceStart` below.
-//! 3. Read `kAudioTapPropertyUID` and `kAudioTapPropertyFormat`. **Never
-//!    assume 48 kHz** — read the ASBD every time (CAP-07).
+//! 3. Read `kAudioTapPropertyUID` for the aggregate composition.
 //! 4. Build a **tap-only** private aggregate device. No
 //!    `kAudioAggregateDeviceMainSubDeviceKey`, no sub-device list: verified
 //!    unnecessary, and omitting them removes drift compensation, the
@@ -18,8 +17,8 @@
 //!    critical path. **No tap auto-start** either: it makes IO wait for a
 //!    tapped process to *begin* playing, which a call already running on a
 //!    Bluetooth HFP headset never does (see [`aggregate_description`]).
-//!    The IOProc format is then read from the aggregate's input stream, not
-//!    assumed from the tap's ASBD (see [`io_format`]).
+//!    Read the IOProc format from the aggregate input stream, with the tap
+//!    ASBD as a fallback (see [`io_format`]).
 //! 5. `AudioDeviceCreateIOProcIDWithBlock` on a **dedicated serial dispatch
 //!    queue**. Passing `None` silently fails to register the block on
 //!    macOS 26 — always pass `Some`.
@@ -165,16 +164,11 @@ impl SystemTap {
         })?;
 
         let (prepared, format) = CaptureOwner::prepare(NativeAssets::system(tap), |assets| {
-            // --- 3. Read UID and the authoritative format --------------------
+            // --- 3. Read the tap UID --------------------
             let tap_uid = assets
                 .system_tap()
                 .uid()
                 .map_err(|e| TapError::platform(format!("kAudioTapPropertyUID failed: {e:?}")))?;
-            let asbd = assets.system_tap().asbd().map_err(|e| {
-                TapError::platform(format!("kAudioTapPropertyFormat failed: {e:?}"))
-            })?;
-            let tap_format = asbd_to_format(&asbd)?;
-
             // --- 4. Tap-only private aggregate device ------------------------
             let agg_uid = cf::Uuid::new().to_cf_string();
             let dict = aggregate_description(&agg_uid, &tap_uid);
@@ -183,8 +177,13 @@ impl SystemTap {
                 TapError::platform(format!("AudioHardwareCreateAggregateDevice failed: {e:?}"))
             })?;
 
-            let format = io_format(tap_format, device.input_asbd());
+            let input_asbd = aggregate_input_asbd(&device);
             assets.set_system_device(device);
+            let format = io_format(input_asbd, || {
+                assets.system_tap().asbd().map_err(|e| {
+                    TapError::platform(format!("kAudioTapPropertyFormat failed: {e:?}"))
+                })
+            })?;
 
             // --- 5. IOProc on a dedicated serial queue -----------------------
             self.state.device_frames.store(0, Ordering::Release);
@@ -243,10 +242,13 @@ fn on_io(
     // reported: a route flip to mono read as stereo halves every frame count.
     // The typed error is a callback fault, so the supervisor rebuilds and
     // re-reads the format instead of recording garbage.
+    if input.number_buffers != 1 {
+        sink.on_error(TapError::StreamFormatChanged);
+        return;
+    }
     let buf = &input.buffers[0];
     let channels_u64 = u64::from(channels);
-    if input.number_buffers != 1
-        || channels == 0
+    if channels == 0
         || buf.number_channels != channels
         || !u64::from(buf.data_bytes_size).is_multiple_of(channels_u64 * 4)
     {
@@ -316,37 +318,44 @@ fn aggregate_description(
     )
 }
 
-/// The format every IOProc buffer is delivered in.
-///
-/// The aggregate's input stream format is what Core Audio hands the IOProc.
-/// The tap's own ASBD is an estimate of the mixdown and can disagree with it:
-/// on a Bluetooth headset in HFP the tap still reports 48 kHz while the route
-/// runs at 16 kHz, and labelling 16 kHz buffers as 48 kHz plays the call back
-/// at 3x speed. The tap's format is the fallback only when the aggregate
-/// cannot describe its stream.
-fn io_format<E>(
-    tap: StreamFormat,
-    aggregate: Result<cat::AudioStreamBasicDesc, E>,
-) -> StreamFormat {
-    aggregate
-        .ok()
-        .filter(|asbd| asbd.sample_rate.is_finite() && asbd.sample_rate.fract() == 0.0)
-        .and_then(|asbd| asbd_to_format(&asbd).ok())
-        .unwrap_or(tap)
+fn aggregate_input_asbd(device: &AggregateDevice) -> Option<cat::AudioStreamBasicDesc> {
+    let address =
+        ca::PropSelector::DEVICE_STREAMS.addr(ca::PropScope::INPUT, ca::PropElement::MAIN);
+    let streams: Vec<ca::Stream> = device.prop_vec(&address).ok()?;
+    streams.first()?.virtual_format().ok()
 }
 
-fn asbd_to_format(asbd: &cat::AudioStreamBasicDesc) -> Result<StreamFormat, TapError> {
-    let format = StreamFormat::new(
-        asbd.sample_rate as u32,
-        asbd.channels_per_frame as u16,
-        SampleFormat::F32,
-    );
-    if !format.is_plausible() {
-        return Err(TapError::platform(format!(
-            "tap reported an implausible format: {} Hz, {} ch — this usually \
-             means an uninitialised ASBD was read",
-            asbd.sample_rate, asbd.channels_per_frame
-        )));
+/// The stream's virtual format describes what Core Audio hands the IOProc.
+/// The tap can still report 48 kHz when the aggregate delivers 16 kHz in HFP.
+fn io_format(
+    aggregate: Option<cat::AudioStreamBasicDesc>,
+    tap: impl FnOnce() -> Result<cat::AudioStreamBasicDesc, TapError>,
+) -> Result<StreamFormat, TapError> {
+    let asbd = match aggregate {
+        Some(asbd) if asbd.sample_rate != 0.0 && asbd.channels_per_frame != 0 => asbd,
+        _ => tap()?,
+    };
+    let channels = u16::try_from(asbd.channels_per_frame).map_err(|_| {
+        TapError::FormatUnsupported("System audio channel count is too large".into())
+    })?;
+    let format = StreamFormat::new(asbd.sample_rate as u32, channels, SampleFormat::F32);
+    let bytes_per_frame = u32::from(channels) * size_of::<f32>() as u32;
+    if !asbd.sample_rate.is_finite()
+        || asbd.sample_rate.fract() != 0.0
+        || !format.is_plausible()
+        || !asbd.is_native_endian()
+        || !asbd
+            .format_flags
+            .contains(cat::audio::FormatFlags::NATIVE_FLOAT_PACKED)
+        || asbd.bits_per_channel != 32
+        || asbd.frames_per_packet != 1
+        || asbd.bytes_per_frame != bytes_per_frame
+        || asbd.bytes_per_packet != bytes_per_frame
+        || (!asbd.is_interleaved() && channels != 1)
+    {
+        return Err(TapError::FormatUnsupported(
+            "System audio must provide a known-rate, native packed Float32 interleaved stream (or mono Float32)".into(),
+        ));
     }
     Ok(format)
 }
@@ -485,22 +494,33 @@ mod bluetooth_route_tests {
     }
 
     #[test]
-    fn io_format_is_what_the_aggregate_delivers_not_the_tap_estimate() {
-        let tap = StreamFormat::new(48_000, 2, SampleFormat::F32);
-        let hfp = cat::AudioStreamBasicDesc::common_f32(16_000.0, 2, true);
+    fn io_format_prefers_the_aggregate_hfp_rate_and_channels() {
+        let hfp = cat::AudioStreamBasicDesc::common_f32(16_000.0, 1, true);
         assert_eq!(
-            io_format::<()>(tap, Ok(hfp)),
-            StreamFormat::new(16_000, 2, SampleFormat::F32),
-            "reading 16 kHz buffers as 48 kHz plays the call back at 3x speed"
+            io_format(Some(hfp), || panic!(
+                "aggregate already supplied the IOProc format"
+            ))
+            .unwrap(),
+            StreamFormat::new(16_000, 1, SampleFormat::F32)
         );
     }
 
     #[test]
     fn io_format_falls_back_to_the_tap_when_the_aggregate_cannot_say() {
-        let tap = StreamFormat::new(48_000, 2, SampleFormat::F32);
-        assert_eq!(io_format(tap, Err("unreadable")), tap);
+        let tap = || Ok(cat::AudioStreamBasicDesc::common_f32(48_000.0, 2, true));
+        let expected = StreamFormat::new(48_000, 2, SampleFormat::F32);
+        assert_eq!(io_format(None, tap).unwrap(), expected);
         let uninitialised = cat::AudioStreamBasicDesc::common_f32(0.0, 0, true);
-        assert_eq!(io_format::<()>(tap, Ok(uninitialised)), tap);
+        assert_eq!(io_format(Some(uninitialised), tap).unwrap(), expected);
+    }
+
+    #[test]
+    fn io_format_rejects_a_known_unsupported_layout() {
+        let planar = cat::AudioStreamBasicDesc::common_f32(48_000.0, 2, false);
+        assert!(matches!(
+            io_format(Some(planar), || panic!("aggregate supplied a known layout")),
+            Err(TapError::FormatUnsupported(_))
+        ));
     }
 
     struct Counting {
@@ -546,16 +566,17 @@ mod bluetooth_route_tests {
         assert_eq!(samples.load(Ordering::Acquire), 4);
         assert_eq!(state.device_frames.load(Ordering::Acquire), 2);
 
-        // The route flipped to mono under a stereo format: halving the frame
-        // count would silently double the speed of everything after it.
-        on_io(
-            &state,
-            &buffer(1, &mut pcm),
-            2,
-            &cat::AudioTimeStamp::invalid(),
-        );
+        // Reject a mono buffer under a stereo format, multiple buffers,
+        // and a stereo buffer ending in a partial frame.
+        let mut multiple = buffer(2, &mut pcm);
+        multiple.number_buffers = 2;
+        let mut partial = buffer(2, &mut pcm);
+        partial.buffers[0].data_bytes_size = 12;
+        for invalid in [buffer(1, &mut pcm), multiple, partial] {
+            on_io(&state, &invalid, 2, &cat::AudioTimeStamp::invalid());
+        }
         assert_eq!(samples.load(Ordering::Acquire), 4, "no samples appended");
         assert_eq!(state.device_frames.load(Ordering::Acquire), 2);
-        assert_eq!(errors.load(Ordering::Acquire), 1);
+        assert_eq!(errors.load(Ordering::Acquire), 3);
     }
 }
