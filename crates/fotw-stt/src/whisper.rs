@@ -44,6 +44,7 @@ pub struct WhisperEngine {
     /// The Silero VAD model every chunk is gated by, if any.
     vad: Option<PathBuf>,
     gate: GateConfig,
+    music_gate: bool,
 }
 
 impl std::fmt::Debug for WhisperEngine {
@@ -76,6 +77,7 @@ impl WhisperEngine {
             context: OnceLock::new(),
             vad: None,
             gate: GateConfig::default(),
+            music_gate: false,
         }
     }
 
@@ -84,6 +86,13 @@ impl WhisperEngine {
     #[must_use]
     pub fn with_speech_gate(mut self, vad_model: impl Into<PathBuf>) -> Self {
         self.vad = Some(vad_model.into());
+        self
+    }
+
+    /// Enable music classification on legs that use the speech gate.
+    #[must_use]
+    pub fn with_music_gate(mut self, enabled: bool) -> Self {
+        self.music_gate = enabled;
         self
     }
 
@@ -210,11 +219,17 @@ impl RecognizerFactory for WhisperEngine {
         });
         Ok(match &self.vad {
             None => recognizer,
-            Some(vad) => Box::new(GatedRecognizer::new(
-                Box::new(SileroDetector::load(vad)?),
-                recognizer,
-                self.gate,
-            )),
+            Some(vad) => {
+                let mut gated = GatedRecognizer::new(
+                    Box::new(SileroDetector::load(vad)?),
+                    recognizer,
+                    self.gate,
+                );
+                if self.music_gate {
+                    gated = gated.with_music_classifier(crate::music::sound_analysis_classifier()?);
+                }
+                Box::new(gated)
+            }
         })
     }
 }

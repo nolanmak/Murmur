@@ -13,7 +13,10 @@
 //! ```
 //!
 //! `CLIPS.tsv` holds `id<TAB>/absolute/path.wav` per line; each WAV must be
-//! mono 16 kHz PCM16. No capture, credentials or network.
+//! mono 16 kHz PCM16. Add a third tab-separated field with a time-aligned mic
+//! WAV of the same duration to run both legs concurrently. No capture,
+//! credentials or network.
+//! Set `FOTW_MUSIC_GATE=1` with `--vad` to evaluate the macOS music classifier.
 //! `FOTW_EVAL_VAD_THRESHOLD` overrides the gate's start threshold (its
 //! continue threshold follows 0.15 below) to explore operating points.
 
@@ -22,7 +25,7 @@ fn main() -> Result<(), String> {
     use std::sync::Arc;
     use std::time::Instant;
 
-    use fotw_stt::{LocalStream, LocalStreamConfig, Source, StreamEvent, WhisperEngine};
+    use fotw_stt::{Source, WhisperEngine};
 
     let args: Vec<String> = std::env::args().collect();
     let usage = "usage: vad_gate_eval MODEL (--vad SILERO_MODEL | --no-vad) CLIPS.tsv";
@@ -31,7 +34,11 @@ fn main() -> Result<(), String> {
         [_, model, flag, clips] if flag == "--no-vad" => (model, None, clips),
         _ => return Err(usage.into()),
     };
-    let mut engine = WhisperEngine::new(model, Some("en".into()));
+    let music_gate = fotw_stt::music::evaluation_enabled();
+    if music_gate && vad.is_none() {
+        return Err("FOTW_MUSIC_GATE=1 requires --vad".into());
+    }
+    let mut engine = WhisperEngine::new(model, Some("en".into())).with_music_gate(music_gate);
     if let Some(vad) = vad {
         engine = engine.with_speech_gate(vad);
         // Explore the gate's operating point without a rebuild.
@@ -58,62 +65,88 @@ fn main() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let list = std::fs::read_to_string(clips).map_err(|e| format!("{clips}: {e}"))?;
     for line in list.lines().filter(|l| !l.trim().is_empty()) {
-        let (id, path) = line
+        let (id, paths) = line
             .split_once('\t')
-            .ok_or_else(|| format!("expected id<TAB>path: {line}"))?;
-        let pcm = read_wav(std::path::Path::new(path))?;
+            .ok_or_else(|| format!("expected id<TAB>path[<TAB>mic path]: {line}"))?;
+        let (system_path, mic_path) = match paths.split_once('\t') {
+            Some((system, mic)) => (system, Some(mic)),
+            None => (paths, None),
+        };
+        let pcm = read_wav(std::path::Path::new(system_path))?;
+        let mic = mic_path
+            .map(|path| read_wav(std::path::Path::new(path)))
+            .transpose()?;
+        if mic.as_ref().is_some_and(|mic| mic.len() != pcm.len()) {
+            return Err(format!("{id}: two-track WAVs must have the same duration"));
+        }
         let started = Instant::now();
-        let (stream, mut events) = LocalStream::open(
-            LocalStreamConfig::new(id, Source::System),
-            Arc::clone(&engine) as Arc<dyn fotw_stt::RecognizerFactory>,
-        );
-        let (texts, errors) = runtime.block_on(async {
-            let collect = async {
-                let mut texts = Vec::new();
-                let mut errors = Vec::new();
-                while let Some(event) = events.recv().await {
-                    match event {
-                        StreamEvent::Final(segment) => texts.push(segment.text),
-                        StreamEvent::Error(error) => errors.push(error.to_string()),
-                        _ => {}
-                    }
+        let (system, mic) = runtime.block_on(async {
+            tokio::join!(run_leg(id, Source::System, &pcm, engine.clone()), async {
+                match &mic {
+                    Some(mic) => Some(run_leg(id, Source::Mic, mic, engine.clone()).await),
+                    None => None,
                 }
-                (texts, errors)
-            };
-            let feed = async {
-                // The pump's 20 ms pieces, faster than real time but never
-                // more than 2 s ahead of the model, so `close` only waits for
-                // the last utterance and stays inside its drain deadline.
-                for piece in pcm.chunks(320) {
-                    while stream.queued_samples() > 2 * 16_000 {
-                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                    }
-                    stream.write(piece);
-                }
-                stream.close().await
-            };
-            let (closed, collected) = tokio::join!(feed, collect);
-            let (texts, mut errors) = collected;
-            if let Err(error) = closed {
-                errors.push(error.to_string());
-            }
-            (texts, errors)
-        });
-        let text = texts.join(" ");
-        println!(
-            "{}",
-            serde_json::json!({
-                "id": id,
-                "audio_seconds": pcm.len() as f64 / 16_000.0,
-                "wall_seconds": started.elapsed().as_secs_f64(),
-                "segments": texts.len(),
-                "words": text.split_whitespace().count(),
-                "text": text,
-                "errors": errors,
             })
-        );
+        });
+        let seconds = pcm.len() as f64 / 16_000.0;
+        let wall_seconds = started.elapsed().as_secs_f64();
+        let mut result = system;
+        result["id"] = id.into();
+        result["audio_seconds"] = seconds.into();
+        result["wall_seconds"] = wall_seconds.into();
+        result["rtf"] = (seconds > 0.0).then(|| wall_seconds / seconds).into();
+        if let Some(mic) = mic {
+            result["mic"] = mic;
+        }
+        println!("{result}");
     }
     Ok(())
+}
+
+#[cfg(all(target_os = "macos", feature = "local-whisper"))]
+async fn run_leg(
+    id: &str,
+    source: fotw_stt::Source,
+    pcm: &[i16],
+    engine: std::sync::Arc<dyn fotw_stt::RecognizerFactory>,
+) -> serde_json::Value {
+    use fotw_stt::{LocalStream, LocalStreamConfig, StreamEvent};
+
+    let (stream, mut events) = LocalStream::open(LocalStreamConfig::new(id, source), engine);
+    let collect = async {
+        let mut texts = Vec::new();
+        let mut errors = Vec::new();
+        while let Some(event) = events.recv().await {
+            match event {
+                StreamEvent::Final(segment) => texts.push(segment.text),
+                StreamEvent::Error(error) => errors.push(error.to_string()),
+                _ => {}
+            }
+        }
+        (texts, errors)
+    };
+    let feed = async {
+        // The pump's 20 ms pieces, faster than real time but never more than
+        // 2 s ahead of the model, so close stays inside its drain deadline.
+        for piece in pcm.chunks(320) {
+            while stream.queued_samples() > 2 * 16_000 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            stream.write(piece);
+        }
+        stream.close().await
+    };
+    let (closed, (texts, mut errors)) = tokio::join!(feed, collect);
+    if let Err(error) = closed {
+        errors.push(error.to_string());
+    }
+    let text = texts.join(" ");
+    serde_json::json!({
+        "segments": texts.len(),
+        "words": text.split_whitespace().count(),
+        "text": text,
+        "errors": errors,
+    })
 }
 
 /// Mono 16 kHz PCM16 WAV samples.

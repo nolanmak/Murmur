@@ -13,6 +13,10 @@
 //!   its start sample, so a segment's recording-time offsets are exactly what
 //!   they would be without the gate.
 //!
+//! An optional music classifier examines the original PCM when Silero finds
+//! speech. Music-only ranges are excluded after speech padding, so padding
+//! cannot restore audio that the classifier removed.
+//!
 //! The idea is Muesli's (`native/MuesliNative/Sources/MuesliNativeApp/
 //! TranscriptionRuntime.swift`, `transcribeMeetingChunk`, at commit
 //! `97e455794112126a896cae17f5c829e8ffa820c8`, MIT, © 2026 Pranav Hari): skip a
@@ -139,9 +143,19 @@ pub fn overlaps_speech(start_ms: u64, end_ms: u64, regions: &[std::ops::Range<us
     regions.iter().any(|r| from < r.end && to > r.start)
 }
 
+/// Classifies the original PCM and returns sample ranges confidently identified
+/// as music or singing without spoken speech.
+pub trait MusicClassifier: Send {
+    /// # Errors
+    ///
+    /// When the classifier fails on this audio.
+    fn music_only(&mut self, pcm: &[f32]) -> Result<Vec<std::ops::Range<usize>>, SttError>;
+}
+
 /// A [`Recognizer`] that only lets speech through to the one it wraps.
 pub struct GatedRecognizer {
     detector: Box<dyn SpeechDetector>,
+    music: Option<Box<dyn MusicClassifier>>,
     inner: Box<dyn Recognizer>,
     config: GateConfig,
 }
@@ -156,16 +170,50 @@ impl GatedRecognizer {
     ) -> Self {
         Self {
             detector,
+            music: None,
             inner,
             config,
         }
+    }
+
+    /// Also exclude music-only ranges from the speech regions.
+    #[must_use]
+    pub fn with_music_classifier(mut self, music: Box<dyn MusicClassifier>) -> Self {
+        self.music = Some(music);
+        self
     }
 }
 
 impl Recognizer for GatedRecognizer {
     fn transcribe(&mut self, pcm: &[f32]) -> Result<Vec<Recognized>, SttError> {
         let probabilities = self.detector.probabilities(pcm)?;
-        let regions = speech_regions(&probabilities, pcm.len(), &self.config);
+        let mut regions = speech_regions(&probabilities, pcm.len(), &self.config);
+        if !regions.is_empty()
+            && let Some(music) = &mut self.music
+        {
+            let mut excluded = music.music_only(pcm)?;
+            excluded.retain(|range| !range.is_empty());
+            excluded.sort_unstable_by_key(|range| range.start);
+            let mut kept = Vec::new();
+            for mut speech in regions {
+                for music in &excluded {
+                    if music.start >= speech.end {
+                        break;
+                    }
+                    if music.end <= speech.start {
+                        continue;
+                    }
+                    if music.start > speech.start {
+                        kept.push(speech.start..music.start);
+                    }
+                    speech.start = music.end.min(speech.end);
+                }
+                if !speech.is_empty() {
+                    kept.push(speech);
+                }
+            }
+            regions = kept;
+        }
         let recognized = match regions.as_slice() {
             [] => return Ok(Vec::new()),
             [all] if *all == (0..pcm.len()) => self.inner.transcribe_speech(pcm, &regions)?,
@@ -198,6 +246,8 @@ impl Recognizer for GatedRecognizer {
     }
 }
 
+type MakeMusicClassifier = fn() -> Result<Box<dyn MusicClassifier>, SttError>;
+
 /// A [`RecognizerFactory`] whose every recognizer is behind the gate.
 ///
 /// For an engine that does not gate itself, such as Parakeet Unified in the
@@ -207,6 +257,7 @@ impl Recognizer for GatedRecognizer {
 pub struct GatedFactory<F> {
     inner: std::sync::Arc<dyn RecognizerFactory>,
     detector: F,
+    music: Option<MakeMusicClassifier>,
     config: GateConfig,
 }
 
@@ -220,8 +271,16 @@ where
         Self {
             inner,
             detector,
+            music: None,
             config: GateConfig::default(),
         }
+    }
+
+    /// Build a fresh music classifier for each leg when configured.
+    #[must_use]
+    pub fn with_music_classifier(mut self, classifier: MakeMusicClassifier) -> Self {
+        self.music = Some(classifier);
+        self
     }
 
     /// Where the gate draws the line.
@@ -250,11 +309,11 @@ where
 
     fn create(&self) -> Result<Box<dyn Recognizer>, SttError> {
         let detector = (self.detector)()?;
-        Ok(Box::new(GatedRecognizer::new(
-            detector,
-            self.inner.create()?,
-            self.config,
-        )))
+        let mut gated = GatedRecognizer::new(detector, self.inner.create()?, self.config);
+        if let Some(classifier) = self.music {
+            gated = gated.with_music_classifier(classifier()?);
+        }
+        Ok(Box::new(gated))
     }
 }
 
@@ -294,6 +353,56 @@ mod tests {
                 text: "heard".into(),
             }])
         }
+    }
+
+    struct MusicOnly(Vec<std::ops::Range<usize>>);
+    impl MusicClassifier for MusicOnly {
+        fn music_only(&mut self, _: &[f32]) -> Result<Vec<std::ops::Range<usize>>, SttError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn singing_that_silero_hears_as_speech_never_reaches_asr() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let pcm = vec![0.1; 16_000];
+        let mut gate = GatedRecognizer::new(
+            Box::new(Constant(0.99)),
+            Box::new(Counting(calls.clone())),
+            GateConfig::default(),
+        )
+        .with_music_classifier(Box::new(MusicOnly(std::iter::once(0..pcm.len()).collect())));
+
+        assert!(gate.transcribe(&pcm).unwrap().is_empty());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn music_exclusion_preserves_spoken_audio_and_chunk_timing() {
+        struct Inspect;
+        impl Recognizer for Inspect {
+            fn transcribe(&mut self, pcm: &[f32]) -> Result<Vec<Recognized>, SttError> {
+                assert_eq!(pcm.len(), 32_000);
+                assert!(pcm[..16_000].iter().all(|&sample| sample == 0.0));
+                assert!(pcm[16_000..].iter().all(|&sample| sample == 0.1));
+                Ok(vec![Recognized {
+                    start_ms: 0,
+                    end_ms: 2_000,
+                    text: "Thank you.".into(),
+                }])
+            }
+        }
+
+        let mut gate = GatedRecognizer::new(
+            Box::new(Constant(0.99)),
+            Box::new(Inspect),
+            GateConfig::default(),
+        )
+        .with_music_classifier(Box::new(MusicOnly(std::iter::once(0..16_000).collect())));
+
+        let heard = gate.transcribe(&vec![0.1; 32_000]).unwrap();
+        assert_eq!((heard[0].start_ms, heard[0].end_ms), (1_000, 2_000));
+        assert_eq!(heard[0].text, "Thank you.");
     }
 
     struct Scripted(Vec<f32>);
