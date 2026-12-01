@@ -167,11 +167,11 @@ fn watch_with_register(
 ///
 /// `kAudioHardwarePropertyProcessObjectList` +
 /// `kAudioProcessPropertyIsRunningOutput`, which is the corroboration
-/// docs/REQUIREMENTS.md 6.4 specifies for the silence rule.
+/// used for both the silence and starvation rules.
 ///
 /// Costs a process-object walk plus one property read per process, so it is
-/// deliberately only reachable from the watchdog's silence path and never from
-/// its healthy one. It returns on the first process that answers yes.
+/// queried when the tap delivers silence or stops delivering frames. It
+/// returns on the first process that answers yes.
 #[must_use]
 pub fn output_activity() -> OutputActivity {
     let Ok(processes) = System::processes() else {

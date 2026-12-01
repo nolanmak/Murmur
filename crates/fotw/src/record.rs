@@ -49,7 +49,7 @@ use fotw_audio::clock::{Clock, HostClock};
 use fotw_audio::supervisor::{
     CaptureGap, CaptureSupervisor, GapKind, HealthEvent, SupervisorConfig,
 };
-use fotw_audio::watchdog::{ActivityCounters, OutputActivity, TapActivity};
+use fotw_audio::watchdog::{ActivityCounters, OutputActivity, TapActivity, WatchdogConfig};
 use fotw_audio::{
     AudioPlatform, CaptureTimestamp, DeviceId, FormatRequest, FrameFlags, FrameSink, PlatformProbe,
     StreamFormat, SystemScope, TapError, TapId, platform,
@@ -196,6 +196,7 @@ pub fn record(root: PathBuf, seconds: u64, system_scope: SystemScope) -> Result<
         CaptureSupervisor::new(
             SupervisorConfig {
                 id: TapId::system_default(),
+                watchdog: WatchdogConfig::for_caps(&plat.caps()),
                 ..SupervisorConfig::default()
             },
             Arc::clone(&clock),
