@@ -1,10 +1,63 @@
 # Local Whisper dictation
 
-Murmur can transcribe on this Mac using a loopback whisper.cpp server. The menu's
-**Transcription** item switches between Deepgram and Local Whisper. Selection is
-saved to `~/Library/Application Support/Murmur/speech.json` and snapshotted when
-recording starts. Switching during a recording affects the next recording.
-Local mode never resolves a Deepgram key or reads Keychain credentials.
+Murmur can transcribe on this Mac using a loopback whisper.cpp server. The
+**Transcription** submenu shows the selected engine and lists the available
+profiles, with reasons for unavailable choices. Selection is saved atomically
+to `~/Library/Application Support/Murmur/speech.json` and snapshotted when
+recording starts. Local dictation runs on the configured local engine.
+
+## Switch while working
+
+Hold Control and say a whole command starting with “Murmur”.
+
+| Command | Effect |
+|---|---|
+| “Murmur, use local” | Use the default local engine |
+| “Murmur, use Whisper” | Use Whisper with the current model |
+| “Murmur, use Deepgram” | Use Deepgram Nova-3 |
+| “Murmur, use backup” or “Murmur, use Deepgram with backup” | Use Deepgram with the default local engine as backup |
+| “Murmur, use base” or “Murmur, use turbo” | Use an installed Whisper model |
+| “Murmur, undo” | Return to the previous engine and model |
+| “Murmur, which engine” | Display the effective engine and model |
+
+Case and trailing punctuation are ignored. An embedded phrase is ordinary
+dictation. A recognized command is consumed before processing or delivery and
+leaves the field and clipboard untouched. The result appears for about two
+seconds. Snippet names beginning with “Murmur” are reserved.
+
+**Option+Shift+M** previews the next ready profile. Press it again while the
+preview is visible to cycle. Pause for about two seconds to select it, or press
+Escape or hold Control to dismiss the preview. Change the M key through
+`engine_hotkey_code` in `speech.json` (a macOS virtual keycode, default 46),
+then restart Murmur. The shortcut uses Option and Shift and needs Accessibility
+and Input Monitoring.
+
+A switch takes effect for the next dictation. Murmur checks local health,
+model binding and language support before selecting a local profile. A
+cloud profile requires a configured key. Offline-all blocks cloud switches by
+voice or hotkey. Disable Offline-all in the **Text cleanup** menu before
+choosing a cloud profile. During recording the indicator shows an engine tag,
+such as `⌂ turbo` or `☁︎→⌂`.
+
+### Installed Whisper models
+
+The managed setup registers the pinned base.en model as **base**. To register an
+existing Turbo file, stop the managed runtime and import it with its verified
+SHA-256. Use `--name` to give other model files a menu label.
+
+```sh
+python3 scripts/local-whisper.py --app murmur stop
+python3 scripts/local-whisper.py --app murmur import-model /path/to/ggml-large-v3-turbo.bin --sha256 YOUR_VERIFIED_SHA256 --name turbo
+python3 scripts/local-whisper.py --app murmur start --binary /opt/homebrew/bin/whisper-server
+```
+
+With the managed runtime running, choose an installed model from the submenu or
+say a named model command. Murmur verifies the file, restarts the owned
+whisper-server, and saves the proposed profile only after the new model reports
+ready. If the restart fails, Murmur keeps the saved selection and attempts to
+restore the previous runtime. Dictation waits during the restart. Voice, hotkey,
+and menu switches never download models. External servers may be configured by
+CLI. Model switching inside Murmur is available for the managed runtime.
 
 ## Setup
 
@@ -90,7 +143,7 @@ speech while discarding a late callback and 200 ms resampler padding.
 
 Malformed, unreadable or non-loopback settings keep the menu-bar app open in a
 blocked state. The Transcription menu identifies the error and offers an explicit
-Local Whisper selection to repair settings. Recording is blocked before microphone
+Local Whisper selection to repair settings when the engine is ready. Recording is blocked before microphone
 startup or credential resolution; settings are preserved until the user chooses
 repair, and remain blocked if saving fails. There is no automatic cloud fallback.
 After selecting local, the user can switch to Deepgram with another explicit menu

@@ -111,3 +111,22 @@ fn control_option_with_a_key_is_still_a_shortcut() {
     c.event(FLAGS_CHANGED, LEFT_CONTROL, CONTROL | OPTION, false);
     assert_eq!(key(c.event(KEY_DOWN, 4, CONTROL | OPTION, false)), "other");
 }
+
+#[test]
+fn engine_chord_never_arms_control_dictation() {
+    use murmur::control_key::{ControlKey, EngineChord};
+    let mut control = ControlKey::default();
+    let chord = EngineChord::default();
+    let option = 1 << 19;
+    let shift = 1 << 17;
+    for (kind, code, flags) in [
+        (12, 58, option),
+        (12, 56, option | shift),
+        (10, 46, option | shift),
+    ] {
+        assert!(control.event(kind, code, flags, false).is_none());
+    }
+    assert!(chord.matches(10, 46, option | shift, false));
+    assert!(!chord.matches(10, 46, option | shift, true));
+    assert!(!chord.matches(10, 46, option | shift | (1 << 18), false));
+}

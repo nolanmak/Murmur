@@ -29,10 +29,15 @@ pub enum Look {
     Processing,
     Success,
     Notice,
+    TaggedStarting,
+    TaggedListening,
     /// A streaming engine's partial text while Control is held (#100).
     Live,
 }
 impl Look {
+    pub fn tagged(self) -> bool {
+        matches!(self, Self::TaggedStarting | Self::TaggedListening)
+    }
     /// Target (width, height); `text_width` only sizes the notice pill.
     pub fn size(self, text_width: f64) -> (f64, f64) {
         match self {
@@ -43,6 +48,10 @@ impl Look {
             // A partial changes several times a second; a fixed width keeps
             // the pill from easing (and hiding its text) on each one.
             Look::Live => (NOTICE_MAX_WIDTH, NOTICE_HEIGHT),
+            Look::TaggedStarting | Look::TaggedListening => (
+                (text_width + 64.0).ceil().clamp(86.0, NOTICE_MAX_WIDTH),
+                NOTICE_HEIGHT,
+            ),
             Look::Notice => (
                 (text_width + 2.0 * NOTICE_PADDING)
                     .ceil()
@@ -133,6 +142,10 @@ impl Indicator {
             }
         }
         None
+    }
+    pub fn notice(&mut self, message: &str, now: u64, duration_ms: u64) -> String {
+        self.flash = Some((Look::Notice, now + duration_ms));
+        shorten(message)
     }
     pub fn clear(&mut self) {
         self.flash = None;

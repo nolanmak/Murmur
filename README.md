@@ -196,7 +196,7 @@ use local rather than retrying early. Escape and original-field validation remai
 in force. This is not persistent recording/history and never switches local-only
 speech to cloud. See `docs/local-whisper.md` for deadlines and test evidence.
 
-### Switch engines by voice
+### Switch transcription engines
 
 Hold Control and say only a command, starting with "Murmur":
 
@@ -207,18 +207,33 @@ Hold Control and say only a command, starting with "Murmur":
 | "Murmur, use Whisper" | Local Whisper |
 | "Murmur, use streaming" | Local streaming |
 | "Murmur, use Deepgram" (or "use cloud") | Deepgram only |
-| "Murmur, use backup" | Deepgram with the default local engine as backup |
-| "Murmur, undo" | The engine before the last switch |
-| "Murmur, which engine" | Nothing changes; shows the current engine |
+| "Murmur, use backup" or "Murmur, use Deepgram with backup" | Deepgram with the default local engine as backup |
+| "Murmur, use base" or "Murmur, use turbo" | The installed Whisper model named in the command |
+| "Murmur, undo" | The engine and model before the last switch |
+| "Murmur, which engine" | Shows the current engine and model |
 
-The status bubble shows the result for a moment, and a command is never typed.
-Rules:
-- Only the whole utterance counts. "Tell him to use local" or "Murmur, use local and send it" is dictated normally.
-- Naming Parakeet or Whisper, by voice or in the menu, also makes it the default local engine.
-- Switching to local, or to backup, first checks that the local engine is ready. If it isn't, Murmur says why and keeps the current engine.
-- With Offline-all on, voice can't switch to a cloud engine; use the menu.
-- A switch applies from the next dictation.
-- Commands are checked before snippets, so a snippet whose cue starts with "Murmur" can't shadow a command.
+The command must match the whole utterance. Case and trailing punctuation are
+ignored. “I told him to switch to local” and “Murmur, use local and send it” are
+ordinary dictation. Murmur consumes a recognized command before cleanup,
+snippet expansion, or delivery. The field and clipboard stay untouched, and the
+indicator shows the result for about two seconds. Snippet names beginning with
+“Murmur” are reserved.
+
+Press **Option+Shift+M** for a silent preview. Press it again within two seconds
+to advance through ready choices. The selection is checked again when the
+preview expires. Escape or a new Control hold dismisses the preview. The chord
+requires Accessibility and Input Monitoring. Set `engine_hotkey_code` in
+`speech.json` to a macOS virtual keycode (46 is M), then restart Murmur. Option
+and Shift are fixed modifiers.
+
+The **Transcription** submenu shows the saved choice and disables unavailable
+choices with a reason. Cloud choices require a configured Deepgram key, and
+backup choices also require a ready local engine. With Offline-all active, use
+the menu to turn it off before choosing cloud. Voice and the shortcut respect
+the policy. The indicator shows the engine tag during recording, and a
+successful switch takes effect for the next dictation. Whisper model switches
+use verified local files and may take a moment to restart the managed server.
+See [Local Whisper dictation](docs/local-whisper.md) for named models and setup.
 
 ### Vocabulary and deliberate snippets
 

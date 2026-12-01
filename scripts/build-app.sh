@@ -12,6 +12,7 @@ cp packaging/Info.plist "$TTS_STAGE/Contents/Info.plist"
 cp README.md "$TTS_STAGE/Contents/Resources/README.md"
 cp LICENSE "$TTS_STAGE/Contents/Resources/LICENSE"
 cp NOTICE "$TTS_STAGE/Contents/Resources/NOTICE"
+cp scripts/local-whisper.py scripts/whisper_gateway.py "$TTS_STAGE/Contents/Resources/"
 cp THIRD_PARTY_NOTICES.md "$TTS_STAGE/Contents/Resources/THIRD_PARTY_NOTICES.md"
 # Opt-in: MURMUR_SPEECHD=1 bundles the fotw-speechd helper that runs Local
 # Parakeet (#101), built from the pinned FlyOnTheWall source by

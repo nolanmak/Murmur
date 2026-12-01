@@ -54,6 +54,7 @@ pub struct LocalEndpoint {
     url: String,
     language: String,
     binding: Option<Capabilities>,
+    expected_model: Option<String>,
 }
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -112,6 +113,15 @@ impl LocalEndpoint {
     pub fn vad(&self) -> bool {
         self.binding.as_ref().is_some_and(|binding| binding.vad)
     }
+    pub fn expect_model(mut self, sha: Option<String>) -> Self {
+        self.expected_model = sha;
+        self
+    }
+    pub fn model_sha256(&self) -> Option<&str> {
+        self.binding
+            .as_ref()
+            .map(|binding| binding.model_sha256.as_str())
+    }
     pub fn new(value: &str) -> Result<Self, String> {
         let url = reqwest::Url::parse(value).map_err(|_| "Invalid local engine URL")?;
         if url.scheme() != "http"
@@ -128,6 +138,7 @@ impl LocalEndpoint {
             url: url.to_string(),
             language: "en".into(),
             binding: None,
+            expected_model: None,
         })
     }
 }
@@ -261,7 +272,16 @@ pub async fn prepare(
         None if language == "en" => None,
         None => return Err("Local engine cannot verify this language; its health API exposes no model capabilities. Use English or a capability-aware local runtime".into()),
     };
+    if let Some(expected) = &endpoint.expected_model
+        && binding
+            .as_ref()
+            .map(|capabilities| &capabilities.model_sha256)
+            != Some(expected)
+    {
+        return Err("Local Whisper reported a different model than the selected profile".into());
+    }
     Ok(LocalEndpoint {
+        expected_model: endpoint.expected_model.clone(),
         url: endpoint.url.clone(),
         language: language.into(),
         binding,

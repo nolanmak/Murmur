@@ -30,21 +30,9 @@ pub enum Target {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Use(Target),
+    Model(&'static str),
     Undo,
     Which,
-}
-
-impl Command {
-    /// Whether applying this command may depend on the local engine, so the
-    /// worker probes its readiness before the result reaches the UI.
-    pub fn may_need_local(self) -> bool {
-        !matches!(self, Command::Which | Command::Use(Target::Deepgram))
-    }
-    /// Whether applying this command may land on cloud-only Deepgram, so the
-    /// worker checks that a key loads. Backup falls back to local without one.
-    pub fn may_need_cloud(self) -> bool {
-        matches!(self, Command::Undo | Command::Use(Target::Deepgram))
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,42 +45,73 @@ pub enum Decision {
     Report(String),
 }
 
-// Speech engines spell an unfamiliar name in a few ways.
-const WAKE_WORDS: &[&str] = &["murmur", "murmer", "murmor", "mermer"];
-
-/// Recognize a command only when it is the entire utterance.
+/// Resolve command phrases with the same whole-cue matcher as vocabulary snippets.
 pub fn parse(raw: &str) -> Option<Command> {
-    let words: Vec<String> = raw
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
-        .collect();
-    let (wake, rest) = words.split_first()?;
-    if !WAKE_WORDS.contains(&wake.as_str()) {
+    use crate::vocabulary::{Profile, Snippet};
+    const PHRASES: &[(&str, Command)] = &[
+        ("use local", Command::Use(Target::Local)),
+        ("switch to local", Command::Use(Target::Local)),
+        ("go local", Command::Use(Target::Local)),
+        ("use parakeet", Command::Use(Target::Parakeet)),
+        ("switch to parakeet", Command::Use(Target::Parakeet)),
+        ("use local parakeet", Command::Use(Target::Parakeet)),
+        ("use whisper", Command::Use(Target::Whisper)),
+        ("switch to whisper", Command::Use(Target::Whisper)),
+        ("use local whisper", Command::Use(Target::Whisper)),
+        ("use streaming", Command::Use(Target::Streaming)),
+        ("switch to streaming", Command::Use(Target::Streaming)),
+        ("use local streaming", Command::Use(Target::Streaming)),
+        ("use deepgram", Command::Use(Target::Deepgram)),
+        ("use deep gram", Command::Use(Target::Deepgram)),
+        ("use cloud", Command::Use(Target::Deepgram)),
+        ("switch to cloud", Command::Use(Target::Deepgram)),
+        ("switch to deepgram", Command::Use(Target::Deepgram)),
+        ("use backup", Command::Use(Target::Backup)),
+        ("switch to backup", Command::Use(Target::Backup)),
+        ("use cloud with backup", Command::Use(Target::Backup)),
+        (
+            "use deepgram with local backup",
+            Command::Use(Target::Backup),
+        ),
+        ("use deepgram with backup", Command::Use(Target::Backup)),
+        ("use turbo", Command::Model("turbo")),
+        ("use base", Command::Model("base")),
+        ("undo", Command::Undo),
+        ("switch back", Command::Undo),
+        ("go back", Command::Undo),
+        ("which engine", Command::Which),
+        ("what engine", Command::Which),
+        ("which model", Command::Which),
+        ("what model", Command::Which),
+    ];
+    static CUES: std::sync::OnceLock<Profile> = std::sync::OnceLock::new();
+    let raw = raw.trim();
+    let (wake, phrase) = raw.split_once(char::is_whitespace)?;
+    if !wake
+        .strip_suffix([',', '.'])
+        .unwrap_or(wake)
+        .eq_ignore_ascii_case("murmur")
+    {
         return None;
     }
-    let phrase = rest.join(" ").replace("deep gram", "deepgram");
-    Some(match phrase.as_str() {
-        "use local" | "switch to local" | "go local" => Command::Use(Target::Local),
-        "use streaming" | "switch to streaming" | "use local streaming" => {
-            Command::Use(Target::Streaming)
-        }
-        "use parakeet" | "switch to parakeet" | "use local parakeet" => {
-            Command::Use(Target::Parakeet)
-        }
-        "use whisper" | "switch to whisper" | "use local whisper" => Command::Use(Target::Whisper),
-        "use deepgram" | "switch to deepgram" | "use cloud" | "switch to cloud" => {
-            Command::Use(Target::Deepgram)
-        }
-        "use backup"
-        | "switch to backup"
-        | "use deepgram with backup"
-        | "use cloud with backup"
-        | "use deepgram with local backup" => Command::Use(Target::Backup),
-        "undo" | "switch back" | "go back" => Command::Undo,
-        "which engine" | "what engine" | "which model" | "what model" => Command::Which,
-        _ => return None,
-    })
+    let phrase = phrase.trim_start();
+    let phrase = phrase.trim_end_matches([',', '.', '!', '?']);
+    let cues = CUES.get_or_init(|| Profile {
+        snippets: PHRASES
+            .iter()
+            .enumerate()
+            .map(|(index, (name, _))| Snippet {
+                name: (*name).into(),
+                text: index.to_string(),
+            })
+            .collect(),
+        ..Profile::default()
+    });
+    let index = cues
+        .snippet(&format!("insert snippet {phrase}"))?
+        .parse::<usize>()
+        .ok()?;
+    Some(PHRASES[index].1)
 }
 
 pub fn label(provider: &Provider) -> &'static str {
@@ -126,6 +145,7 @@ pub fn target(
 ) -> Option<Provider> {
     match command {
         Command::Which => None,
+        Command::Model(_) => Some(Provider::LocalWhisper),
         Command::Use(target) => Some(provider(target, default_local)),
         Command::Undo => previous.cloned(),
     }
@@ -164,23 +184,8 @@ pub fn decide(
     if current == Some(&target) {
         return Decision::Report(format!("Already using {}", label(&target)));
     }
-    if target.uses_cloud() && offline_all {
-        return Decision::Refuse(format!(
-            "Offline-all is on — switch to {} from the menu; staying on {current_label}",
-            label(&target)
-        ));
-    }
-    if matches!(target, Provider::Deepgram)
-        && let Err(reason) = cloud_key
-    {
-        return Decision::Refuse(format!(
-            "{reason} — add a Deepgram key first; staying on {current_label}"
-        ));
-    }
-    // `local` probes the engine the target needs: the streaming engine for
-    // Local streaming, otherwise its batch engine.
-    if (target.local_engine().is_some() || target == Provider::LocalStreaming)
-        && let Err(reason) = local
+    if let Err(reason) =
+        allow_switch(&target, offline_all).and_then(|_| require_ready(&target, local, cloud_key))
     {
         return Decision::Refuse(format!("{reason} — staying on {current_label}"));
     }
@@ -188,6 +193,30 @@ pub fn decide(
         message: format!("Switched to {} · next dictation", label(&target)),
         to: target,
     }
+}
+
+pub fn allow_switch(target: &Provider, offline_all: bool) -> Result<(), String> {
+    if target.uses_cloud() && offline_all {
+        return Err(format!(
+            "Offline-all is on · select {} from the Transcription menu",
+            label(target)
+        ));
+    }
+    Ok(())
+}
+
+pub fn require_ready(
+    target: &Provider,
+    local: &Result<(), String>,
+    cloud: &Result<(), String>,
+) -> Result<(), String> {
+    if target.uses_cloud() {
+        cloud.clone()?;
+    }
+    if target.local_engine().is_some() || *target == Provider::LocalStreaming {
+        local.clone()?;
+    }
+    Ok(())
 }
 
 /// Probe the local engine a spoken switch would land on, in the profile's
@@ -198,11 +227,36 @@ pub async fn probe_local(
     engine: LocalEngine,
     language: &str,
 ) -> Result<(), String> {
-    // The saved language, as the next dictation will use it: Parakeet is
-    // English only, and a Whisper model may lack the language.
-    settings
+    let prepared = settings
         .local_transcriber(engine)?
         .prepare(language, std::time::Duration::from_secs(2))
         .await
-        .map(|_| ())
+        .map_err(|error| {
+            if error.starts_with("Local Whisper is not ready;") {
+                "Local Whisper is not ready (engine stopped)".into()
+            } else {
+                error
+            }
+        })?;
+    if let crate::local_stt::LocalTranscriber::Whisper(endpoint) = prepared
+        && endpoint.model_sha256().is_none()
+    {
+        return Err("Whisper health check cannot verify its loaded model".into());
+    }
+    Ok(())
+}
+
+/// A preview advances from the selected profile and wraps at the last ready one.
+pub fn next_ready(
+    ready: &[&crate::speech::EngineProfile],
+    current: Option<&crate::speech::EngineProfile>,
+) -> Option<crate::speech::EngineProfile> {
+    let after = ready
+        .iter()
+        .position(|profile| Some(*profile) == current)
+        .map_or(0, |index| index + 1);
+    ready
+        .get(after)
+        .or_else(|| ready.first())
+        .map(|profile| (**profile).clone())
 }

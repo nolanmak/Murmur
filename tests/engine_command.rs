@@ -10,8 +10,7 @@ fn whole_utterance_commands_are_recognized_across_transcription_styles() {
         "Murmur, use local.",
         "murmur use local",
         "Murmur. Use local!",
-        "  MURMUR,   USE   LOCAL?  ",
-        "Murmer, switch to local.",
+        "  MURMUR, USE LOCAL?  ",
     ] {
         assert_eq!(parse(spoken), Some(Command::Use(Target::Local)), "{spoken}");
     }
@@ -233,7 +232,7 @@ fn a_cloud_switch_without_credentials_is_refused() {
         &missing,
     );
     assert!(matches!(d, Decision::Refuse(_)), "{d:?}");
-    // Backup falls back to local without a key, so it is not blocked.
+    // Explicitly selecting a cloud profile also requires a key for backup.
     assert!(matches!(
         decide(
             Command::Use(Target::Backup),
@@ -244,7 +243,7 @@ fn a_cloud_switch_without_credentials_is_refused() {
             &ready(),
             &missing
         ),
-        Decision::Switch { .. }
+        Decision::Refuse(_)
     ));
 }
 
@@ -263,4 +262,106 @@ fn which_names_local_whisper_while_offline_all_overrides_the_saved_engine() {
         matches!(d, Decision::Report(ref m) if m.starts_with("Using Local Whisper") && m.contains("Offline-all")),
         "{d:?}"
     );
+}
+
+#[test]
+fn model_commands_are_exact_and_reserve_the_wake_word() {
+    assert_eq!(
+        parse("  MURMUR, use TURBO!  "),
+        Some(Command::Model("turbo"))
+    );
+    assert_eq!(parse("Murmur use base,"), Some(Command::Model("base")));
+    for text in [
+        "Murmer, use turbo",
+        "Murmur, use turbo now",
+        "Murmur, use/turbo",
+    ] {
+        assert_eq!(parse(text), None, "{text}");
+    }
+}
+
+#[test]
+fn a_recognized_command_has_no_transcript_effect() {
+    use murmur::core::{CompletionEffect, Dictation};
+    let mut dictation = Dictation::default();
+    assert!(dictation.start_manual());
+    let generation = dictation.generation();
+    assert!(dictation.stop());
+    assert_eq!(
+        dictation.complete_command(generation),
+        Some(CompletionEffect::Command)
+    );
+    assert_eq!(
+        dictation.complete(generation, Ok("Murmur, undo".into())),
+        None
+    );
+}
+
+#[test]
+fn model_selection_commits_only_after_readiness_and_keeps_existing_snapshots() {
+    use murmur::speech::{Selection, Settings, WhisperModel};
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("speech.json");
+    let mut previous = Settings::default();
+    previous.select(Provider::LocalWhisper);
+    previous.whisper_model = Some(WhisperModel {
+        name: "base".into(),
+        sha256: "a".repeat(64),
+    });
+    previous.save(&path).unwrap();
+
+    let mut selection = Selection::load(Ok(path.clone()));
+    let recording_snapshot = selection.clone();
+    let mut candidate = previous.clone();
+    candidate.whisper_model = Some(WhisperModel {
+        name: "turbo".into(),
+        sha256: "b".repeat(64),
+    });
+    let failed = selection.commit_when_ready(candidate.clone(), &path, |proposed| {
+        assert_eq!(proposed.whisper_model, candidate.whisper_model);
+        assert_eq!(Settings::load(&path).unwrap(), previous);
+        Err("engine stopped".into())
+    });
+    assert_eq!(failed, Err("engine stopped".into()));
+    assert_eq!(selection.settings(), Some(&previous));
+    assert_eq!(Settings::load(&path).unwrap(), previous);
+
+    selection
+        .commit_when_ready(candidate.clone(), &path, |_| {
+            assert_eq!(Settings::load(&path).unwrap(), previous);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(selection.settings(), Some(&candidate));
+    assert_eq!(Settings::load(&path).unwrap(), candidate);
+    assert_eq!(recording_snapshot.settings(), Some(&previous));
+}
+
+#[test]
+fn cycling_wraps_only_through_the_provided_ready_choices() {
+    use murmur::{engine_command::next_ready, speech::EngineProfile};
+    let cloud = EngineProfile::from(Provider::Deepgram);
+    let whisper = EngineProfile::from(Provider::LocalWhisper);
+    let parakeet = EngineProfile::from(Provider::LocalParakeet);
+    let ready = [&cloud, &parakeet];
+    assert_eq!(next_ready(&ready, Some(&whisper)), Some(cloud.clone()));
+    assert_eq!(next_ready(&ready, Some(&cloud)), Some(parakeet.clone()));
+    assert_eq!(next_ready(&ready, Some(&parakeet)), Some(cloud));
+    assert_eq!(next_ready(&[], Some(&whisper)), None);
+}
+
+#[test]
+fn murmur_is_reserved_at_the_start_of_a_snippet_name() {
+    use murmur::vocabulary::{Profile, ProfileFile, Snippet};
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("vocabulary.json");
+    let mut profile = Profile::default();
+    profile.snippets.push(Snippet {
+        name: "MuRmUr use local".into(),
+        text: "private".into(),
+    });
+    assert!(profile.save(&path).unwrap_err().contains("reserved"));
+    std::fs::write(&path, serde_json::to_vec(&profile).unwrap()).unwrap();
+    assert!(Profile::read(&path).unwrap_err().contains("reserved"));
+    assert_eq!(Profile::load(&path).unwrap(), profile);
 }

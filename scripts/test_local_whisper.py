@@ -60,6 +60,39 @@ def model_fixture(n_vocab=51864):
                        448, 384, 6, 4, 80, 1) + b"fixture weights"
 
 
+class ModelSwitchTests(unittest.TestCase):
+    def test_wrong_readiness_binding_restores_previous_model(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = pathlib.Path(directory)
+            (state / "models").mkdir()
+            before, after = (model_fixture(vocab) for vocab in (51864, 51865))
+            old = hashlib.sha256(before).hexdigest()
+            new = hashlib.sha256(after).hexdigest()
+            (state / "models" / (old + ".bin")).write_bytes(before)
+            (state / "models" / (new + ".bin")).write_bytes(after)
+            runtime.select_model(state, "model.bin", "models", old)
+            readied = {"ready": True, "murmur_capabilities": {"model_sha256": old}}
+            record = {"port": 17863, "binary": "/fixture/whisper-server"}
+            launches = []
+
+            def launch(*_):
+                launches.append((state / "model.bin").resolve().stem)
+                return readied
+
+            with (patch.object(runtime, "control", return_value=readied),
+                  patch.object(runtime, "stop", return_value=True),
+                  patch.object(runtime, "selected_vad"),
+                  patch.object(runtime.shutil, "which", return_value=record["binary"]),
+                  patch.object(runtime, "launch", side_effect=launch),
+                  patch.object(runtime, "request_local", return_value={
+                      "status": "ok", "murmur_capabilities": {"model_sha256": old}
+                  })):
+                with self.assertRaisesRegex(ValueError, "restored the previous model"):
+                    runtime.switch_model(state, "murmur", record, new, 17863, "en")
+            self.assertEqual(launches, [new, old])
+            self.assertEqual((state / "model.bin").resolve().stem, old)
+
+
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="local whisper test ")

@@ -19,4 +19,6 @@ mod macos_sleep;
 pub mod macos_cleanup;
 
 #[cfg(target_os = "macos")]
+mod macos_engine_switch;
+#[cfg(target_os = "macos")]
 pub mod macos_transcription;

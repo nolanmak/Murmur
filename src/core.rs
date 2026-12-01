@@ -9,6 +9,7 @@ pub enum Phase {
 #[derive(Debug, PartialEq, Eq)]
 pub enum CompletionEffect {
     Transcript(String),
+    Command,
     Empty,
     Error(String),
 }
@@ -17,7 +18,7 @@ impl CompletionEffect {
     /// Status for outcomes that insert nothing; a transcript's depends on delivery.
     pub fn status_message(&self) -> Option<&str> {
         match self {
-            Self::Transcript(_) => None,
+            Self::Transcript(_) | Self::Command => None,
             Self::Empty => Some(NO_SPEECH),
             Self::Error(error) => Some(error),
         }
@@ -74,6 +75,13 @@ impl Dictation {
     }
     pub fn accepts(&self, id: u64) -> bool {
         self.generation == id && self.phase == Phase::Processing
+    }
+    pub fn complete_command(&mut self, id: u64) -> Option<CompletionEffect> {
+        if !self.accepts(id) {
+            return self.complete(id, Ok(String::new()));
+        }
+        self.finish();
+        Some(CompletionEffect::Command)
     }
     pub fn complete(
         &mut self,

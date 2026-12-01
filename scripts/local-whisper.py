@@ -21,7 +21,7 @@ import tempfile
 import time
 import urllib.request
 
-from whisper_gateway import Gateway
+from whisper_gateway import Gateway, LANGUAGES
 
 REVISION = "5359861c739e955e79d9a303bcbc70fb988958b1"
 MODEL_SHA256 = "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002"
@@ -142,13 +142,48 @@ def install(state, source, expected, vad=False):
         folder, selected = ("vad", "vad.bin") if vad else ("models", "model.bin")
         (state / folder).mkdir(exist_ok=True, mode=0o700)
         os.replace(name, state / folder / (expected + ".bin"))
-        link = state / (selected + ".next")
-        link.unlink(missing_ok=True)
-        link.symlink_to(Path(folder) / (expected + ".bin"))
-        os.replace(link, state / selected)
+        select_model(state, selected, folder, expected)
     finally:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(name)
+
+
+def select_model(state, selected, folder, sha):
+    link = state / (selected + ".next")
+    link.unlink(missing_ok=True)
+    link.symlink_to(Path(folder) / (sha + ".bin"))
+    os.replace(link, state / selected)
+
+
+def model_catalog(state):
+    models = read_json(state / "model-names.json")
+    if (state / "models" / (MODEL_SHA256 + ".bin")).is_file():
+        models.setdefault("base", MODEL_SHA256)
+    named = {
+        name: sha for name, sha in models.items()
+        if isinstance(sha, str) and valid_sha(sha)
+        and (state / "models" / (sha + ".bin")).is_file()
+    }
+    registered = set(named.values())
+    for path in (state / "models").glob("*.bin"):
+        if path.stem not in registered and valid_sha(path.stem):
+            named.setdefault(path.stem, path.stem)
+    return named
+
+
+def installed_models(state):
+    models = {}
+    for name, sha in model_catalog(state).items():
+        try:
+            metadata = model_metadata(state / "models" / (sha + ".bin"))
+        except (OSError, ValueError):
+            continue
+        models[name] = {"sha256": sha, "languages": LANGUAGES[:metadata["language_count"]]}
+    return models
+
+
+def valid_sha(sha):
+    return len(sha) == 64 and all(c in "0123456789abcdef" for c in sha)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -276,7 +311,7 @@ def supervise(state, binary, port, token, timeout):
         gateway.close()
         raise
     server.timeout = 0.2
-    record = {"control_port": server.server_port, "token": token, "port": port}
+    record = {"control_port": server.server_port, "token": token, "port": port, "binary": binary}
     try:
         child = subprocess.Popen(
             [
@@ -328,6 +363,133 @@ def supervise(state, binary, port, token, timeout):
         )
 
 
+def public(record):
+    return {key: value for key, value in (record or {}).items() if key != "token"}
+
+
+def stop(state, record):
+    result = control(record, "stop")
+    deadline = time.monotonic() + 7
+    while result and (state / "runtime.json").exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if result and (state / "runtime.json").exists():
+        raise ValueError("owned runtime did not stop within deadline")
+    return bool(result)
+
+
+def launch(state, app, record, binary, port, timeout):
+    # Checked before adopting a running instance: a refused start never
+    # touches the runtime, selection or state already in place.
+    selected_vad(state)
+    existing = control(record, "status")
+    if existing:
+        return existing
+    model = state / "model.bin"
+    expected = model.resolve().stem
+    if not model.is_file() or digest(model) != expected:
+        raise ValueError(
+            "missing or corrupt model; run setup or import-model explicitly"
+        )
+    model_metadata(model)
+    binary = shutil.which(binary)
+    if not binary:
+        raise ValueError(
+            "whisper-server missing; install with brew install whisper-cpp, or pass --binary PATH (tested 1.9.1)"
+        )
+    binary = str(Path(binary).resolve())
+    if not 1 <= port <= 65535 or not 0 < timeout <= 300:
+        raise ValueError(
+            "port must be 1..65535 and timeout must be >0 and <=300 seconds"
+        )
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            write_json(state / "lifecycle.json", {"reason": "port_conflict"})
+            raise ValueError(
+                "port already in use; choose --port or use external server mode"
+            ) from None
+    token = secrets.token_hex(32)
+    supervisor = subprocess.Popen(
+        [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "--app",
+            app,
+            "--state-dir",
+            str(state),
+            "_supervise",
+            binary,
+            str(port),
+            str(timeout),
+        ],
+        start_new_session=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    supervisor.stdin.write((token + "\n").encode("ascii"))
+    supervisor.stdin.close()
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and supervisor.poll() is None:
+        record = read_json(state / "runtime.json")
+        result = (
+            control(record, "status") if record.get("token") == token else None
+        )
+        if result and result["ready"]:
+            return result
+        time.sleep(0.1)
+    if record.get("token") == token:
+        control(record, "stop")
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        supervisor.wait(timeout=7)
+    raise ValueError(
+        "local engine failed readiness deadline; verify model and whisper-server binary"
+    )
+
+
+def switch_model(state, app, record, sha, port, language):
+    before = control(record, "status")
+    if not before or not before["ready"] or record.get("port") != port:
+        raise ValueError("Managed Local Whisper must be running on the configured endpoint")
+    previous = before["murmur_capabilities"]["model_sha256"]
+    if not valid_sha(sha):
+        raise ValueError("Invalid model checksum")
+    model = state / "models" / (sha + ".bin")
+    if not model.is_file() or digest(model) != sha:
+        raise ValueError("Whisper model is missing or corrupt")
+    if language and language not in LANGUAGES[:model_metadata(model)["language_count"]]:
+        raise ValueError("Selected language is unsupported by this Whisper model")
+    if sha == previous:
+        return {"previous": previous}
+    previous_model = state / "models" / (previous + ".bin")
+    if not previous_model.is_file() or digest(previous_model) != previous:
+        raise ValueError("Previous model could not be restored; keeping its runtime running")
+    binary = record.get("binary") or shutil.which("whisper-server") or "/opt/homebrew/bin/whisper-server"
+    if not shutil.which(binary):
+        raise ValueError("Cannot locate the managed whisper-server binary")
+    selected_vad(state)
+    if not stop(state, record):
+        raise ValueError("Managed Local Whisper stopped before the switch")
+    try:
+        select_model(state, "model.bin", "models", sha)
+        launch(state, app, {}, binary, port, 30)
+        health = request_local(f"http://127.0.0.1:{port}/health")
+        caps = health["murmur_capabilities"]
+        if health["status"] != "ok" or caps["model_sha256"] != sha:
+            raise ValueError("Whisper reported a different model")
+    except (OSError, ValueError, KeyError) as error:
+        try:
+            stop(state, read_json(state / "runtime.json"))
+            select_model(state, "model.bin", "models", previous)
+            launch(state, app, {}, binary, port, 30)
+        except (OSError, ValueError) as rollback:
+            raise ValueError(f"Whisper switch failed and the previous runtime could not restart: {rollback}") from error
+        raise ValueError(f"Whisper switch failed; restored the previous model: {error}") from error
+    return {"previous": previous}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", choices=PORTS, required=True)
@@ -342,6 +504,7 @@ def main():
     imp = commands.add_parser("import-model")
     imp.add_argument("path", type=Path)
     imp.add_argument("--sha256", required=True)
+    imp.add_argument("--name", help="register a speech model name for the app switcher")
     imp.add_argument("--vad", action="store_true", help="import a Silero VAD model")
     start = commands.add_parser("start")
     start.add_argument("--binary", default="whisper-server")
@@ -349,6 +512,12 @@ def main():
     start.add_argument("--timeout", type=float, default=30)
     commands.add_parser("status")
     commands.add_parser("stop")
+    commands.add_parser("models")
+    switch = commands.add_parser("switch-model")
+    switch.add_argument("sha")
+    switch.add_argument("--port", type=int, required=True)
+    switch.add_argument("--language", default="")
+
     internal = commands.add_parser("_supervise", help=argparse.SUPPRESS)
     internal.add_argument("binary")
     internal.add_argument("port", type=int)
@@ -366,6 +535,10 @@ def main():
         .expanduser()
         .resolve()
     )
+    if args.command == "models":
+        runtime = control(read_json(state / "runtime.json"), "status")
+        emit({"models": installed_models(state), "runtime": public(runtime)})
+        return
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     state.chmod(0o700)
     if args.command == "_supervise":
@@ -421,17 +594,7 @@ def main():
             )
             emit(public)
         elif args.command == "stop":
-            result = control(record, "stop")
-            deadline = time.monotonic() + 7
-            while (
-                result
-                and (state / "runtime.json").exists()
-                and time.monotonic() < deadline
-            ):
-                time.sleep(0.05)
-            if result and (state / "runtime.json").exists():
-                raise ValueError("owned runtime did not stop within deadline")
-            emit({"ready": False, "stopped": bool(result)})
+            emit({"ready": False, "stopped": stop(state, record)})
         elif args.command in ("setup", "import-model"):
             if control(record, "status"):
                 raise ValueError("stop owned runtime before replacing model")
@@ -442,8 +605,15 @@ def main():
                 with urllib.request.urlopen(VAD_URL, timeout=60) as source:
                     install(state, source, VAD_SHA256, vad=True)
             else:
+                if args.name and (args.vad or not args.name.isascii() or len(args.name) > 40
+                                  or not all(c.islower() or c.isdigit() or c in "-." for c in args.name)):
+                    raise ValueError("Model names must use lowercase letters, digits, hyphens or periods")
                 with args.path.open("rb") as source:
                     install(state, source, args.sha256, vad=args.vad)
+                if args.name:
+                    models = read_json(state / "model-names.json")
+                    models[args.name] = args.sha256
+                    write_json(state / "model-names.json", models)
             result = {}
             for key, name in (("model", "model.bin"), ("vad_model", "vad.bin")):
                 if (state / name).is_file():
@@ -454,77 +624,10 @@ def main():
                 result["sha256"] = result["model_sha256"]
             emit(result)
         elif args.command == "start":
-            # Checked before adopting a running instance: a refused start never
-            # touches the runtime, selection or state already in place.
-            selected_vad(state)
-            existing = control(record, "status")
-            if existing:
-                emit({k: v for k, v in existing.items() if k != "token"})
-                return
-            model = state / "model.bin"
-            expected = model.resolve().stem
-            if not model.is_file() or digest(model) != expected:
-                raise ValueError(
-                    "missing or corrupt model; run setup or import-model explicitly"
-                )
-            model_metadata(model)
-            binary = shutil.which(args.binary)
-            if not binary:
-                raise ValueError(
-                    "whisper-server missing; install with brew install whisper-cpp, or pass --binary PATH (tested 1.9.1)"
-                )
-            port = args.port or PORTS[args.app]
-            if not 1 <= port <= 65535 or not 0 < args.timeout <= 300:
-                raise ValueError(
-                    "port must be 1..65535 and timeout must be >0 and <=300 seconds"
-                )
-            with socket.socket() as probe:
-                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                try:
-                    probe.bind(("127.0.0.1", port))
-                except OSError:
-                    write_json(state / "lifecycle.json", {"reason": "port_conflict"})
-                    raise ValueError(
-                        "port already in use; choose --port or use external server mode"
-                    ) from None
-            token = secrets.token_hex(32)
-            supervisor = subprocess.Popen(
-                [
-                    sys.executable,
-                    str(Path(__file__).resolve()),
-                    "--app",
-                    args.app,
-                    "--state-dir",
-                    str(state),
-                    "_supervise",
-                    binary,
-                    str(port),
-                    str(args.timeout),
-                ],
-                start_new_session=True,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            supervisor.stdin.write((token + "\n").encode("ascii"))
-            supervisor.stdin.close()
-            deadline = time.monotonic() + args.timeout
-            while time.monotonic() < deadline and supervisor.poll() is None:
-                record = read_json(state / "runtime.json")
-                result = (
-                    control(record, "status") if record.get("token") == token else None
-                )
-                if result and result["ready"]:
-                    emit({k: v for k, v in result.items() if k != "token"})
-                    return
-                time.sleep(0.1)
-            if record.get("token") == token:
-                control(record, "stop")
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                supervisor.wait(timeout=7)
-            raise ValueError(
-                "local engine failed readiness deadline; verify model and whisper-server binary"
-            )
+            emit(public(launch(state, args.app, record, args.binary,
+                               args.port or PORTS[args.app], args.timeout)))
+        elif args.command == "switch-model":
+            emit(switch_model(state, args.app, record, args.sha, args.port, args.language))
 
 
 if __name__ == "__main__":
