@@ -263,6 +263,31 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(json.loads(status.getvalue())["selected_vad_metadata"]["license"],
                          "MIT (Silero VAD)")
 
+    def test_default_install_refreshes_login_helper_scripts(self):
+        directory = self.root / "Library" / "Application Support" / "murmur" / "engine-scripts"
+        directory.mkdir(parents=True)
+        sources = [SCRIPT, SCRIPT.with_name("whisper_gateway.py")]
+        payload = vad_fixture()
+        checksum = hashlib.sha256(payload).hexdigest()
+        vad = self.root / "source vad.bin"
+        vad.write_bytes(payload)
+        commands = [
+            ["setup", "--vad-only"],
+            ["import-model", "--vad", str(vad), "--sha256", checksum],
+        ]
+        for command in commands:
+            with self.subTest(command=command[0]):
+                for source in sources:
+                    (directory / source.name).write_text("# stale login helper\n")
+                argv = [str(SCRIPT), "--app", "murmur", *command]
+                with patch.object(pathlib.Path, "home", return_value=self.root), \
+                        patch.object(runtime, "VAD_SHA256", checksum), \
+                        patch.object(runtime.urllib.request, "urlopen", return_value=io.BytesIO(payload)), \
+                        patch.object(sys, "argv", argv), patch("builtins.print"):
+                    runtime.main()
+                for source in sources:
+                    self.assertEqual(source.read_bytes(), (directory / source.name).read_bytes())
+
     def test_import_and_setup_output_shape_is_pinned(self):
         r = self.run_cli("import-model", str(self.model), "--sha256", self.digest)
         self.assertEqual(r.returncode, 0, r.stdout)
