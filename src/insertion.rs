@@ -116,24 +116,6 @@ pub fn preflight(seen: Option<Probe>, remote: bool) -> Preflight {
         _ => Preflight::ReviewOnly,
     }
 }
-const CHROMIUM_BROWSERS: [&str; 8] = [
-    "com.google.Chrome",
-    "com.google.Chrome.beta",
-    "com.google.Chrome.canary",
-    "org.chromium.Chromium",
-    "com.brave.Browser",
-    "com.microsoft.edgemac",
-    "company.thebrowser.Browser",
-    "com.vivaldi.Vivaldi",
-];
-/// Attributes set on the frontmost app ahead of dictation so its accessibility tree
-/// is built before Control is held. `AXManualAccessibility` is Electron's switch and
-/// is ignored elsewhere; `AXEnhancedUserInterface` can affect window animation, so it
-/// is limited to Chromium browsers that need it.
-pub fn prewarm_attributes(bundle: &str) -> &'static [&'static str] {
-    if CHROMIUM_BROWSERS.contains(&bundle) {
-        &["AXManualAccessibility", "AXEnhancedUserInterface"]
-    } else {
-        &["AXManualAccessibility"]
-    }
-}
+/// Application-level requests for exposing Chromium and Electron accessibility trees.
+pub const ACCESSIBILITY_ATTRIBUTES: [&str; 2] =
+    ["AXManualAccessibility", "AXEnhancedUserInterface"];
