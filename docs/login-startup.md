@@ -14,12 +14,18 @@ python3 scripts/check-repo.py
 python3 scripts/check-login-startup.py Murmur.app
 ```
 
-The last command requires a macOS graphical session. It launches the actual app
-executable with a temporary HOME, checks the app creates its own valid registration
-within 10 seconds and initializes its shell, and terminates only that child. It
-never writes a registration itself or runs launchctl. Do not press dictation
-shortcuts during this check. HOME isolation is not a separate macOS account and
-does not prove OS login behavior. Run the full matrix in a disposable test account.
+Run the smoke check with Python 3.11 or later in a clean macOS graphical test
+account. For path coverage, place the packaged artifact in a directory named
+`R&D <Login QA>` and pass the full bundle path as one quoted argument. The
+script runs the app executable with a temporary HOME. It requires both shell
+initialization and an app-created registration within 10 seconds, parses the
+argument array, and reports elapsed time and executable SHA-256. It terminates
+only its own child. Keep dictation shortcuts idle during the check.
+
+Run the native matrix separately in the disposable test account. For that
+first-launch check, open the bundle from Finder with the account's normal HOME.
+Record the full artifact checksum alongside the executable checksum if the
+artifact is distributed as an archive.
 
 ## Native acceptance matrix (required before closing #54)
 
@@ -58,3 +64,10 @@ regressions failed: invalid registration reported enabled, explicit opt-out lost
 on failed enable, and leftover registration surviving opt-out. All are covered
 by the repaired implementation. Native restart results must be recorded on #54;
 they are not inferred from unit tests or this document.
+
+On checkout `185b886`, the new cases in `tests/login_item.rs` reproduced three
+failures when run with a local `rustc --test` harness using the repository's
+login module and cached dependencies. Sync accepted an XML-invalid target in
+place of a valid registration, recreated the agent when the opt-out marker was
+a dangling symlink, and reported a symlinked agent as enabled. Run
+`cargo test --offline --locked --test login_item` to exercise these regressions.
