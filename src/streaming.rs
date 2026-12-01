@@ -68,11 +68,32 @@ pub async fn transcribe_with_vocabulary(
 
 pub async fn transcribe_with_profile(
     key: String,
+    audio: mpsc::Receiver<Vec<i16>>,
+    endpoint: DeepgramEndpoint,
+    connect_deadline: Duration,
+    final_deadline: Duration,
+    profile: &crate::vocabulary::Profile,
+) -> Result<String, SttError> {
+    transcribe_with_start(
+        key,
+        audio,
+        endpoint,
+        connect_deadline,
+        final_deadline,
+        profile,
+        || {},
+    )
+    .await
+}
+
+pub(crate) async fn transcribe_with_start(
+    key: String,
     mut audio: mpsc::Receiver<Vec<i16>>,
     endpoint: DeepgramEndpoint,
     connect_deadline: Duration,
     final_deadline: Duration,
     profile: &crate::vocabulary::Profile,
+    connected: impl FnOnce(),
 ) -> Result<String, SttError> {
     profile
         .validate()
@@ -115,6 +136,7 @@ pub async fn transcribe_with_profile(
         .await
         .map_err(|_| failure(SttErrorClass::Network, "Provider connection timed out"))?
         .map_err(|e| fotw_stt::map_transport_error(&e))?;
+    connected();
     let (mut sink, mut incoming) = socket.split();
     let mut normalizer = DeepgramNormalizer::new(DeepgramConfig::new("dictation", Source::Mic));
     let mut transcript = Transcript::default();

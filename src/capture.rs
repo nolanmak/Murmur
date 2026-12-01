@@ -759,6 +759,9 @@ pub async fn run_provider_raw_with_preparation(
         | CaptureProvider::DeepgramThenLocal {
             local: endpoint, ..
         } => {
+            if !streaming_fallback {
+                progress.set(crate::fallback::Stage::CheckingLocal(endpoint.engine()));
+            }
             let prepared = {
                 let readiness = endpoint.prepare(&profile.language, Duration::from_secs(2));
                 tokio::pin!(readiness);
@@ -830,6 +833,7 @@ pub async fn run_provider_raw_with_preparation(
     // The previous 320 ms queue overflowed before a live connection could open.
     let (tx, rx) = tokio::sync::mpsc::channel(1024);
     let finalization = finalization_limit(&provider);
+    let released = std::sync::OnceLock::new();
     let network = async {
         match provider {
             CaptureProvider::Deepgram { key, endpoint } => {
@@ -850,7 +854,7 @@ pub async fn run_provider_raw_with_preparation(
                 endpoint,
                 local,
             } => {
-                crate::fallback::transcribe_with_profile(
+                crate::fallback::transcribe_released(
                     key,
                     rx,
                     endpoint,
@@ -859,6 +863,7 @@ pub async fn run_provider_raw_with_preparation(
                     crate::fallback::Deadlines::default(),
                     progress.clone(),
                     &profile,
+                    &released,
                 )
                 .await
             }
@@ -904,7 +909,7 @@ pub async fn run_provider_raw_with_preparation(
                 let mut rx = rx;
                 let mut pcm = Vec::new();
                 while let Some(chunk) = rx.recv().await {
-                    append_local_pcm(&mut pcm, chunk);
+                    append_local_pcm(&mut pcm, &chunk);
                 }
                 let text = endpoint
                     .transcribe(&pcm, control.clone(), Duration::from_secs(180))
@@ -946,6 +951,8 @@ pub async fn run_provider_raw_with_preparation(
                    return Err("Microphone stopped delivering audio; no text inserted".into());
                }
                if control.load(Ordering::Acquire)==1 || started.elapsed()>=Duration::from_secs(120) {
+                // Time spent closing the microphone spends the same cloud-final budget.
+                released.get_or_init(tokio::time::Instant::now);
                 guard.close(&control).await?;
                 // Successful stop closes the capture epoch. Later route notifications
                 // cannot invalidate audio already collected, but a callback fault
@@ -1059,9 +1066,16 @@ async fn retry_on_batch(
 /// Retain at most 120 seconds of actual capture, including on a late stop tick.
 /// Once full, discard callback overshoot and the resampler's artificial drain tail.
 /// The transport separately rejects oversized caller-provided input.
-pub(crate) fn append_local_pcm(pcm: &mut Vec<i16>, chunk: Vec<i16>) {
-    let remaining = (16000_usize * 120).saturating_sub(pcm.len());
-    pcm.extend(chunk.into_iter().take(remaining));
+pub(crate) fn append_local_pcm(pcm: &mut Vec<i16>, chunk: &[i16]) -> usize {
+    const MAX_SAMPLES: usize = 16_000 * 120;
+    let retained = chunk.len().min(MAX_SAMPLES.saturating_sub(pcm.len()));
+    let required = pcm.len() + retained;
+    if required > pcm.capacity() {
+        let capacity = required.max(pcm.capacity() * 2).min(MAX_SAMPLES);
+        pcm.reserve_exact(capacity - pcm.len());
+    }
+    pcm.extend_from_slice(&chunk[..retained]);
+    retained
 }
 
 struct CaptureConverter {
@@ -1165,10 +1179,15 @@ mod local_buffer_tests {
         // Last 10 ms of speech, a late 10 ms callback, then the 200 ms drain.
         let mut final_chunk = vec![2; 320];
         final_chunk.extend(vec![0; 3200]);
-        super::append_local_pcm(&mut pcm, final_chunk);
+        super::append_local_pcm(&mut pcm, &final_chunk);
         assert_eq!(pcm.len(), 16000 * 120);
         assert_eq!(&pcm[pcm.len() - 160..], &[2; 160]);
-        super::append_local_pcm(&mut pcm, vec![3; 160]);
+        assert_eq!(
+            pcm.capacity(),
+            16000 * 120,
+            "PCM allocation exceeded the capture bound"
+        );
+        super::append_local_pcm(&mut pcm, &[3; 160]);
         assert_eq!(pcm.len(), 16000 * 120);
         assert_eq!(pcm.last(), Some(&2));
     }
