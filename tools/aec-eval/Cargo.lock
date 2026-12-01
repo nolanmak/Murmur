@@ -393,6 +393,7 @@ dependencies = [
 name = "fotw-stt"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "fotw-speechd-client",
  "futures-util",
  "serde",
