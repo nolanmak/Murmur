@@ -3,6 +3,7 @@
 
 import argparse
 import contextlib
+import ctypes
 import fcntl
 import hashlib
 import http.server
@@ -20,6 +21,8 @@ import sys
 import tempfile
 import time
 import urllib.request
+import wave
+from io import BytesIO
 
 from whisper_gateway import Gateway
 
@@ -214,7 +217,30 @@ class LoopbackHTTPServer(http.server.HTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 
 
-def supervise(state, binary, port, token, timeout):
+def load_music_classifier(path):
+    library = ctypes.CDLL(str(path))
+    create = library.murmur_music_create
+    create.argtypes = []
+    create.restype = ctypes.c_void_p
+    classify = library.murmur_music_classify
+    classify.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_ssize_t]
+    classify.restype = ctypes.c_int32
+    handle = create()
+    if not handle:
+        raise ValueError("macOS Sound Analysis classifier is unavailable")
+
+    # The handle lives for the lifetime of the supervisor. The gateway
+    # serializes calls and supplies canonical PCM16 WAVs.
+    def classify_wave(audio):
+        with wave.open(BytesIO(audio), "rb") as source:
+            frames = source.getnframes()
+            decision = classify(handle, source.readframes(frames), frames)
+        return {1: True, 0: False}.get(decision)
+
+    return classify_wave
+
+
+def supervise(state, binary, port, token, timeout, classifier_path=None):
     child = None
     stopping = False
     model = (state / "model.bin").resolve(strict=True)
@@ -227,9 +253,10 @@ def supervise(state, binary, port, token, timeout):
     # owned child liveness and readiness prevent adopting a public endpoint.
     engine_port = 0
     prefix = "/" + secrets.token_hex(24)
+    classifier = load_music_classifier(classifier_path) if classifier_path else None
     gateway = Gateway(port, engine_port, prefix, metadata, model_sha256,
                       lambda: bool(child and child.poll() is None and ready(engine_port, prefix)),
-                      vad=True)
+                      vad=True, music_classifier=classifier)
     port = gateway.server.server_port
     try:
         with socket.socket() as probe:
@@ -276,7 +303,8 @@ def supervise(state, binary, port, token, timeout):
         gateway.close()
         raise
     server.timeout = 0.2
-    record = {"control_port": server.server_port, "token": token, "port": port}
+    record = {"control_port": server.server_port, "token": token, "port": port,
+              "music_classifier": str(classifier_path) if classifier_path else None}
     try:
         child = subprocess.Popen(
             [
@@ -347,12 +375,14 @@ def main():
     start.add_argument("--binary", default="whisper-server")
     start.add_argument("--port", type=int)
     start.add_argument("--timeout", type=float, default=30)
+    start.add_argument("--music-classifier", type=Path, help="opt in to a local Sound Analysis gate")
     commands.add_parser("status")
     commands.add_parser("stop")
     internal = commands.add_parser("_supervise", help=argparse.SUPPRESS)
     internal.add_argument("binary")
     internal.add_argument("port", type=int)
     internal.add_argument("timeout", type=float)
+    internal.add_argument("--music-classifier", type=Path)
     args = parser.parse_args()
     state = (
         (
@@ -371,7 +401,7 @@ def main():
     if args.command == "_supervise":
         token = read_supervisor_token(sys.stdin.fileno())
         sys.stdin.close()
-        supervise(state, args.binary, args.port, token, args.timeout)
+        supervise(state, args.binary, args.port, token, args.timeout, args.music_classifier)
         return
     with (state / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -457,8 +487,11 @@ def main():
             # Checked before adopting a running instance: a refused start never
             # touches the runtime, selection or state already in place.
             selected_vad(state)
+            classifier_path = args.music_classifier.expanduser().resolve(strict=True) if args.music_classifier else None
             existing = control(record, "status")
             if existing:
+                if classifier_path and record.get("music_classifier") != str(classifier_path):
+                    raise ValueError("stop the current runtime before changing its music classifier")
                 emit({k: v for k, v in existing.items() if k != "token"})
                 return
             model = state / "model.bin"
@@ -488,6 +521,7 @@ def main():
                         "port already in use; choose --port or use external server mode"
                     ) from None
             token = secrets.token_hex(32)
+            classifier_args = ["--music-classifier", str(classifier_path)] if classifier_path else []
             supervisor = subprocess.Popen(
                 [
                     sys.executable,
@@ -500,6 +534,7 @@ def main():
                     binary,
                     str(port),
                     str(args.timeout),
+                    *classifier_args,
                 ],
                 start_new_session=True,
                 stdin=subprocess.PIPE,
