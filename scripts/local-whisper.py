@@ -578,8 +578,8 @@ def main():
                 if reason not in ("missing_model", "corrupt_model", "unsupported_model",
                                   "missing_vad_model"):
                     reason = "corrupt_vad_model"
-            public = {k: v for k, v in (result or {}).items() if k != "token"}
-            public.update(
+            status = public(result)
+            status.update(
                 {
                     "owned": bool(result),
                     "ready": bool(result and result["ready"]),
@@ -592,7 +592,7 @@ def main():
                     "selected_vad_metadata": vad,
                 }
             )
-            emit(public)
+            emit(status)
         elif args.command == "stop":
             emit({"ready": False, "stopped": stop(state, record)})
         elif args.command in ("setup", "import-model"):
