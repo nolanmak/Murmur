@@ -10,6 +10,14 @@ pub mod queue;
 pub mod speech;
 pub mod synth;
 
+#[cfg(unix)]
+mod codex;
+#[cfg(target_os = "macos")]
+mod hands_free;
+#[cfg(any(target_os = "macos", test))]
+mod reply;
+pub(crate) mod vad;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Agent {
     Codex,

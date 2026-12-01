@@ -13,7 +13,7 @@ use crate::{
     platform::macos_local_clipboard::MacLocalBoard,
 };
 use block2::RcBlock;
-use fotw_audio::{AudioPlatform, DeviceId, FormatRequest, Permission, PermissionState};
+use fotw_audio::{AudioPlatform, Permission, PermissionState};
 use muda::{Menu, MenuEvent, MenuItem};
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
 use objc2_app_kit::{
@@ -1339,18 +1339,8 @@ impl Shell {
                 let provider = speech
                     .capture_provider_with_privacy(policy.offline_all, crate::config::load)?;
                 let changes = fotw_audio::device_change::DeviceChangeSignal::new();
-                let input_changes = changes.clone();
-                let input = crate::capture::InputPreparation::new(move || {
-                    let platform = fotw_audio::platform::macos::MacOsPlatform::new();
-                    let watch = platform
-                        .watch_devices(input_changes)
-                        .map_err(|_| "Cannot monitor microphone changes; try again".to_string())?;
-                    let tap = platform
-                        .open_mic(&DeviceId::new("default"), FormatRequest::any())
-                        .map_err(|_| "No microphone available".to_string())?;
-                    Ok(crate::capture::PreparedInput::watched(tap, watch))
-                })
-                .with_fault_signal(fault.clone());
+                let input =
+                    super::macos_input::input(changes.clone()).with_fault_signal(fault.clone());
                 let outcome = crate::capture::block_on_detached(async {
                     let raw = crate::capture::run_provider_raw_with_preparation(
                         input,
