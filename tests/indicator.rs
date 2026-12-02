@@ -223,12 +223,13 @@ fn local_delivery_notice_expires_while_permission_warning_remains_independent() 
     use murmur::{
         core::Phase,
         indicator::{Indicator, Look, NOTICE_MS},
+        local_delivery::Failure,
     };
     let mut indicator = Indicator::default();
-    indicator.message(
-        "Transcript ready · clipboard format unsupported. Use Copy Last Transcript",
-        100,
-    );
+    let message = Failure::UnsupportedClipboard.recovery_message(false);
+    let notice = indicator.message(message, 100).unwrap();
+    assert!(notice.starts_with("Transcript ready"));
+    assert!(notice.contains("Copy Last Transcript"));
     assert_eq!(indicator.look(100, Phase::Idle, false, false), Look::Notice);
     assert_eq!(
         indicator.look(100 + NOTICE_MS, Phase::Idle, false, false),

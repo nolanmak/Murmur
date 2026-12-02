@@ -27,27 +27,38 @@ impl Failure {
     pub fn message(self) -> &'static str {
         match self {
             Self::NoFocusedField => "No text field found · click into a text field and try again",
-            Self::MissingTarget => "Transcript ready · choose Copy Last Transcript",
-            Self::TargetChanged => "Transcript ready · focus changed. Use Copy Last Transcript",
             Self::SecureTarget => "Choose a supported text field. Password fields are blocked",
-            Self::UnsupportedTarget => {
-                "Transcript ready · field unsupported. Use Copy Last Transcript"
-            }
-            Self::UnsupportedClipboard => {
-                "Transcript ready · clipboard format unsupported. Use Copy Last Transcript"
-            }
-            Self::ClipboardChanged => {
-                "Transcript ready · clipboard changed. Use Copy Last Transcript"
-            }
-            Self::ClipboardWriteFailed => {
-                "Transcript ready · clipboard write failed. Restore previous clipboard"
-            }
+            _ => self.recovery_message(false),
+        }
+    }
+
+    pub fn recovery_message(self, pending_restore: bool) -> &'static str {
+        macro_rules! recovery {
+            ($reason:literal) => {
+                if pending_restore {
+                    concat!(
+                        "Transcript ready · ",
+                        $reason,
+                        ". Restore previous clipboard first"
+                    )
+                } else {
+                    concat!("Transcript ready · ", $reason, ". Use Copy Last Transcript")
+                }
+            };
+        }
+        match self {
+            Self::NoFocusedField => self.message(),
+            Self::MissingTarget => recovery!("no original target"),
+            Self::TargetChanged => recovery!("focus changed"),
+            Self::SecureTarget => recovery!("password field blocked"),
+            Self::UnsupportedTarget => recovery!("field unsupported"),
+            Self::UnsupportedClipboard => recovery!("clipboard format unsupported"),
+            Self::ClipboardChanged => recovery!("clipboard changed"),
+            Self::ClipboardWriteFailed => recovery!("clipboard write failed"),
             Self::PendingRestore => {
-                "Transcript ready · Restore previous clipboard before another paste"
+                "Transcript ready · Restore previous clipboard before copying or pasting"
             }
-            Self::PasteDispatchFailed => {
-                "Transcript ready · paste not sent. Check focus; restore previous clipboard"
-            }
+            Self::PasteDispatchFailed => recovery!("paste not sent"),
         }
     }
 }
