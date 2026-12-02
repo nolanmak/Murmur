@@ -39,6 +39,41 @@ murmur agent voice status        # deepgram [MODEL] | system | speed N
 murmur audiobook paper.md        # → ~/Downloads/paper-audiobook.m4a
 ```
 
+### Hands-free Codex sessions
+
+With a Codex version that supports `codex queue` and the shared app server,
+run these commands from a terminal. The selected session must be available
+on that app server.
+
+```sh
+murmur agent sessions
+murmur agent listen SESSION_UUID
+```
+
+The session list shows UUID, status, name and working directory. Both
+commands accept `--socket /absolute/path/to/socket` for a custom local
+app-server socket. By default Murmur uses
+`app-server-control/app-server-control.sock` under `CODEX_HOME` (usually
+`~/.codex`).
+
+On macOS, wait for **Listening…**, then speak. Roughly three quarters of a
+second of quiet after speech ends the turn. Murmur transcribes with the
+configured dictation provider and queues the transcript to the selected
+UUID. The microphone closes before sending. As the reply arrives, Murmur
+speaks complete sentences in order using the configured agent voice, then
+reopens the microphone when playback ends.
+
+Press **Enter** during a reply to stop its speech, drop the remaining audio,
+and listen for a follow-up. Codex can finish its work in the session while
+Murmur listens. Type **q** then **Enter** to exit. Handle approvals and other
+interactive requests in Codex itself. Control and Control+Option dictation
+remain available through the menu-bar app.
+
+This mode needs microphone permission and a terminal. Its end-of-turn
+detector uses audio level, so background noise or long pauses can affect
+turn detection. Offline-all blocks the voice loop because the selected
+Codex session may use a hosted model.
+
 ### How long text is handled
 
 Text is split at sentence ends: 1900 characters per Deepgram request, 4000

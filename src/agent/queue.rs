@@ -92,6 +92,11 @@ impl Queue {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn is_idle(&self) -> bool {
+        *self.state.pending.lock().unwrap_or_else(|e| e.into_inner()) == 0
+    }
+
     /// Blocks until every queued reply has played or been dropped.
     pub fn idle(&self) {
         let mut pending = self.state.pending.lock().unwrap_or_else(|e| e.into_inner());

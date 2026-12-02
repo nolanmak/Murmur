@@ -2,7 +2,7 @@
 use super::{audiobook, doc_text, mcp, speech, synth};
 use std::io::Read;
 
-pub const USAGE: &str = "speak   [--speed 0.75..2] [--text TEXT] (or pipe text) reads text aloud\nmcp     Serve speak, stop_speaking, audiobook, current_time and session_history to Codex/Claude over stdio\naudiobook DOC [-o PATH]  renders a .txt/.md/.html/.rtf/.docx document to one .m4a (default ~/Downloads)\nagent   voice status|system|deepgram [MODEL]|speed N   the voice agents speak with\n\nHold Control+Option to dictate a message the agent should answer aloud.";
+pub const USAGE: &str = "speak   [--speed 0.75..2] [--text TEXT] (or pipe text) reads text aloud\nmcp     Serve speak, stop_speaking, audiobook, current_time and session_history to Codex/Claude over stdio\naudiobook DOC [-o PATH]  renders a .txt/.md/.html/.rtf/.docx document to one .m4a (default ~/Downloads)\nagent   voice status|system|deepgram [MODEL]|speed N   the voice agents speak with\n        sessions [--socket PATH]   list Codex sessions\n        listen UUID [--socket PATH]   start hands-free Codex voice\n\nHold Control+Option to dictate a message the agent should answer aloud.";
 
 pub fn main(command: &str, args: &[String]) -> Result<(), String> {
     match command {
@@ -33,7 +33,35 @@ fn agent(args: &[String]) -> Result<(), String> {
             );
             Ok(())
         }
-        _ => Err(speech::VOICE_USAGE.into()),
+        #[cfg(unix)]
+        Some("sessions") => {
+            let socket = agent_socket(&args[1..])?;
+            crate::capture::block_on_detached(super::codex::list(&socket))?
+        }
+        #[cfg(target_os = "macos")]
+        Some("listen") => {
+            let thread = args
+                .get(1)
+                .filter(|id| super::history::is_uuid(id))
+                .ok_or("Usage: murmur agent listen UUID [--socket PATH]")?;
+            let socket = agent_socket(&args[2..])?;
+            crate::capture::block_on_detached(super::hands_free::run(&socket, thread))?
+        }
+        #[cfg(not(target_os = "macos"))]
+        Some("listen") => Err("Hands-free microphone capture requires macOS".into()),
+        _ => Err(
+            "Usage: murmur agent voice … | sessions [--socket PATH] | listen UUID [--socket PATH]"
+                .into(),
+        ),
+    }
+}
+
+#[cfg(unix)]
+fn agent_socket(args: &[String]) -> Result<std::path::PathBuf, String> {
+    match args {
+        [] => super::codex::socket_path(None),
+        [flag, path] if flag == "--socket" => super::codex::socket_path(Some(path)),
+        _ => Err("Pass an optional --socket PATH".into()),
     }
 }
 

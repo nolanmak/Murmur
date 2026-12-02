@@ -98,13 +98,21 @@ impl PreparedInput {
 pub struct InputPreparation {
     prepare: Box<dyn FnOnce() -> Result<PreparedInput, String> + Send>,
     fault: Arc<AtomicBool>,
+    end_of_turn: bool,
 }
 impl InputPreparation {
     pub fn new(prepare: impl FnOnce() -> Result<PreparedInput, String> + Send + 'static) -> Self {
         Self {
             prepare: Box::new(prepare),
             fault: Arc::new(AtomicBool::new(false)),
+            end_of_turn: false,
         }
+    }
+    /// Finish on the first pause after speech, instead of waiting for key release.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn with_end_of_turn(mut self) -> Self {
+        self.end_of_turn = true;
+        self
     }
     /// Observe microphone faults separately from provider/configuration errors.
     pub fn with_fault_signal(mut self, fault: Arc<AtomicBool>) -> Self {
@@ -711,6 +719,8 @@ pub async fn run_provider_raw_with_preparation(
     changes: Arc<fotw_audio::device_change::DeviceChangeSignal>,
     profile: crate::vocabulary::Profile,
 ) -> Result<String, String> {
+    use crate::agent::vad::{Decision, Vad};
+    let mut vad = input.end_of_turn.then(Vad::default);
     let fault = input.fault.clone();
     profile.validate()?;
     if control.load(Ordering::Acquire) != 0 {
@@ -964,6 +974,16 @@ pub async fn run_provider_raw_with_preparation(
                while let Ok(sample)=consumer.pop(){captured.push(sample);}
                if !captured.is_empty(){last_frame=tokio::time::Instant::now();}
                let samples=converter.process(&captured,finishing)?;
+               if !finishing && let Some(vad) = &mut vad {
+                match vad.observe(&samples) {
+                    Decision::Listen => {}
+                    Decision::Finish => {
+                        // A simultaneous cancellation always wins over VAD.
+                        let _ = control.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire);
+                    }
+                    Decision::NoSpeech => return Ok(String::new()),
+                }
+               }
                if !samples.is_empty() && let Some(sender)=&sender {
                 sender.try_send(Downmixer::to_i16(&samples)).map_err(|_|"Transcription cannot keep up; no text inserted")?;
                }
