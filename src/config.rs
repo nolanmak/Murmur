@@ -1,5 +1,7 @@
 //! Read-only credential resolution. Dotenv is parsed, never sourced by a shell.
-use fotw_secrets::{KeyStore, OsKeyStore, Provider, SecretKey, SecretString};
+use fotw_secrets::SecretString;
+#[cfg(not(target_os = "linux"))]
+use fotw_secrets::{KeyStore, OsKeyStore, Provider, SecretKey};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -57,6 +59,100 @@ pub fn bundle_env(executable: &Path) -> Option<PathBuf> {
         .join(".env");
     path.is_file().then_some(path)
 }
+#[cfg(target_os = "linux")]
+pub fn load() -> Result<Credentials, String> {
+    let (key, source) = linux_credential("DEEPGRAM_API_KEY")?
+        .ok_or("No Deepgram key. Configure DEEPGRAM_API_KEY or the Murmur .env file.")?;
+    if !key.expose().bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err("Invalid Deepgram key; value withheld".into());
+    }
+    Ok(Credentials { key, source })
+}
+
+#[cfg(target_os = "linux")]
+fn linux_credential(name: &str) -> Result<Option<(SecretString, &'static str)>, String> {
+    use rustix::fs::{Mode, OFlags, open};
+    use std::{fs::File, io::Read, os::unix::fs::MetadataExt};
+
+    if let Some(value) = std::env::var_os(name).filter(|value| !value.is_empty()) {
+        let value = value
+            .into_string()
+            .map_err(|_| "Invalid credential encoding")?;
+        if !value.trim().is_empty() {
+            return Ok(Some((SecretString::new(value), "environment")));
+        }
+    }
+
+    let explicit = std::env::var_os("FOTW_ENV_FILE").filter(|path| !path.is_empty());
+    let path = match &explicit {
+        Some(path) => PathBuf::from(path),
+        None => settings_dir()?.join(".env"),
+    };
+    // Open once and check the actual descriptor before parsing. A FIFO must
+    // never block startup and a symlink must never redirect credential reads.
+    let fd = match open(
+        &path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::NOENT) if explicit.is_none() => return Ok(None),
+        Err(_) => return Err("Cannot read the configured .env file".into()),
+    };
+    let file = File::from(fd);
+    let metadata = file
+        .metadata()
+        .map_err(|_| "Cannot inspect the configured .env file")?;
+    if !metadata.is_file()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || !matches!(metadata.mode() & 0o7777, 0o400 | 0o600)
+    {
+        return Err(
+            "The .env file must be a regular file owned by you with mode 0600 or 0400".into(),
+        );
+    }
+    const MAX_ENV_BYTES: u64 = 256 * 1024;
+    let mut contents = Vec::new();
+    file.take(MAX_ENV_BYTES + 1)
+        .read_to_end(&mut contents)
+        .map_err(|_| "Cannot read the configured .env file")?;
+    if contents.len() as u64 > MAX_ENV_BYTES {
+        return Err("The .env file exceeds 256 KiB".into());
+    }
+    let mut value = None;
+    for entry in dotenvy::from_read_iter(contents.as_slice()) {
+        let (key, entry_value) = entry.map_err(|_| "Invalid .env syntax; values withheld")?;
+        if key == name {
+            value = Some(entry_value);
+        }
+    }
+    Ok(value
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| (SecretString::new(value), "dotenv")))
+}
+
+pub(crate) fn settings_dir() -> Result<PathBuf, String> {
+    #[cfg(target_os = "linux")]
+    if let Some(path) = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        return Ok(path.join("murmur"));
+    }
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .ok_or("Cannot locate home directory")?;
+    #[cfg(target_os = "linux")]
+    {
+        Ok(PathBuf::from(home).join(".config/murmur"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(PathBuf::from(home).join("Library/Application Support/Murmur"))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn load() -> Result<Credentials, String> {
     let vars: HashMap<String, String> = std::env::vars().collect();
     let path = vars
@@ -112,6 +208,14 @@ pub fn resolve_named(
     Err("Cleanup credential unavailable; raw transcript retained".into())
 }
 /// Called only after explicit cleanup/privacy/snippet admission.
+#[cfg(target_os = "linux")]
+pub fn load_named(name: &str) -> Result<SecretString, String> {
+    linux_credential(name)?
+        .map(|(key, _)| key)
+        .ok_or_else(|| "Cleanup credential unavailable; raw transcript retained".into())
+}
+
+#[cfg(not(target_os = "linux"))]
 pub fn load_named(name: &str) -> Result<SecretString, String> {
     let mut vars = HashMap::new();
     if let Ok(value) = std::env::var(name) {

@@ -8,6 +8,7 @@ fn murmur(args: &[&str], stdin: &str, home: &std::path::Path) -> std::process::O
     let mut child = Command::new(env!("CARGO_BIN_EXE_murmur"))
         .args(args)
         .env("HOME", home)
+        .env_remove("XDG_CONFIG_HOME")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -85,7 +86,7 @@ fn audiobook_refuses_bad_input_before_any_synthesis() {
 }
 
 #[test]
-fn agent_voice_settings_are_saved_under_application_support() {
+fn agent_voice_settings_are_saved_in_the_platform_config_directory() {
     let home = tempfile::tempdir().unwrap();
     let out = murmur(&["agent", "voice", "system"], "", home.path());
     assert!(
@@ -94,11 +95,12 @@ fn agent_voice_settings_are_saved_under_application_support() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(String::from_utf8_lossy(&out.stdout).contains("system"));
-    let saved = std::fs::read_to_string(
-        home.path()
-            .join("Library/Application Support/Murmur/agent-voice.json"),
-    )
-    .unwrap();
+    let relative = if cfg!(target_os = "linux") {
+        ".config/murmur/agent-voice.json"
+    } else {
+        "Library/Application Support/Murmur/agent-voice.json"
+    };
+    let saved = std::fs::read_to_string(home.path().join(relative)).unwrap();
     assert!(saved.contains("\"system\""));
 }
 
