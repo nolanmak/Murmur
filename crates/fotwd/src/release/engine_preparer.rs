@@ -50,6 +50,8 @@ fn engine_id_for(engine: &Engine) -> String {
         ),
         Engine::ClaudeCli { .. } => "claude-cli:default".to_owned(),
         Engine::Codex { .. } => "codex-cli:default".to_owned(),
+        #[cfg(target_os = "macos")]
+        Engine::Local { adapter, .. } => format!("local:{}", adapter.binding_id()),
     }
 }
 

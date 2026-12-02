@@ -40,6 +40,9 @@ pub async fn run(
     engine: &crate::engine::Engine,
     input: &PrepareInput,
 ) -> Result<Cut, PrepareError> {
+    if engine.is_local() {
+        return Err(PrepareError::PolicyRefused);
+    }
     let model = Preset::Balanced
         .prose_model()
         .ok_or(PrepareError::ModelFailed)?;

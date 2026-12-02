@@ -260,6 +260,14 @@ pub enum Engine {
         /// Policy generation selected by the resolver; `None` for injected engines.
         settings_version: Option<fotw_store::SettingVersion>,
     },
+    /// An admitted owned runtime with its captured destination revision.
+    #[cfg(target_os = "macos")]
+    Local {
+        /// The verified process serving this model and runtime binding.
+        adapter: std::sync::Arc<crate::local_summary::LocalAdapter>,
+        /// The policy revision observed when the runtime was selected.
+        settings_version: fotw_store::SettingVersion,
+    },
 }
 
 impl std::fmt::Debug for Engine {
@@ -267,6 +275,8 @@ impl std::fmt::Debug for Engine {
         // Never the key. §10's never-log rule does not stop at log files.
         match self {
             Self::Anthropic { .. } => f.write_str("Engine::Anthropic(<redacted>)"),
+            #[cfg(target_os = "macos")]
+            Self::Local { .. } => f.write_str("Engine::Local"),
             Self::ClaudeCli { binary, .. } => {
                 f.debug_tuple("Engine::ClaudeCli").field(binary).finish()
             }
@@ -287,8 +297,22 @@ impl Engine {
             | Self::Codex {
                 settings_version, ..
             } => settings_version.as_ref(),
+            #[cfg(target_os = "macos")]
+            Self::Local {
+                settings_version, ..
+            } => Some(settings_version),
         }
     }
+
+    /// Whether this engine runs an owned local model.
+    pub(crate) fn is_local(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if matches!(self, Self::Local { .. }) {
+            return true;
+        }
+        false
+    }
+
     /// The binary this engine runs, for the CLI engines.
     ///
     /// `None` for the API engine, which runs no subprocess. Exists so a status
@@ -298,6 +322,8 @@ impl Engine {
     pub fn binary(&self) -> Option<&std::path::Path> {
         match self {
             Self::Anthropic { .. } => None,
+            #[cfg(target_os = "macos")]
+            Self::Local { .. } => None,
             Self::ClaudeCli { binary, .. } | Self::Codex { binary, .. } => Some(binary),
         }
     }
@@ -337,6 +363,8 @@ impl EngineResolution {
                 format!("claude-cli {}", binary.display())
             }
             Self::Engine(Engine::Codex { binary, .. }) => format!("codex-cli {}", binary.display()),
+            #[cfg(target_os = "macos")]
+            Self::Engine(Engine::Local { .. }) => "local".to_owned(),
             Self::NoneConfigured => "none".to_owned(),
             Self::Unresolvable { configured } => format!("unresolvable ({configured})"),
         }

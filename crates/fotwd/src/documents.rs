@@ -4,7 +4,7 @@
 use fotw_secrets::KeyStore;
 use fotw_store::Db;
 use fotw_summarize::{
-    Preset,
+    LlmAdapter, Preset,
     adapter::{DocumentPayload, LlmRequest},
     capabilities::CacheTtl,
     document::TranscriptDocument,
@@ -451,7 +451,7 @@ async fn generate(
     let transport = Arc::new(crate::transport::AllowlistedTransport::new());
     let adapters = crate::summarize::engine_adapters(engine, &transport, model, model, DEADLINE);
     let guarded = GuardedAdapter::new(adapters.prose.as_ref(), check);
-    generate_with(&guarded, input, prefs, &adapters.model).await
+    generate_with(&guarded, input, prefs, guarded.model_id()).await
 }
 
 async fn generate_with(
@@ -462,6 +462,11 @@ async fn generate_with(
 ) -> Result<SharingDocument, String> {
     tokio::time::timeout(DEADLINE, async {
         let mut req = request(input, prefs, model);
+        let caps = adapter.capabilities();
+        req.max_output_tokens = req.max_output_tokens.min(caps.max_output_tokens);
+        if let Some(document) = &mut req.document {
+            document.cache_ttl = caps.clamp_ttl(document.cache_ttl);
+        }
         let first = complete_document(adapter, &req).await?;
         match decode(&first, input) {
             Ok(doc) => Ok(doc),

@@ -150,6 +150,18 @@ pub fn validate(
     document: &TranscriptDocument,
     config: &ValidatorConfig,
 ) -> ValidationReport {
+    validate_scoped(extraction, document, config, None)
+}
+
+pub(crate) fn validate_scoped(
+    extraction: &Extraction,
+    document: &TranscriptDocument,
+    config: &ValidatorConfig,
+    allowed: Option<&[usize]>,
+) -> ValidationReport {
+    let segment_exists = |id| {
+        document.segment(id).is_some() && allowed.is_none_or(|ids| ids.binary_search(&id).is_ok())
+    };
     let mut report = ValidationReport {
         extraction: Extraction::default(),
         dropped: Vec::new(),
@@ -164,7 +176,7 @@ pub fn validate(
             &item.text,
             &item.evidence_segment_ids,
             &item.evidence_quote,
-            document,
+            (document, &segment_exists),
         ) else {
             continue;
         };
@@ -195,7 +207,7 @@ pub fn validate(
                 &item.text,
                 &item.evidence_segment_ids,
                 &item.evidence_quote,
-                document,
+                (document, &segment_exists),
             )
             .is_some()
         {
@@ -210,7 +222,7 @@ pub fn validate(
             &item.text,
             &item.evidence_segment_ids,
             &item.evidence_quote,
-            document,
+            (document, &segment_exists),
         ) else {
             continue;
         };
@@ -235,7 +247,7 @@ pub fn validate(
                 &item.text,
                 &item.evidence_segment_ids,
                 &item.evidence_quote,
-                document,
+                (document, &segment_exists),
             )
             .is_some()
         {
@@ -246,7 +258,7 @@ pub fn validate(
     for topic in &extraction.topics {
         // A topic carries no quote, only a start id -- but an id that does not
         // resolve cannot be placed on the scrubber, so rule 1 still applies.
-        if document.segment(topic.start_segment_id).is_some() {
+        if segment_exists(topic.start_segment_id) {
             report.extraction.topics.push(topic.clone());
         } else {
             report.dropped.push(DroppedItem {
@@ -268,8 +280,9 @@ impl ValidationReport {
         text: &str,
         ids: &[usize],
         quote: &str,
-        document: &TranscriptDocument,
+        source: (&TranscriptDocument, &dyn Fn(usize) -> bool),
     ) -> Option<CitedSegments> {
+        let (document, segment_exists) = source;
         let mut drop = |reason| {
             self.dropped.push(DroppedItem {
                 kind,
@@ -283,7 +296,7 @@ impl ValidationReport {
             return drop(DropReason::NoEvidence);
         }
         for &id in ids {
-            if document.segment(id).is_none() {
+            if !segment_exists(id) {
                 return drop(DropReason::UnknownSegmentId(id));
             }
         }
@@ -293,7 +306,8 @@ impl ValidationReport {
         };
 
         let normalized = normalize(&concatenated);
-        if !normalized.contains(&normalize(quote)) {
+        let quote = normalize(quote);
+        if quote.is_empty() || !normalized.contains(&quote) {
             return drop(DropReason::QuoteNotInCitedSegments);
         }
 

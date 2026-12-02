@@ -71,6 +71,9 @@ pub async fn run(
     retained: &[usize],
     payload: &Payload,
 ) -> Result<Vec<Finding>, PrepareError> {
+    if engine.is_local() {
+        return Err(PrepareError::PolicyRefused);
+    }
     let model = Preset::Balanced
         .prose_model()
         .ok_or(PrepareError::ModelFailed)?;
