@@ -1,5 +1,7 @@
 #[cfg(target_os = "macos")]
 fn main() {
+    use std::cell::Cell;
+
     use murmur::{
         local_clipboard::{Board, Failure, Lease},
         platform::macos_local_clipboard::MacLocalBoard,
@@ -20,14 +22,23 @@ fn main() {
         [ProtocolObject::from_ref(&*a), ProtocolObject::from_ref(&*b)];
     assert!(board.writeObjects(&NSArray::from_slice(&refs)));
     let main = objc2::MainThreadMarker::new().expect("native test on main thread");
-    let mut adapter = MacLocalBoard::new(board.clone(), main, || true);
+    let dispatches = Cell::new(0);
+    let mut adapter = MacLocalBoard::new(board.clone(), main, || {
+        if dispatches.get() == 0 {
+            assert_eq!(board.stringForType(&plain).unwrap().to_string(), "Café 👋");
+        }
+        dispatches.set(dispatches.get() + 1);
+        true
+    });
     let before = adapter.snapshot().unwrap();
     assert_eq!(before.items.len(), 2);
     assert!(before.items[0].formats.len() >= 2);
     let mut lease = Lease::default();
     lease.send(&mut adapter, "Café 👋").unwrap();
+    assert_eq!(dispatches.get(), 1);
     assert_eq!(board.stringForType(&plain).unwrap().to_string(), "Café 👋");
     lease.restore(&mut adapter).unwrap();
+    assert_eq!(dispatches.get(), 1);
     let after = adapter.snapshot().unwrap();
     assert!(before.items == after.items);
     assert_eq!(board.pasteboardItems().unwrap().len(), 2);
