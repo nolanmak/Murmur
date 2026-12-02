@@ -11,6 +11,8 @@ type Installer = dyn Fn(&Path, &str, Source, &Control, &mut dyn FnMut(Progress))
 /// No database handle, model inference or credential access.
 pub struct DashboardModels {
     root: PathBuf,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    summary_catalog: Option<Arc<crate::local_summary::catalog::Catalog>>,
     run: Arc<Installer>,
     job: Mutex<Option<Arc<OwnedJob>>>,
 }
@@ -43,7 +45,11 @@ impl OwnedJob {
             match result {
                 Ok(_) => {
                     status.phase = Phase::Verified;
-                    status.message = Some("Model file verified. Choose it in Transcription and save; native readiness is checked before recording.".into());
+                    status.message = Some(if status.summary {
+                        "Summary package verified. On-device summaries require runtime qualification before use."
+                    } else {
+                        "Model file verified. Choose it in Transcription and save; native readiness is checked before recording."
+                    }.into());
                 }
                 Err(error) => {
                     status.phase = Phase::Failed;
@@ -68,11 +74,101 @@ impl DashboardModels {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            summary_catalog: crate::local_summary::catalog::Catalog::bundled()
+                .ok()
+                .map(Arc::new),
             run: Arc::new(|root, name, source, control, progress| {
                 model_setup::install(root, name, source, control, progress)
             }),
             job: Mutex::new(None),
         }
+    }
+
+    fn start_job(
+        &self,
+        name: String,
+        total: u64,
+        summary: bool,
+        run: impl FnOnce(&OwnedJob) -> Result<PathBuf, String> + Send + 'static,
+    ) -> Result<Status, String> {
+        let mut slot = lock(&self.job);
+        let previous = slot
+            .as_ref()
+            .map(|job| lock(&job.status).clone())
+            .unwrap_or_default();
+        if previous.worker_running {
+            return Err(
+                "Model setup still owns this job. Cancel or wait, then refresh before retrying."
+                    .into(),
+            );
+        }
+        let id = fotw_store::new_id();
+        let job = Arc::new(OwnedJob {
+            status: Mutex::new(Job {
+                id,
+                model: Some(name),
+                summary,
+                phase: Phase::Checking,
+                bytes: 0,
+                total,
+                worker_running: true,
+                message: None,
+            }),
+            control: Control::default(),
+        });
+        *slot = Some(job.clone());
+        let worker = job.clone();
+        let spawned = std::thread::Builder::new()
+            .name("model-setup".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run(&worker)
+                }))
+                .unwrap_or_else(|_| Err("Model setup ended unexpectedly. Refresh and verify the installed file before retrying.".into()));
+                // Includes source destruction and lease release, even on unwind.
+                worker.finish(result);
+            });
+        if spawned.is_err() {
+            let mut s = lock(&job.status);
+            s.worker_running = false;
+            s.phase = Phase::Failed;
+            s.message = Some("Could not start the setup worker. Refresh to retry.".into());
+        }
+        drop(slot);
+        Ok(self.read())
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn start_summary(&self, model: String, bundle_sha256: &str) -> Result<Status, String> {
+        use crate::local_summary::provision::{self, Phase as SummaryPhase};
+        let catalog = self
+            .summary_catalog
+            .clone()
+            .ok_or("Local summary catalog is unavailable.")?;
+        let plan = provision::download_plan(&catalog, &model, &self.root)?;
+        if plan.bundle_sha256 != bundle_sha256 {
+            return Err(
+                "The summary package changed. Refresh and review the current package.".into(),
+            );
+        }
+        let root = self.root.clone();
+        self.start_job(model.clone(), plan.download_bytes, true, move |job| {
+            provision::install_explicit(&catalog, &model, &root, &job.control, &mut |p| {
+                job.report(Progress {
+                    phase: match p.phase {
+                        SummaryPhase::Checking => model_setup::Phase::Checking,
+                        SummaryPhase::Downloading => model_setup::Phase::Transferring,
+                        SummaryPhase::Verifying
+                        | SummaryPhase::Unpacking
+                        | SummaryPhase::Publishing => model_setup::Phase::Verifying,
+                        SummaryPhase::Installed => model_setup::Phase::Verified,
+                    },
+                    bytes: p.completed,
+                    total: p.total,
+                });
+            })
+        })
     }
 }
 impl Drop for DashboardModels {
@@ -128,9 +224,41 @@ impl ModelSetupControl for DashboardModels {
                     }),
             )
             .collect();
-        Status { models, job }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let summary_models = self
+            .summary_catalog
+            .iter()
+            .flat_map(|catalog| {
+                catalog.models().iter().filter_map(|model| {
+                    crate::local_summary::provision::download_plan(catalog, &model.id, &self.root)
+                        .ok()
+                })
+            })
+            .collect();
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        let summary_models = Vec::new();
+        Status {
+            models,
+            summary_models,
+            job,
+        }
     }
     fn start(&self, request: Request) -> Result<Status, String> {
+        if let Request::SummaryDownload {
+            model,
+            bundle_sha256,
+        } = request
+        {
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            return self.start_summary(model, &bundle_sha256);
+            #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+            {
+                let _ = bundle_sha256;
+                return Err(format!(
+                    "Local summary model {model} is unavailable on this platform."
+                ));
+            }
+        }
         let (name, total) = if let Some(model) = crate::speechd::helper_model(request.model()) {
             (model.id, model.bytes)
         } else {
@@ -140,6 +268,7 @@ impl ModelSetupControl for DashboardModels {
         };
         let source = match request {
             Request::Download { .. } => Source::Download,
+            Request::SummaryDownload { .. } => unreachable!("summary setup handled above"),
             Request::Import { path, .. } => {
                 let path = path.trim();
                 if path.len() > 4096
@@ -153,53 +282,12 @@ impl ModelSetupControl for DashboardModels {
                 Source::Import(PathBuf::from(path))
             }
         };
-        let mut slot = lock(&self.job);
-        let previous = slot
-            .as_ref()
-            .map(|job| lock(&job.status).clone())
-            .unwrap_or_default();
-        if previous.worker_running {
-            return Err(
-                "Model setup still owns this job. Cancel or wait, then refresh before retrying."
-                    .into(),
-            );
-        }
-        let id = fotw_store::new_id();
-        let job = Arc::new(OwnedJob {
-            status: Mutex::new(Job {
-                id,
-                model: Some(name.into()),
-                phase: Phase::Checking,
-                bytes: 0,
-                total,
-                worker_running: true,
-                message: None,
-            }),
-            control: Control::default(),
-        });
-        *slot = Some(job.clone());
-        let worker = job.clone();
         let root = self.root.clone();
         let run = self.run.clone();
         let name = name.to_owned();
-        let spawned = std::thread::Builder::new()
-            .name("model-setup".into())
-            .spawn(move || {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run(&root, &name, source, &worker.control, &mut |progress| worker.report(progress))
-                }))
-                .unwrap_or_else(|_| Err("Model setup ended unexpectedly. Refresh and verify the installed file before retrying.".into()));
-                // Includes source destruction and lease release, even on unwind.
-                worker.finish(result);
-            });
-        if spawned.is_err() {
-            let mut s = lock(&job.status);
-            s.worker_running = false;
-            s.phase = Phase::Failed;
-            s.message = Some("Could not start the setup worker. Refresh to retry.".into());
-        }
-        drop(slot);
-        Ok(self.read())
+        self.start_job(name.clone(), total, false, move |job| {
+            run(&root, &name, source, &job.control, &mut |p| job.report(p))
+        })
     }
     fn cancel(&self, job_id: &str) -> Result<Status, String> {
         let slot = lock(&self.job);
@@ -228,6 +316,26 @@ impl ModelSetupControl for DashboardModels {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn local_summary_plan_reads_and_stale_downloads_leave_the_cache_untouched() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("unused");
+        let control = DashboardModels::new(root.clone());
+        let status = control.read();
+        let plan = status.summary_models.first().expect("bundled summary plan");
+        assert!(plan.destination.starts_with(&root));
+        assert!(plan.required_free_bytes > plan.download_bytes);
+        let result = control.start(Request::SummaryDownload {
+            model: plan.model_id.clone(),
+            bundle_sha256: "0".repeat(64),
+        });
+        assert!(result.unwrap_err().contains("package changed"));
+        assert!(!root.exists());
+        assert!(!control.read().job.worker_running);
+    }
+
     fn wait(c: &DashboardModels, phase: Phase) -> Status {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {

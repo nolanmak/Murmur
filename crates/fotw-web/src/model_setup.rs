@@ -50,6 +50,9 @@ pub struct Job {
     pub id: String,
     /// Catalog name for this job.
     pub model: Option<String>,
+    /// Whether the job provisions a summary package.
+    #[serde(default)]
+    pub summary: bool,
     /// Current work stage.
     pub phase: Phase,
     /// Actual bytes transferred or verified.
@@ -66,6 +69,7 @@ impl Default for Job {
         Self {
             id: String::new(),
             model: None,
+            summary: false,
             phase: Phase::Idle,
             bytes: 0,
             total: 0,
@@ -74,11 +78,41 @@ impl Default for Job {
         }
     }
 }
+/// Metadata for a Download confirmation. Computing a plan performs no I/O.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SummaryPackage {
+    /// Pinned catalog model selection.
+    pub model_id: String,
+    /// Content identity used to fence a stale Download confirmation.
+    pub bundle_sha256: String,
+    /// User-facing model label.
+    pub model: String,
+    /// Weight quantization.
+    pub quantization: String,
+    /// Model license.
+    pub model_license: String,
+    /// Pinned llama.cpp release tag.
+    pub runtime_version: String,
+    /// Runtime license.
+    pub runtime_license: String,
+    /// Exact public URLs for the runtime archive and model artifacts.
+    pub sources: Vec<String>,
+    /// Total bytes for a fresh download.
+    pub download_bytes: u64,
+    /// Free space required for a fresh download including unpack and reserve.
+    pub required_free_bytes: u64,
+    /// Final verified package path.
+    pub destination: std::path::PathBuf,
+}
+
 /// Catalog plus the current or most recent job.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Status {
     /// Known pinned artifacts with lightweight file availability.
     pub models: Vec<Model>,
+    /// Public local-summary package plans supported on this platform.
+    #[serde(default)]
+    pub summary_models: Vec<SummaryPackage>,
     /// Current daemon-owned job, including terminal outcomes.
     pub job: Job,
 }
@@ -90,6 +124,14 @@ pub enum Request {
     Download {
         /// Known catalog name.
         model: String,
+    },
+    /// Explicitly download the pinned summary model and its owned runtime.
+    #[serde(rename = "summary_download")]
+    SummaryDownload {
+        /// Known local-summary model ID.
+        model: String,
+        /// Exact package previewed when the user clicked Download.
+        bundle_sha256: String,
     },
     /// Copy and verify bytes already available locally.
     Import {
@@ -103,7 +145,9 @@ impl Request {
     /// Requested catalog name; validation belongs to the daemon.
     pub fn model(&self) -> &str {
         match self {
-            Self::Download { model } | Self::Import { model, .. } => model,
+            Self::Download { model }
+            | Self::SummaryDownload { model, .. }
+            | Self::Import { model, .. } => model,
         }
     }
 }

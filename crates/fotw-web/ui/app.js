@@ -2463,6 +2463,8 @@ async function main() {
   const modelSetup = document.getElementById("model-setup-mount");
   if (modelSetup && typeof FOTWCleanup !== "undefined") FOTWCleanup.settings(modelSetup.parentNode, api);
   if (modelSetup && typeof FOTWModels !== "undefined") FOTWModels.mount(modelSetup, api);
+  const summaryModelSetup = document.getElementById("summary-model-setup-mount");
+  if (summaryModelSetup && typeof FOTWModels !== "undefined") FOTWModels.mount(summaryModelSetup, api, true);
   const settingsPanel = document.getElementById("settings-panel");
   if (settingsPanel && typeof FOTWCalendar !== "undefined") FOTWCalendar.settings(settingsPanel, api);
   if (settingsPanel && typeof FOTWRelease !== "undefined") FOTWRelease.settings(settingsPanel, api);
