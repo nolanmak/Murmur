@@ -17,6 +17,10 @@ fn main() {
                 "Murmur — desktop dictation\n\n{desktop_help}\ndoctor  Report provider configuration without printing secrets\nspeech  Select parakeet, whisper [URL], local [URL], streaming, deepgram or fallback [parakeet|whisper] [URL];\n        speech install-parakeet [--parakeet-from DIR] [--vad-from DIR] installs the Parakeet model;\n        speech install-streaming [--from DIR] installs the streaming (Nemotron 3.5) model\nlanguage CODE  Select an explicit transcription language (default en)\nvocabulary  Import/export/validate a versioned vocabulary profile\ncleanup  Configure a provider, then explicitly turn text cleanup on/off\nprivacy  Choose offline-all (local speech, no cleanup) or configured providers\n{}{desktop_controls}",
                 murmur::agent::cli::USAGE
             );
+            #[cfg(target_os = "linux")]
+            println!(
+                "x11-insert gui|terminal  Deliver a finalized transcript over the X11 JSON protocol"
+            );
             Ok(())
         }
         "speech" => configure_speech(),
@@ -31,6 +35,8 @@ fn main() {
         }
         #[cfg(target_os = "macos")]
         "review-preview" => murmur::platform::macos::preview_remote_review(),
+        #[cfg(target_os = "linux")]
+        "x11-insert" => x11_insert(),
         "run" => {
             #[cfg(target_os = "macos")]
             {
@@ -295,4 +301,19 @@ fn install_streaming(args: &[String]) -> Result<(), String> {
         "If Murmur is running with this model already loaded, restart it to use the new copy."
     );
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn x11_insert() -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    let mut args = std::env::args_os().skip(2);
+    let profile = args.next().ok_or("Usage: murmur x11-insert gui|terminal")?;
+    if args.next().is_some() || (profile != "gui" && profile != "terminal") {
+        return Err("Usage: murmur x11-insert gui|terminal".into());
+    }
+    let error = std::process::Command::new("python3")
+        .args(["-I", "-c", include_str!("platform/x11_insertion.py")])
+        .arg(profile)
+        .exec();
+    Err(format!("Could not start the X11 delivery adapter: {error}"))
 }
