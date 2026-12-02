@@ -124,3 +124,6 @@ transcription. Reset one permission at a time with
 
 The automated suite does not exercise native prompts, System Settings, or live
 TCC changes.
+
+See [Linux desktop release acceptance](linux-acceptance.md) for the native
+Linux evidence matrix and opt-in gates.
