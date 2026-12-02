@@ -359,9 +359,8 @@ impl WhisperRecognizer {
             })?;
             let start_ms = centiseconds_to_ms(segment.start_timestamp());
             let end_ms = centiseconds_to_ms(segment.end_timestamp());
-            // Stock phrases and bare labels over audio the model doubted was
-            // speech — unless the gate heard speech there: silenced stretches
-            // raise the doubt of every segment in the window.
+            // Gate overlap can help distinguish a bare sound label from
+            // a spoken answer. Stock phrases use the decoder's own score.
             let heard = speech.is_some_and(|regions| overlaps_speech(start_ms, end_ms, regions));
             if should_drop(&text, segment.no_speech_probability(), heard) {
                 continue;
