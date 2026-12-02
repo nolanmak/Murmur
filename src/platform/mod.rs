@@ -1,3 +1,6 @@
+#[cfg(any(target_os = "linux", all(target_os = "macos", test)))]
+pub mod linux;
+
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(target_os = "macos")]

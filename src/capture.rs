@@ -828,6 +828,9 @@ pub async fn run_provider_raw_with_preparation(
         if control.load(Ordering::Acquire) == 2 { return Err("Cancelled".into()); }
         if let Some(error) = observed_device_failure(&changes, &fault) { return Err(error.into()); }
         if let Some(error) = audio_failure(&failed) { return Err(error.into()); }
+        if control.load(Ordering::Acquire) == 1 && !receiving.load(Ordering::Acquire) {
+            return Err("Dictation ended before microphone was ready; try again".into());
+        }
     let mut converter = CaptureConverter::new(format).inspect_err(|_| fault.store(true, Ordering::Release))?;
     // Ten seconds of 10 ms chunks covers the bounded eight-second TLS handshake.
     // The previous 320 ms queue overflowed before a live connection could open.
@@ -951,6 +954,9 @@ pub async fn run_provider_raw_with_preparation(
                    return Err("Microphone stopped delivering audio; no text inserted".into());
                }
                if control.load(Ordering::Acquire)==1 || started.elapsed()>=Duration::from_secs(120) {
+                if !receiving.load(Ordering::Acquire) {
+                    return Err("Dictation ended before microphone was ready; try again".into());
+                }
                 // Time spent closing the microphone spends the same cloud-final budget.
                 released.get_or_init(tokio::time::Instant::now);
                 guard.close(&control).await?;
@@ -1140,6 +1146,33 @@ fn device_failure(changes: &fotw_audio::device_change::DeviceChangeSignal) -> Op
 
 #[cfg(test)]
 mod local_buffer_tests {
+    #[test]
+    fn microphone_ring_overflow_latches_a_fault_without_growing() {
+        use super::*;
+        let (producer, consumer) = RingBuffer::new(2);
+        let failed = Arc::new(AtomicU8::new(0));
+        let fault = Arc::new(AtomicBool::new(false));
+        let mut sink = Sink {
+            producer,
+            failed: failed.clone(),
+            receiving: Arc::default(),
+            fault: fault.clone(),
+            delivered: 0,
+        };
+        sink.on_frames(
+            &[0.1, 0.2, 0.3],
+            CaptureTimestamp::new(0, 0),
+            FrameFlags::empty(),
+        );
+        sink.on_frames(&[0.4], CaptureTimestamp::new(3, 0), FrameFlags::empty());
+        assert_eq!(consumer.slots(), 2);
+        assert!(fault.load(Ordering::Acquire));
+        assert_eq!(
+            audio_failure(&failed),
+            Some("Audio buffer overflow; no text inserted")
+        );
+    }
+
     #[test]
     fn stereo_conversion_preserves_frames_split_across_ring_drains() {
         use super::*;

@@ -7,7 +7,17 @@ fn main() {
                 "Murmur — macOS hold-Control dictation\n\nrun     Launch the menu-bar app (use the .app bundle)\ndoctor  Report provider configuration without printing secrets\nspeech  Select parakeet, whisper [URL], local [URL], streaming, deepgram or fallback [parakeet|whisper] [URL];\n        speech install-parakeet [--parakeet-from DIR] [--vad-from DIR] installs the Parakeet model;\n        speech install-streaming [--from DIR] installs the streaming (Nemotron 3.5) model\nlanguage CODE  Select an explicit transcription language (default en)\nvocabulary  Import/export/validate a versioned vocabulary profile\ncleanup  Configure a provider, then explicitly turn text cleanup on/off\nprivacy  Choose offline-all (local speech, no cleanup) or configured providers\n{}\n\nHold Control to dictate; release to insert; Esc cancels.\nRun scripts/build-app.sh and launch the resulting .app for capture.",
                 murmur::agent::cli::USAGE
             );
+            #[cfg(target_os = "linux")]
+            println!(
+                "\nLinux PipeWire preview:\n  microphones               List available microphone source names\n  dictate [--source NAME]   Start dictation; Enter stops, cancel or Ctrl-C cancels"
+            );
             Ok(())
+        }
+        #[cfg(target_os = "linux")]
+        "microphones" if std::env::args().len() == 2 => murmur::platform::linux::microphones(),
+        #[cfg(target_os = "linux")]
+        "dictate" => {
+            murmur::platform::linux::dictate(&std::env::args().skip(2).collect::<Vec<_>>())
         }
         "speech" => configure_speech(),
         "cleanup" => configure_cleanup(false),

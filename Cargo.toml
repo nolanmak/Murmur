@@ -29,7 +29,7 @@ fotw-audio = { git = "https://github.com/nolanmak/FlyOnTheWall", rev = "b77e2b5c
 fotw-stt = { git = "https://github.com/nolanmak/FlyOnTheWall", rev = "b77e2b5c5ec8bc698117d457ae89aa88f3b4ba0c" }
 fotw-secrets = { git = "https://github.com/nolanmak/FlyOnTheWall", rev = "b77e2b5c5ec8bc698117d457ae89aa88f3b4ba0c" }
 fotw-speechd-client = { git = "https://github.com/nolanmak/FlyOnTheWall", rev = "b77e2b5c5ec8bc698117d457ae89aa88f3b4ba0c" }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

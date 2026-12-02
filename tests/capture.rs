@@ -2329,3 +2329,88 @@ async fn deepgram_text_is_never_locally_corrected() {
     server.await.unwrap();
     assert_eq!(raw, "Install Fluid Audio with kubectal.");
 }
+
+#[tokio::test]
+async fn release_without_frames_does_not_finalize_silence() {
+    let (tap, control, _, stopped) = fixture(48000, 0);
+    struct SilentStart {
+        tap: Box<dyn AudioTap>,
+        control: Arc<AtomicU8>,
+    }
+    impl AudioTap for SilentStart {
+        fn id(&self) -> &TapId {
+            self.tap.id()
+        }
+        fn format(&self) -> StreamFormat {
+            self.tap.format()
+        }
+        fn format_is_authoritative(&self) -> bool {
+            true
+        }
+        fn start(&mut self, _: Box<dyn FrameSink>) -> Result<StreamFormat, TapError> {
+            self.control.store(1, Ordering::Release);
+            Ok(self.format())
+        }
+        fn stop(&mut self) -> Result<(), TapError> {
+            self.tap.stop()
+        }
+    }
+
+    let result = murmur::capture::run_with_endpoint(
+        Box::new(SilentStart {
+            tap,
+            control: control.clone(),
+        }),
+        "fixture".into(),
+        control,
+        DeepgramEndpoint::loopback(0),
+    )
+    .await;
+    assert!(result.unwrap_err().contains("before microphone was ready"));
+    wait_for_counter(&stopped).await;
+    assert_eq!(stopped.load(Ordering::Acquire), 1);
+}
+
+#[tokio::test]
+async fn cancel_after_close_stream_discards_late_final_and_disconnects() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = DeepgramEndpoint::loopback(listener.local_addr().unwrap().port());
+    let (tap, control, _, stopped) = fixture(48000, 0);
+    let cancel = control.clone();
+    let server = async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut ws = accept_async(socket).await.unwrap();
+        let mut heard_audio = false;
+        loop {
+            match ws.next().await.unwrap().unwrap() {
+                Message::Binary(bytes) => heard_audio |= !bytes.is_empty(),
+                Message::Text(text) if text.contains("CloseStream") => break,
+                _ => {}
+            }
+        }
+        assert!(heard_audio);
+        assert_eq!(stopped.load(Ordering::Acquire), 1);
+        cancel.store(2, Ordering::Release);
+        for message in [
+            r#"{"type":"Results","is_final":true,"speech_final":true,"channel":{"alternatives":[{"transcript":"Synthetic late words."}]}}"#,
+            r#"{"type":"Metadata"}"#,
+        ] {
+            if ws.send(Message::text(message)).await.is_err() {
+                return;
+            }
+        }
+        assert!(matches!(
+            ws.next().await,
+            None | Some(Err(_) | Ok(Message::Close(_)))
+        ));
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(4), async {
+        tokio::join!(
+            murmur::capture::run_with_endpoint(tap, "fixture".into(), control, endpoint),
+            server
+        )
+    })
+    .await
+    .expect("cancel did not close the microphone and provider");
+    assert_eq!(result.unwrap_err(), "Cancelled");
+}
