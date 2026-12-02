@@ -1974,8 +1974,12 @@ function summarizeStatusLine(status) {
   if (status.engine === "off") {
     return "Summaries are off. Stored hosted keys are not used.";
   }
+  if (status.engine === "local-installed") {
+    return "Summary: On this Mac. " + status.local_model + " is installed.";
+  }
   if (status.engine === "local-setup-required") {
-    return "Summary destination: On this Mac. Local model setup required; no cloud fallback.";
+    const model = status.local_model ? " Selected model: " + status.local_model + "." : "";
+    return "Summary destination: On this Mac. Local model setup required; no cloud fallback." + model;
   }
   if (status.engine === "none") {
     if (status.configured_binary && !status.binary_resolves) {
@@ -2040,8 +2044,8 @@ async function onSummarizeSave() {
     renderSummarizeForm(body);
     // The open meeting's "no summary" line depends on the engine, so redraw.
     if (currentDetail) renderDetail(currentDetail);
-    if (body.status.engine === "local-setup-required") {
-      say("Saved. On-device summaries: local model setup required; no cloud fallback.");
+    if (body.settings.policy === "off" || body.settings.policy === "local_only") {
+      say(summarizeStatusLine(body.status) + " Hosted requests already sent cannot be recalled.");
     } else if (body.status.engine === "anthropic") {
       say("Saved. Summaries use the hosted Anthropic API.");
     } else if (body.settings.cli_enabled && body.status.binary_resolves) {

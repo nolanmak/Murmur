@@ -449,9 +449,14 @@ async fn generate(
         .prose_model()
         .ok_or_else(|| FAILED.to_owned())?;
     let transport = Arc::new(crate::transport::AllowlistedTransport::new());
-    let adapters = crate::summarize::engine_adapters(engine, &transport, model, model, DEADLINE);
+    check().map_err(|error| error.to_string())?;
+    let adapters = crate::summarize::engine_adapters(engine, &transport, model, model, DEADLINE)
+        .await
+        .map_err(|error| error.to_string())?;
     let guarded = GuardedAdapter::new(adapters.prose.as_ref(), check);
-    generate_with(&guarded, input, prefs, &adapters.model).await
+    let result = generate_with(&guarded, input, prefs, &adapters.model).await;
+    adapters.finish().await;
+    result
 }
 
 async fn generate_with(
@@ -666,8 +671,11 @@ impl DocumentControl for Documents {
                         }
                         let engine =
                             crate::engine::resolve_engine(store, &db).ok_or_else(|| {
-                                "Choose a summary engine in Settings before creating a document."
-                                    .to_owned()
+                                if crate::engine::SummarizeSettings::read(&db).policy == Some(fotw_web::SummaryPolicy::LocalOnly) {
+                                    crate::engine::LOCAL_SETUP_REQUIRED.to_owned()
+                                } else {
+                                    "Choose a summary engine in Settings before creating a document.".to_owned()
+                                }
                             })?;
                         let stamp = PolicyStamp::capture(&db, &engine, &id_load)
                             .map_err(|_| FAILED.to_owned())?;

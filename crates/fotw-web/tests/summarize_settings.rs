@@ -58,6 +58,7 @@ impl SummarizeControl for FakeSummarize {
             } else {
                 "none".to_owned()
             },
+            local_model: None,
             binary_resolves: !settings.binary.is_empty(),
             configured_binary: settings.binary.clone(),
             resolved_binary: (!settings.binary.is_empty())
@@ -409,6 +410,7 @@ async fn no_secret_field_exists_on_this_api() {
             "configured_binary",
             "disclosures",
             "engine",
+            "local_model",
             "resolved_binary",
         ],
         "a field appeared on the status document"

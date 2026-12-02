@@ -121,6 +121,7 @@ fn killing_the_app_parent_does_not_leave_its_native_model_running() {
         let code = format!(
             r#"#!/usr/bin/python3 -IS
 import socket,sys,pathlib,threading,os,time,errno,json,fcntl
+assert not any(name in os.environ for name in ('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','http_proxy','https_proxy','all_proxy'))
 assert pathlib.Path(sys.argv[sys.argv.index('--model')+1]).read_bytes()==b'synthetic fixture weights'
 assert pathlib.Path(sys.argv[sys.argv.index('--model')+1]).with_name('fixture-00002-of-00002.gguf').read_bytes()==b'synthetic second shard'
 probe=None
@@ -190,7 +191,20 @@ while True:
         let crash = root.join("crash");
         let followup = root.join("followup");
         let mut command = Command::new(env!("CARGO_BIN_EXE_fotwd"));
+        let proxy = format!("http://127.0.0.1:{probe_port}");
         command
+            .envs(
+                [
+                    "HTTP_PROXY",
+                    "HTTPS_PROXY",
+                    "ALL_PROXY",
+                    "http_proxy",
+                    "https_proxy",
+                    "all_proxy",
+                ]
+                .into_iter()
+                .map(|key| (key, &proxy)),
+            )
             .arg("--test-local-summary-parent")
             .arg(&config)
             .arg(&app_ready)

@@ -55,7 +55,7 @@ fn permitted(settings: &SummarizeSettings, engine: &Engine) -> bool {
     match settings.policy {
         // Injected engines support the same pre-policy test seam. Actual
         // resolvers additionally bind their settings generation above.
-        None => true,
+        None => !engine.is_local(),
         Some(SummaryPolicy::Anthropic) => {
             settings.acknowledged_egress && matches!(engine, Engine::Anthropic { .. })
         }
@@ -65,7 +65,8 @@ fn permitted(settings: &SummarizeSettings, engine: &Engine) -> bool {
         Some(SummaryPolicy::CodexCli) => {
             settings.acknowledged_egress && matches!(engine, Engine::Codex { .. })
         }
-        Some(SummaryPolicy::Off | SummaryPolicy::LocalOnly) => false,
+        Some(SummaryPolicy::LocalOnly) => engine.is_local(),
+        Some(SummaryPolicy::Off) => false,
     }
 }
 

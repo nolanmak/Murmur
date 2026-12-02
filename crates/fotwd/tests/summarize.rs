@@ -22,6 +22,7 @@ struct ChangePolicyDuringReply {
     mock: MockTransport,
     writer: std::sync::Mutex<Db>,
     restore: bool,
+    destination: &'static str,
     original: String,
 }
 
@@ -38,7 +39,10 @@ impl fotw_summarize::HttpTransport for ChangePolicyDuringReply {
             if self.mock.call_count() == 1 {
                 let mut writer = self.writer.lock().unwrap();
                 writer
-                    .put_setting("summarize", r#"{"policy":"off"}"#)
+                    .put_setting(
+                        "summarize",
+                        &serde_json::json!({"policy": self.destination}).to_string(),
+                    )
                     .unwrap();
                 if self.restore {
                     writer.put_setting("summarize", &self.original).unwrap();
@@ -51,16 +55,21 @@ impl fotw_summarize::HttpTransport for ChangePolicyDuringReply {
 
 #[tokio::test]
 async fn policy_changes_during_prose_prevent_extraction_and_preserve_the_previous_summary() {
-    check_policy_change(false).await;
+    check_policy_change("off", false).await;
 }
 
 #[tokio::test]
 async fn changing_policy_off_and_back_does_not_revive_an_old_job() {
-    check_policy_change(true).await;
+    check_policy_change("off", true).await;
 }
 
-async fn check_policy_change(restore: bool) {
-    let dir = tmpdir(&format!("policy-reply-{restore}"));
+#[tokio::test]
+async fn switching_to_local_only_during_hosted_prose_fences_hosted_extraction() {
+    check_policy_change("local_only", false).await;
+}
+
+async fn check_policy_change(destination: &'static str, restore: bool) {
+    let dir = tmpdir(&format!("policy-reply-{destination}-{restore}"));
     let mut db = db_at(&dir);
     let id = seeded_meeting(&mut db, &dir);
     let old = db
@@ -89,7 +98,7 @@ async fn check_policy_change(restore: bool) {
             mock: MockTransport::new()
                 .with_json(response("Numbers were above target."))
                 .with_json(response(r#"{"action_items":[],"decisions":[],"open_questions":[],"follow_ups":[],"topics":[]}"#)),
-            writer: std::sync::Mutex::new(db_at(&dir)), restore, original,
+            writer: std::sync::Mutex::new(db_at(&dir)), restore, destination, original,
         });
     let result = summarize::summarize_meeting_with(
         &mut db,

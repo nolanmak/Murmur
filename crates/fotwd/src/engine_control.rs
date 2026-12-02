@@ -88,6 +88,7 @@ impl SummarizeControl for EngineControl {
         };
         let stored = SummarizeSettings {
             policy: settings.policy,
+            local_model: previous.local_model,
             cli_enabled: settings.cli_enabled,
             // The handler already refused enablement without this (KEY-04);
             // storing it verbatim keeps the resolver's own second check —
@@ -114,7 +115,14 @@ impl SummarizeControl for EngineControl {
     }
 
     fn status(&self) -> SummarizeStatus {
-        let settings = SummarizeSettings::read(&self.lock_db());
+        let db = self.lock_db();
+        let settings = SummarizeSettings::read(&db);
+        #[cfg(target_os = "macos")]
+        let local_installed = settings.policy == Some(fotw_web::SummaryPolicy::LocalOnly)
+            && crate::engine::local_config(&db, &settings).is_some();
+        #[cfg(not(target_os = "macos"))]
+        let local_installed = false;
+        drop(db);
         // Presence, never the value. KEY-01 keeps the key in the keychain, and
         // "is one configured" is all a settings form needs to render.
         let api_key_checked = settings.allows_api_key();
@@ -138,13 +146,18 @@ impl SummarizeControl for EngineControl {
         } else if settings.policy == Some(fotw_web::SummaryPolicy::Off) {
             "off"
         } else if settings.policy == Some(fotw_web::SummaryPolicy::LocalOnly) {
-            "local-setup-required"
+            if local_installed {
+                "local-installed"
+            } else {
+                "local-setup-required"
+            }
         } else {
             "none"
         };
 
         SummarizeStatus {
             engine: engine.to_owned(),
+            local_model: settings.local_model,
             binary_resolves: resolved.is_some(),
             configured_binary: settings.binary.clone(),
             resolved_binary: resolved.map(|p| p.to_string_lossy().into_owned()),

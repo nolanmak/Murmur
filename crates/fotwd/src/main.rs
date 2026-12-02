@@ -234,7 +234,7 @@ async fn run_cli(args: Vec<String>) -> ExitCode {
             detect(secs)
         }
         Some("dedupe") => dedupe_command(&args[1..]),
-        Some("engine") => engine_command(&args[1..]),
+        Some("engine") => engine_command(&args[1..]).await,
         Some("stt") => stt_command(&args[1..]).await,
         Some("key") => key_command(&args[1..]),
         Some("recover") => {
@@ -306,7 +306,7 @@ async fn run_cli(args: Vec<String>) -> ExitCode {
                  list [dir] | summarize <id> [dir] [--template <slug>] | disclose | \
                  onboard | detect [seconds] | \
                  retention [dir] [--apply] [--days <n>] [--budget-gib <n>] | \
-                 key <set <provider>|list> | engine [off|local|anthropic|claude-cli|codex-cli] | \
+                 key <set <provider>|list> | engine [off|local|download-local|anthropic|claude-cli|codex-cli] | \
                  stt [models|local|fallback [--model <name|path>] [--language <code>]|deepgram|test <wav>] | \
                  dedupe <id|--all> [dir] [--revert <transcript-id>] | \
                  recover [dir] [--check] | \
@@ -1546,17 +1546,45 @@ fn dedupe_command(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `fotwd engine [claude-cli --i-acknowledge-egress [--binary <path>] | off]`.
-///
-/// The CLI engine is opt-in with a recorded acknowledgement, because a
-/// `claude` binary on PATH is not consent: the transcript leaves the machine
-/// through it exactly as it would through an API key (KEY-04), and the
-/// resolver refuses the CLI until the user has said they know that.
-fn engine_command(args: &[String]) -> ExitCode {
+/// Report or update the summary destination, or explicitly install pinned
+/// public local artifacts. Hosted destinations require recorded acknowledgement.
+async fn engine_command(args: &[String]) -> ExitCode {
     use fotw_web::SummaryPolicy;
     use fotwd::engine::{CliKind, SETTINGS_KEY, SummarizeSettings};
 
     let root = default_root();
+    #[cfg(target_os = "macos")]
+    if args.first().is_some_and(|arg| arg == "download-local") {
+        let result = async {
+            let catalog = fotwd::local_summary::catalog::Catalog::bundled()?;
+            let id = args.get(1).ok_or_else(|| {
+                let ids = catalog.models().iter().map(|model| model.id.as_str()).collect::<Vec<_>>();
+                format!("Choose a local summary model: {}", ids.join(", "))
+            })?;
+            let model = catalog.model(id).ok_or("Unknown local summary model.")?;
+            if args.get(2).map(String::as_str) != Some("--i-acknowledge-download") || args.len() != 3 {
+                return Err(format!(
+                    "Download {} ({} model bytes, {}) from Hugging Face and the pinned llama.cpp runtime ({} bytes) from GitHub. Re-run with --i-acknowledge-download.",
+                    model.label, model.download_bytes().unwrap_or_default(), model.license,
+                    catalog.runtime().archive_bytes,
+                ));
+            }
+            std::fs::create_dir_all(&root).map_err(|_| "Could not create the library directory.")?;
+            let job = fotwd::local_summary::provision::begin(
+                std::sync::Arc::new(catalog), id.clone(), root.clone(), |_| {},
+            )?;
+            job.wait().await?;
+            println!("Local model installed. Select it with fotwd engine local --model {id}.");
+            Ok::<_, String>(())
+        }.await;
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("fotwd: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let mut db = match open_db(&root) {
         Ok(d) => d,
         Err(e) => {
@@ -1579,8 +1607,22 @@ fn engine_command(args: &[String]) -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             if settings.policy == Some(SummaryPolicy::LocalOnly) {
+                println!("  summary    : On this Mac");
                 println!(
-                    "  engine     : local-only — local model setup is required; no hosted fallback"
+                    "  model      : {}",
+                    settings
+                        .local_model
+                        .as_deref()
+                        .unwrap_or("choose with fotwd engine local --model MODEL")
+                );
+                #[cfg(target_os = "macos")]
+                println!(
+                    "  package    : {}",
+                    if fotwd::engine::local_package_present(&db, &settings) {
+                        "installed; verified again at launch"
+                    } else {
+                        "setup required; use fotwd engine download-local MODEL"
+                    }
                 );
                 return ExitCode::SUCCESS;
             }
@@ -1636,46 +1678,57 @@ fn engine_command(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Some(mode @ ("off" | "local")) => match write(
-            &mut db,
-            &SummarizeSettings {
-                policy: Some(if mode == "off" {
-                    SummaryPolicy::Off
-                } else {
-                    SummaryPolicy::LocalOnly
-                }),
-                ..SummarizeSettings::default()
-            },
-        ) {
-            Ok(()) => {
-                if mode == "off" {
-                    println!("  engine     : off — stored hosted keys are not used");
-                } else {
-                    println!(
-                        "  engine     : local-only — local model setup required; no hosted fallback"
-                    );
+        Some(mode @ ("off" | "local")) => {
+            let mut settings = SummarizeSettings::read(&db);
+            if mode == "local" && args.len() > 1 {
+                let [_, flag, id] = args else {
+                    eprintln!("usage: fotwd engine local [--model MODEL]");
+                    return ExitCode::FAILURE;
+                };
+                if flag != "--model"
+                    || !fotwd::local_summary::catalog::Catalog::bundled()
+                        .is_ok_and(|catalog| catalog.model(id).is_some())
+                {
+                    eprintln!("fotwd: choose an exact model ID from the bundled catalog");
+                    return ExitCode::FAILURE;
                 }
-                ExitCode::SUCCESS
+                settings.local_model = Some(id.clone());
             }
-            Err(e) => {
-                eprintln!("fotwd: {e}");
-                ExitCode::FAILURE
+            settings.policy = Some(if mode == "off" {
+                SummaryPolicy::Off
+            } else {
+                SummaryPolicy::LocalOnly
+            });
+            settings.cli_enabled = false;
+            settings.acknowledged_egress = false;
+            match write(&mut db, &settings) {
+                Ok(()) => {
+                    println!(
+                        "  summary    : {}",
+                        if mode == "off" { "Off" } else { "On this Mac" }
+                    );
+                    println!("  Hosted requests already sent cannot be recalled.");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("fotwd: {error}");
+                    ExitCode::FAILURE
+                }
             }
-        },
+        }
         Some("anthropic") => {
             if !args.iter().any(|arg| arg == "--i-acknowledge-egress") {
                 eprintln!("This sends meeting transcripts and notes to api.anthropic.com.");
                 eprintln!("Re-run with --i-acknowledge-egress to select that destination.");
                 return ExitCode::FAILURE;
             }
-            match write(
-                &mut db,
-                &SummarizeSettings {
-                    policy: Some(SummaryPolicy::Anthropic),
-                    acknowledged_egress: true,
-                    ..SummarizeSettings::default()
-                },
-            ) {
+            let settings = SummarizeSettings {
+                policy: Some(SummaryPolicy::Anthropic),
+                cli_enabled: false,
+                acknowledged_egress: true,
+                ..SummarizeSettings::read(&db)
+            };
+            match write(&mut db, &settings) {
                 Ok(()) => {
                     println!("  engine     : anthropic selected; a stored API key is required");
                     ExitCode::SUCCESS
@@ -1720,6 +1773,7 @@ fn engine_command(args: &[String]) -> ExitCode {
                 cli_enabled: true,
                 acknowledged_egress: true,
                 cli_kind: kind,
+                local_model: SummarizeSettings::read(&db).local_model,
                 binary: flag_value(args, "--binary").unwrap_or_else(|| kind.default_binary()),
             };
             match write(&mut db, &settings) {
@@ -1761,7 +1815,7 @@ fn engine_command(args: &[String]) -> ExitCode {
         }
         Some(other) => {
             eprintln!(
-                "usage: fotwd engine [off|local|anthropic --i-acknowledge-egress|\
+                "usage: fotwd engine [off|local [--model MODEL]|download-local MODEL --i-acknowledge-download|anthropic --i-acknowledge-egress|\
                  claude-cli|codex-cli --i-acknowledge-egress [--binary <path>]]"
             );
             eprintln!("fotwd: unknown engine `{other}`");
