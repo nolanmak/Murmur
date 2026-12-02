@@ -2,7 +2,7 @@ use fotw_audio::{
     AudioTap, CaptureTimestamp, FrameFlags, FrameSink, SampleFormat, StreamFormat, TapError, TapId,
 };
 use fotw_stt::DeepgramEndpoint;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use murmur::vocabulary::ProfileFile as _;
 use std::sync::{
     Arc,
@@ -532,11 +532,12 @@ async fn event_capture(
                 && matches!(msg, Message::Binary(_))
                 && server_control.load(Ordering::Acquire) == 0
             {
-                // Deliver release on the same poll that first sees the expired
-                // watchdog. The fake tap emits no further audio.
+                // Present release and the expired watchdog together. Poll the
+                // clock jump once so its yield cannot leave time paused while
+                // the runtime waits for the native Stop acknowledgment.
                 tokio::time::pause();
                 server_control.store(1, Ordering::Release);
-                tokio::time::advance(Duration::from_millis(3100)).await;
+                let _ = tokio::time::advance(Duration::from_millis(3100)).now_or_never();
                 tokio::time::resume();
             }
             if let Message::Text(t) = msg
