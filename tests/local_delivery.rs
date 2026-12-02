@@ -74,3 +74,40 @@ fn manual_copy_failure_is_not_reported_as_success_and_pending_restore_blocks_it(
     board.fail = false;
     assert_eq!(copy_transcript(&mut board, false, transcript), Ok(()));
 }
+
+#[test]
+fn missing_original_target_explains_why_paste_was_skipped() {
+    let message = Failure::MissingTarget.message();
+    assert!(message.contains("no original target"), "{message}");
+    assert!(message.contains("Copy Last Transcript"));
+}
+
+#[test]
+fn delivery_recovery_accounts_for_transcript_availability_and_clipboard_restore() {
+    for (failure, reason) in [
+        (Failure::MissingTarget, "no original target"),
+        (Failure::TargetChanged, "focus changed"),
+        (Failure::SecureTarget, "password field"),
+        (Failure::UnsupportedTarget, "field unsupported"),
+        (Failure::ClipboardChanged, "clipboard changed"),
+        (Failure::ClipboardWriteFailed, "clipboard write failed"),
+        (Failure::PasteDispatchFailed, "paste not sent"),
+        (
+            Failure::UnsupportedClipboard,
+            "clipboard format unsupported",
+        ),
+    ] {
+        for pending_restore in [false, true] {
+            let message = failure.recovery_message(pending_restore);
+            assert!(message.starts_with("Transcript ready"));
+            assert!(message.contains(reason));
+            assert!(message.len() < 110);
+            assert_eq!(
+                message.contains("Restore previous clipboard"),
+                pending_restore
+            );
+            assert_eq!(message.contains("Copy Last Transcript"), !pending_restore);
+        }
+    }
+    assert!(!Failure::SecureTarget.message().contains("Transcript ready"));
+}

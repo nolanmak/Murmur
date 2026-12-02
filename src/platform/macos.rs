@@ -1928,7 +1928,9 @@ impl Shell {
                         });
                     match result {
                         Ok(outcome) => self.show(outcome.message()),
-                        Err(reason) => self.show(reason.message()),
+                        Err(reason) => {
+                            self.show(reason.recovery_message(self.local_lease.pending()))
+                        }
                     }
                 }
                 "fixture_capture" if self.local_fixture && self.core.phase == Phase::Idle => {
@@ -1961,7 +1963,9 @@ impl Shell {
                         });
                     match result {
                         Ok(outcome) => self.show(outcome.message()),
-                        Err(reason) => self.show(reason.message()),
+                        Err(reason) => {
+                            self.show(reason.recovery_message(self.local_lease.pending()))
+                        }
                     }
                 }
                 "fixture_complete" if self.local_fixture => {
@@ -2081,7 +2085,9 @@ impl Shell {
                                     &format!("{}{cleanup_suffix}", outcome.message()),
                                 ))
                             }
-                            Err(reason) => self.show(reason.message()),
+                            Err(reason) => {
+                                self.show(reason.recovery_message(self.local_lease.pending()))
+                            }
                         }
                     }
                 }
