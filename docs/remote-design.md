@@ -79,10 +79,12 @@ clipboard revision. A changed owner ends recovery without overwriting that owner
 There is no timer-based restoration or implicit write in `Drop`.
 
 `platform::macos_clipboard::MacClipboard` implements the same clipboard interface
-using NSPasteboard. It preserves materialized supported text/rich-text/image
-formats, including observed macOS text aliases; it rejects multiple items,
-unknown formats, failed materialization, and snapshots exceeding 16 MiB. It
-requires the main thread because macOS may synchronously fulfill format promises.
+using NSPasteboard. It preserves the names and bytes of bounded, materialized
+representations from one item, including custom metadata alongside text. It
+rejects multiple items, promise-marked types, missing data, more than 32 formats,
+names over 256 bytes, and snapshots exceeding 16 MiB. AppKit can invoke a data
+provider synchronously during a read and does not expose whether an arbitrary
+type has a provider. The adapter requires the main thread.
 
 **Native limitation:** NSPasteboard does not provide atomic compare-and-replace.
 The adapter checks change counts immediately before mutation, between format

@@ -357,3 +357,33 @@ fn consecutive_reviewed_copies_preserve_the_original_recovery_snapshot() {
         .unwrap();
     assert_eq!(payload(&c), b"original");
 }
+
+#[test]
+fn unsupported_message_explains_single_item_limit() {
+    assert!(
+        Error::Unsupported
+            .message()
+            .contains("single plain-text item")
+    );
+}
+
+#[test]
+fn rejected_retry_keeps_the_restore_target_of_a_partial_copy() {
+    let mut c = Fake {
+        partial: true,
+        ..original()
+    };
+    let mut lease = Lease::default();
+    assert_eq!(
+        lease.share(&mut c, Attempt(1), "first"),
+        Err(Error::WriteFailed)
+    );
+    assert_eq!(lease.share(&mut c, Attempt(2), "retry"), Err(Error::Busy));
+    let recovery = lease.pending_attempt().unwrap();
+    assert_eq!(recovery, Attempt(1));
+    assert_eq!(
+        lease.recover(&mut c, recovery, Some(RestoreReason::UserRequested)),
+        Ok(Recovery::Restored)
+    );
+    assert_eq!(payload(&c), b"original");
+}
