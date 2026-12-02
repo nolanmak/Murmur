@@ -3,6 +3,11 @@ fn main() {
     let command = std::env::args().nth(1).unwrap_or_else(|| "run".into());
     let result = match command.as_str() {
         "--help" | "help" => {
+            #[cfg(target_os = "linux")]
+            println!(
+                "Murmur — Linux command-line preview\n\ndoctor deepgram  Check the configured credential offline\nspeech deepgram  Select Deepgram\nSee docs/linux.md for setup and platform limits."
+            );
+            #[cfg(not(target_os = "linux"))]
             println!(
                 "Murmur — macOS hold-Control dictation\n\nrun     Launch the menu-bar app (use the .app bundle)\ndoctor  Report provider configuration without printing secrets\nspeech  Select parakeet, whisper [URL], local [URL], streaming, deepgram or fallback [parakeet|whisper] [URL];\n        speech install-parakeet [--parakeet-from DIR] [--vad-from DIR] installs the Parakeet model;\n        speech install-streaming [--from DIR] installs the streaming (Nemotron 3.5) model\nlanguage CODE  Select an explicit transcription language (default en)\nvocabulary  Import/export/validate a versioned vocabulary profile\ncleanup  Configure a provider, then explicitly turn text cleanup on/off\nprivacy  Choose offline-all (local speech, no cleanup) or configured providers\n{}\n\nHold Control to dictate; release to insert; Esc cancels.\nRun scripts/build-app.sh and launch the resulting .app for capture.",
                 murmur::agent::cli::USAGE
@@ -14,6 +19,7 @@ fn main() {
         "privacy" => configure_cleanup(true),
         "vocabulary" => configure_vocabulary(),
         "language" => configure_language(),
+        "doctor" if std::env::args().nth(2).as_deref() == Some("deepgram") => deepgram_doctor(),
         "doctor" => doctor(),
         "speak" | "mcp" | "agent" | "audiobook" => {
             let args: Vec<String> = std::env::args().skip(2).collect();
@@ -185,6 +191,15 @@ fn configure_vocabulary() -> Result<(), String> {
     Ok(())
 }
 
+fn deepgram_doctor() -> Result<(), String> {
+    let credentials = murmur::config::load()?;
+    println!(
+        "Deepgram credential available via {} (value hidden).",
+        credentials.source
+    );
+    Ok(())
+}
+
 fn doctor() -> Result<(), String> {
     let vocabulary = murmur::vocabulary::Profile::load(&murmur::vocabulary::Profile::path()?)?;
     println!(
@@ -227,12 +242,7 @@ fn doctor() -> Result<(), String> {
         return Ok(());
     }
     match settings.provider {
-        murmur::speech::Provider::Deepgram => murmur::config::load().map(|c| {
-            println!(
-                "Deepgram credential available via {} (value hidden).",
-                c.source
-            )
-        }),
+        murmur::speech::Provider::Deepgram => deepgram_doctor(),
         murmur::speech::Provider::DeepgramThenWhisper
         | murmur::speech::Provider::DeepgramThenParakeet => {
             println!(

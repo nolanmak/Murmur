@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Murmur Credential Check
+Comment=Check local Deepgram configuration
+Exec=murmur doctor deepgram
+Terminal=true
+Categories=Utility;

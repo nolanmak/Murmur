@@ -202,9 +202,16 @@ async fn timeout_and_cancellation_bound_unresponsive_inference() {
             if cancel {
                 signal.store(2, Ordering::Release);
             }
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            std::future::pending::<()>().await;
         });
-        let result = transcribe(&endpoint, &[1000; 1600], control, Duration::from_millis(80))
+        // Cancellation follows TCP accept. Give connection setup its own
+        // budget so a busy runner doesn't turn this into a second timeout test.
+        let deadline = if cancel {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_millis(80)
+        };
+        let result = transcribe(&endpoint, &[1000; 1600], control, deadline)
             .await
             .unwrap_err();
         assert!(

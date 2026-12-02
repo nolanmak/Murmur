@@ -171,10 +171,7 @@ impl Settings {
     }
 
     pub fn path() -> Result<PathBuf, String> {
-        Ok(
-            PathBuf::from(std::env::var_os("HOME").ok_or("Cannot locate home directory")?)
-                .join("Library/Application Support/Murmur/speech.json"),
-        )
+        Ok(crate::config::settings_dir()?.join("speech.json"))
     }
     pub fn load(path: &Path) -> Result<Self, String> {
         match std::fs::read(path) {

@@ -24,7 +24,7 @@ jobs:
   test:
     strategy:
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        os: [macos-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -45,6 +45,34 @@ jobs:
       - run: python3 scripts/check-repo.py
       - name: Test managed local Whisper lifecycle
         run: python3 -m unittest discover -s scripts -p 'test_local_whisper.py'
+      - if: runner.os == 'Linux'
+        name: Test Linux archive and installed CLI
+        run: |
+          python3 -m unittest discover -s scripts -p test_linux_package.py
+          preview_dir=$(mktemp -d)
+          trap 'rm -rf "$preview_dir"' EXIT
+          python3 scripts/linux_package.py --output "$preview_dir"
+          cd "$preview_dir"
+          sha256sum -c Murmur-linux-x86_64-preview.tar.gz.sha256
+          tar -xzf Murmur-linux-x86_64-preview.tar.gz
+          export HOME="$preview_dir/home"
+          export XDG_CONFIG_HOME="$HOME/.config"
+          export XDG_DATA_HOME="$HOME/.local/share"
+          unset FOTW_ENV_FILE DEEPGRAM_API_KEY
+          config="$XDG_CONFIG_HOME/murmur/.env"
+          (umask 077; mkdir -p "$(dirname "$config")"; printf 'DEEPGRAM_API_KEY=synthetic\n' > "$config")
+          python3 install.py install
+          "$HOME/.local/bin/murmur" doctor deepgram
+          python3 install.py install --autostart
+          test -f "$XDG_CONFIG_HOME/autostart/murmur.desktop"
+          python3 install.py install
+          test -f "$XDG_CONFIG_HOME/autostart/murmur.desktop"
+          "$HOME/.local/bin/murmur" doctor deepgram
+          python3 install.py uninstall
+          test ! -e "$HOME/.local/bin/murmur"
+          test ! -e "$XDG_DATA_HOME/applications/murmur.desktop"
+          test ! -e "$XDG_CONFIG_HOME/autostart/murmur.desktop"
+          test "$(cat "$config")" = 'DEEPGRAM_API_KEY=synthetic'
       - if: runner.os == 'macOS'
         name: Test owned native vocabulary dialogs
         run: |

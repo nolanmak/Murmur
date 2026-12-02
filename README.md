@@ -29,6 +29,8 @@ of full Wispr Flow parity is made.
 
 ## Build and run
 
+For the Ubuntu 24.04 amd64 command-line preview, see the [Linux installation guide](docs/linux.md).
+
 Requires macOS 14.4+, Git, Xcode command-line tools, Rust installed through rustup
 (the toolchain is pinned to 1.95.0), and either a configured local Whisper engine or your own Deepgram API key.
 FlyOnTheWall does not need to be installed. This is a source-based developer preview;
