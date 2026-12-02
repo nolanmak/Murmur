@@ -14,7 +14,7 @@ struct FakeTap {
     id: TapId,
     started: Arc<AtomicUsize>,
     stopped: Arc<AtomicUsize>,
-    control: Arc<AtomicU8>,
+    auto_release: Option<Arc<AtomicU8>>,
     rate: u32,
 }
 impl AudioTap for FakeTap {
@@ -34,7 +34,9 @@ impl AudioTap for FakeTap {
             CaptureTimestamp::new(0, 0),
             FrameFlags::empty(),
         );
-        self.control.store(1, Ordering::Release);
+        if let Some(control) = &self.auto_release {
+            control.store(1, Ordering::Release);
+        }
         Ok(self.format())
     }
     fn stop(&mut self) -> Result<(), TapError> {
@@ -49,6 +51,10 @@ type Fixture = (
     Arc<AtomicUsize>,
 );
 fn fixture(rate: u32, initial: u8) -> Fixture {
+    fixture_with_release(rate, initial, true)
+}
+
+fn fixture_with_release(rate: u32, initial: u8, auto_release: bool) -> Fixture {
     let control = Arc::new(AtomicU8::new(initial));
     let started = Arc::new(AtomicUsize::new(0));
     let stopped = Arc::new(AtomicUsize::new(0));
@@ -56,7 +62,7 @@ fn fixture(rate: u32, initial: u8) -> Fixture {
         id: TapId::mic("fixture"),
         started: started.clone(),
         stopped: stopped.clone(),
-        control: control.clone(),
+        auto_release: auto_release.then(|| control.clone()),
         rate,
     };
     (Box::new(tap), control, started, stopped)
@@ -91,23 +97,55 @@ async fn invalid_actual_format_closes_microphone_before_network() {
     assert_eq!(started.load(Ordering::SeqCst), 1);
     assert!(stopped.load(Ordering::SeqCst) > 0);
 }
+enum Release {
+    AtTapStart,
+    Manual,
+    Shortcut,
+}
+
 #[tokio::test]
 async fn release_drains_microphone_through_resampler_and_closes_capture() {
+    release_drains_microphone(Release::AtTapStart).await;
+}
+
+#[tokio::test]
+async fn manual_stop_drains_microphone_through_resampler_and_completes() {
+    release_drains_microphone(Release::Manual).await;
+}
+
+#[tokio::test]
+async fn shortcut_release_drains_microphone_through_resampler_and_completes() {
+    release_drains_microphone(Release::Shortcut).await;
+}
+
+async fn release_drains_microphone(trigger: Release) {
+    use murmur::core::{CompletionEffect, Dictation, Phase};
+
+    let mut dictation = Dictation::default();
+    match trigger {
+        Release::AtTapStart | Release::Manual => assert!(dictation.start_manual()),
+        Release::Shortcut => assert_eq!(dictation.flags(true, false), Some("start")),
+    }
+    let generation = dictation.generation();
+    let (audio_sent, audio_received) = tokio::sync::oneshot::channel();
+
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
         let mut ws = accept_async(socket).await.unwrap();
-        let mut audio = false;
+        let mut audio_sent = Some(audio_sent);
         while let Some(Ok(msg)) = ws.next().await {
             match msg {
                 Message::Binary(bytes) => {
-                    audio = true;
                     assert_eq!(bytes.len() % 2, 0);
                     assert!(bytes.iter().any(|b| *b != 0));
+                    if let Some(audio_sent) = audio_sent.take() {
+                        audio_sent.send(()).unwrap();
+                    }
                 }
                 Message::Text(t) if t.contains("CloseStream") => {
-                    assert!(audio);
+                    assert!(audio_sent.is_none());
                     ws.send(Message::text(r#"{"type":"Results","is_final":true,"speech_final":true,"channel":{"alternatives":[{"transcript":"Fixture speech."}]}}"#)).await.unwrap();
                     ws.send(Message::text(r#"{"type":"Metadata","duration":0.3}"#))
                         .await
@@ -118,22 +156,36 @@ async fn release_drains_microphone_through_resampler_and_closes_capture() {
             }
         }
     });
-    let (tap, control, started, stopped) = fixture(48000, 0);
+    let (tap, control, started, stopped) =
+        fixture_with_release(48000, 0, matches!(trigger, Release::AtTapStart));
     let receiving = Arc::new(AtomicBool::new(false));
-    let text = tokio::time::timeout(
-        Duration::from_secs(3),
-        murmur::capture::run_observed(
-            tap,
-            "test-key".into(),
-            control,
-            DeepgramEndpoint::loopback(port),
-            receiving.clone(),
-        ),
-    )
+    let capture = murmur::capture::run_observed(
+        tap,
+        "test-key".into(),
+        control.clone(),
+        DeepgramEndpoint::loopback(port),
+        receiving.clone(),
+    );
+    let release = async {
+        audio_received.await.unwrap();
+        assert_eq!(dictation.phase, Phase::Recording);
+        match trigger {
+            Release::AtTapStart | Release::Manual => assert!(dictation.stop()),
+            Release::Shortcut => assert_eq!(dictation.flags(false, false), Some("finish")),
+        }
+        control.store(1, Ordering::Release);
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(capture, release)
+    })
     .await
-    .unwrap()
     .unwrap();
-    assert_eq!(text, "Fixture speech.");
+    assert_eq!(result.as_deref(), Ok("Fixture speech."));
+    assert_eq!(
+        dictation.complete(generation, result),
+        Some(CompletionEffect::Transcript("Fixture speech.".into()))
+    );
+    assert_eq!(dictation.phase, Phase::Idle);
     assert!(receiving.load(Ordering::Acquire));
     assert_eq!(started.load(Ordering::SeqCst), 1);
     assert!(stopped.load(Ordering::SeqCst) > 0);
