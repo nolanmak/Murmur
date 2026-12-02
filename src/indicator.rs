@@ -257,3 +257,19 @@ impl Indicator {
         }
     }
 }
+
+/// Activity shown by the desktop controls, where Stop is enabled only after
+/// the native input owns the stream and has delivered audio.
+pub fn desktop_activity(
+    phase: Phase,
+    microphone: crate::capture::MicrophoneState,
+    receiving: bool,
+) -> &'static str {
+    use crate::capture::MicrophoneState::Capturing;
+    match phase {
+        Phase::Idle => "Idle",
+        Phase::Recording if microphone == Capturing && receiving => "Recording",
+        Phase::Recording => "Starting microphone…",
+        Phase::Processing => "Processing…",
+    }
+}

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Murmur
+Comment=Record, review, and copy dictation
+Exec=murmur run
+Terminal=false
+Categories=Utility;Accessibility;

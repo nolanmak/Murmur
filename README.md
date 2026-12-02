@@ -236,3 +236,22 @@ managed runtime supports languages advertised by its loaded model. Default
 base.en is English-only; other languages require an explicitly imported
 multilingual model. Plain external whisper.cpp servers without capabilities
 remain English-only from Murmur's point of view. See [language behavior](docs/vocabulary.md#explicit-language-selection).
+
+### Linux desktop controls
+
+On a Linux graphical desktop, install Python 3 with PyGObject and the GTK 3
+typelib, plus the PulseAudio utilities (`pactl` and `parec`). Capture uses the
+default microphone through PulseAudio or PipeWire's PulseAudio compatibility
+server. Run `murmur run` from a graphical terminal. For application-menu access,
+install `packaging/murmur.desktop` into `~/.local/share/applications/` with
+`murmur` on the desktop session's `PATH`.
+
+Choose a speech provider with `murmur speech`. Click **Start**, wait for
+**Recording**, then click **Stop**. Click **Cancel** or press **Esc** in Murmur
+to discard an active recording or processing attempt. Review the result, click
+**Copy transcript**, and paste into your destination. Linux uses manual copy
+and paste. The window's status updates leave focus where you put it.
+
+If capture fails, check that the microphone is connected, enabled, and selected
+as the default input in Sound Settings. If Murmur runs in a sandbox, allow
+microphone access and access to the session audio server.

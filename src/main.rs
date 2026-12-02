@@ -1,10 +1,20 @@
 use murmur::vocabulary::ProfileFile as _;
 fn main() {
     let command = std::env::args().nth(1).unwrap_or_else(|| "run".into());
+    let desktop_help = if cfg!(target_os = "linux") {
+        "run     Open the Murmur dictation window (Start, Stop, Cancel, Copy transcript)"
+    } else {
+        "run     Launch the macOS menu-bar app (use the .app bundle)"
+    };
+    let desktop_controls = if cfg!(target_os = "macos") {
+        "\n\nHold Control to dictate; release to insert; Esc cancels.\nRun scripts/build-app.sh and launch the resulting .app for capture."
+    } else {
+        ""
+    };
     let result = match command.as_str() {
         "--help" | "help" => {
             println!(
-                "Murmur — macOS hold-Control dictation\n\nrun     Launch the menu-bar app (use the .app bundle)\ndoctor  Report provider configuration without printing secrets\nspeech  Select parakeet, whisper [URL], local [URL], streaming, deepgram or fallback [parakeet|whisper] [URL];\n        speech install-parakeet [--parakeet-from DIR] [--vad-from DIR] installs the Parakeet model;\n        speech install-streaming [--from DIR] installs the streaming (Nemotron 3.5) model\nlanguage CODE  Select an explicit transcription language (default en)\nvocabulary  Import/export/validate a versioned vocabulary profile\ncleanup  Configure a provider, then explicitly turn text cleanup on/off\nprivacy  Choose offline-all (local speech, no cleanup) or configured providers\n{}\n\nHold Control to dictate; release to insert; Esc cancels.\nRun scripts/build-app.sh and launch the resulting .app for capture.",
+                "Murmur — desktop dictation\n\n{desktop_help}\ndoctor  Report provider configuration without printing secrets\nspeech  Select parakeet, whisper [URL], local [URL], streaming, deepgram or fallback [parakeet|whisper] [URL];\n        speech install-parakeet [--parakeet-from DIR] [--vad-from DIR] installs the Parakeet model;\n        speech install-streaming [--from DIR] installs the streaming (Nemotron 3.5) model\nlanguage CODE  Select an explicit transcription language (default en)\nvocabulary  Import/export/validate a versioned vocabulary profile\ncleanup  Configure a provider, then explicitly turn text cleanup on/off\nprivacy  Choose offline-all (local speech, no cleanup) or configured providers\n{}{desktop_controls}",
                 murmur::agent::cli::USAGE
             );
             Ok(())
@@ -26,9 +36,13 @@ fn main() {
             {
                 murmur::platform::macos::run()
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
             {
-                Err("Desktop dictation currently requires macOS 14.4+".to_string())
+                murmur::platform::linux::run()
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            {
+                Err("Desktop dictation requires macOS or Linux".to_string())
             }
         }
         _ => Err("Unknown command; use --help".to_string()),

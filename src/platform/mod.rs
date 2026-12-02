@@ -20,3 +20,6 @@ pub mod macos_cleanup;
 
 #[cfg(target_os = "macos")]
 pub mod macos_transcription;
+
+#[cfg(any(target_os = "linux", all(test, unix)))]
+pub mod linux;
