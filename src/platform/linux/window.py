@@ -2,13 +2,17 @@
 import json
 import os
 import sys
+from threading import Timer
 
 import gi
 
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gdk, GLib, Gtk, Pango
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 if not Gtk.init_check()[0]:
+    if __name__ == "__main__":
+        hinted = any(os.environ.get(name) for name in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"))
+        print("display-failed" if hinted else "display-missing", flush=True)
     sys.exit(1)
 
 window = Gtk.Window(title="Murmur")
@@ -80,10 +84,12 @@ stop = button("Stop", lambda *_: send("stop"))
 cancel = button("Cancel", lambda *_: send("cancel"))
 
 
+clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+
+
 def copy_transcript(*_):
     text = transcript.get_text(transcript.get_start_iter(), transcript.get_end_iter(), True)
-    if text:
-        clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+    if text and clipboard is not None:
         clipboard.set_text(text, -1)
         clipboard.store()
         send("copied")
@@ -108,11 +114,51 @@ def render(view):
     detail_box.set_visible(bool(view["detail"]))
     transcript.set_text(view["transcript"])
     review_box.set_visible(bool(view["transcript"]))
-    for widget, field in ((start, "start"), (stop, "stop"), (cancel, "cancel"), (copy, "transcript")):
-        widget.set_sensitive(bool(view[field]))
+    for widget, field in ((start, "start"), (stop, "stop"), (cancel, "cancel"), (copy, "copy")):
+        widget.set_sensitive(view[field])
+
+
+def session_bus():
+    address = os.environ.get("DBUS_SESSION_BUS_ADDRESS")
+    if not address:
+        return "missing"
+    # Use the existing local desktop bus. Avoid D-Bus autolaunch or remote transports.
+    if not all(entry.startswith("unix:") for entry in address.split(";")):
+        return "failed"
+    cancellable = Gio.Cancellable()
+    deadline = Timer(1.0, cancellable.cancel)
+    deadline.daemon = True
+    deadline.start()
+    try:
+        bus = Gio.DBusConnection.new_for_address_sync(
+            address,
+            Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+            | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+            None,
+            cancellable,
+        )
+        bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                      "org.freedesktop.DBus", "GetId", None, None,
+                      Gio.DBusCallFlags.NONE, 1000, cancellable)
+        return "ready" if not bus.is_closed() else "failed"
+    except GLib.Error:
+        return "failed"
+    finally:
+        deadline.cancel()
 
 
 def run():
+    display = Gdk.Display.get_default()
+    backend = {
+        "GdkX11Display": "x11",
+        "GdkWaylandDisplay": "wayland",
+    }.get(display.__gtype__.name if display else None)
+    if backend is None:
+        send("display-failed")
+        sys.exit(1)
+
+    bus = session_bus()
+
     fd = sys.stdin.fileno()
     os.set_blocking(fd, False)
     pending = bytearray()
@@ -135,6 +181,8 @@ def run():
     detail_box.hide()
     review_box.hide()
     GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, read_views)
+    clipboard_ready = clipboard is not None and display.supports_selection_notification()
+    send(f"ready {backend} {bus} {'ready' if clipboard_ready else 'failed'}")
     Gtk.main()
 
 

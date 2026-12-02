@@ -1,5 +1,8 @@
 //! Linux desktop controls. GTK owns the window and clipboard, Rust owns each capture attempt.
+pub mod capabilities;
 mod microphone;
+
+use capabilities::{DisplayProbe, Probe, Probes, Session, StartupError, detect};
 
 use crate::capture::{self, InputPreparation, MicrophoneStartup};
 use crate::core::{CompletionEffect, Dictation, Phase};
@@ -24,6 +27,7 @@ struct View<'a> {
     stop: bool,
     cancel: bool,
     transcript: &'a str,
+    copy: bool,
 }
 
 #[derive(Default)]
@@ -33,6 +37,8 @@ struct Desktop {
     attempt: Option<Attempt>,
     outcome: Option<(&'static str, String)>,
     transcript: String,
+    audio_issue: Option<String>,
+    clipboard_ready: bool,
 }
 
 struct Attempt {
@@ -47,7 +53,8 @@ struct Attempt {
 impl Desktop {
     fn start(&mut self) {
         use capture::MicrophoneState::Idle;
-        if self.attempt.is_some()
+        if self.audio_issue.is_some()
+            || self.attempt.is_some()
             || self.microphone.state() != Idle
             || !self.dictation.start_manual()
         {
@@ -110,7 +117,11 @@ impl Desktop {
                 attempt.control.store(2, Ordering::Release);
                 self.outcome = Some(("Cancelled", "No transcript was delivered.".into()));
             }
-            "copied" if self.dictation.phase == Phase::Idle && !self.transcript.is_empty() => {
+            "copied"
+                if self.clipboard_ready
+                    && self.dictation.phase == Phase::Idle
+                    && !self.transcript.is_empty() =>
+            {
                 self.outcome = Some((
                     "Transcript copied",
                     "Paste into your destination app.".into(),
@@ -148,7 +159,12 @@ impl Desktop {
                 self.transcript = text;
                 self.outcome = Some((
                     "Review transcript",
-                    "Select Copy transcript, then paste into your destination app.".into(),
+                    if self.clipboard_ready {
+                        "Select Copy transcript, then paste into your destination app."
+                    } else {
+                        "Clipboard unavailable. Read your transcript below."
+                    }
+                    .into(),
                 ));
             }
             Some(CompletionEffect::Empty) => {
@@ -176,6 +192,8 @@ impl Desktop {
                 "Microphone needs attention",
                 "Close and reopen Murmur to recover the microphone.",
             )
+        } else if let Some(detail) = &self.audio_issue {
+            ("Microphone unavailable", detail.as_str())
         } else if phase == Phase::Idle {
             self.outcome.as_ref().map_or(
                 (
@@ -190,10 +208,14 @@ impl Desktop {
         View {
             status,
             detail,
-            start: phase == Phase::Idle && self.attempt.is_none() && mic == Mic::Idle,
+            start: phase == Phase::Idle
+                && self.attempt.is_none()
+                && mic == Mic::Idle
+                && self.audio_issue.is_none(),
             stop: activity == "Recording",
             cancel: phase != Phase::Idle,
             transcript: &self.transcript,
+            copy: self.clipboard_ready && !self.transcript.is_empty(),
         }
     }
 
@@ -244,11 +266,63 @@ fn dictate(
     ))?
 }
 
+fn startup_capabilities(
+    line: &str,
+    audio: impl FnOnce() -> Probe,
+) -> Result<capabilities::Capabilities, String> {
+    let (display, bus, clipboard) = match line {
+        "display-missing" => (DisplayProbe::Missing, Probe::Missing, Probe::Unsupported),
+        _ => match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+            [
+                "ready",
+                backend @ ("x11" | "wayland"),
+                bus @ ("ready" | "missing" | "failed"),
+                clipboard @ ("ready" | "failed"),
+            ] => (
+                DisplayProbe::Connected(if *backend == "x11" {
+                    Session::X11
+                } else {
+                    Session::Wayland
+                }),
+                match *bus {
+                    "ready" => Probe::Ready,
+                    "missing" => Probe::Missing,
+                    _ => Probe::Failed,
+                },
+                if *clipboard == "ready" {
+                    Probe::Ready
+                } else {
+                    Probe::Failed
+                },
+            ),
+            _ => (DisplayProbe::Failed, Probe::Unsupported, Probe::Unsupported),
+        },
+    };
+    detect(display, || Probes {
+        bus,
+        audio: audio(),
+        clipboard,
+        indicator: Probe::Ready,
+        ..Probes::default()
+    })
+    .map_err(|error| match error {
+        StartupError::Headless => {
+            "No graphical Linux session found. Run Murmur in an X11 or Wayland desktop session."
+                .into()
+        }
+        StartupError::DisplayUnavailable => UI_HELP.into(),
+    })
+}
+
 pub fn run() -> Result<(), String> {
-    let mut ui = Command::new("python3")
-        .args(["-u", "-c", include_str!("linux/window.py")])
+    run_frontend(Command::new("python3").args(["-u", "-c", include_str!("linux/window.py")]))
+}
+
+fn run_frontend(command: &mut Command) -> Result<(), String> {
+    let mut ui = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .map_err(|_| UI_HELP.to_string())?;
     let mut input = ui.stdin.take().expect("piped UI input");
@@ -269,7 +343,48 @@ pub fn run() -> Result<(), String> {
         return Err("Cannot start the Murmur window input handler.".into());
     };
 
-    let mut desktop = Desktop::default();
+    let mut audio_issue = None;
+    let startup = match receive.recv_timeout(Duration::from_secs(5)) {
+        Ok(line) => startup_capabilities(&line, || {
+            audio_issue = microphone::default_input()
+                .err()
+                .map(|error| format!("{error} Reopen Murmur after restoring microphone access."));
+            if audio_issue.is_none() {
+                Probe::Ready
+            } else {
+                Probe::Failed
+            }
+        }),
+        Err(RecvTimeoutError::Timeout) => {
+            Err("Timed out checking the Linux graphical desktop.".into())
+        }
+        Err(RecvTimeoutError::Disconnected) => Err(UI_HELP.into()),
+    };
+    let caps = match startup {
+        Ok(caps) => caps,
+        Err(error) => {
+            drop(receive);
+            let _ = ui.kill();
+            let _ = ui.wait();
+            let _ = reader.join();
+            return Err(error);
+        }
+    };
+    eprintln!(
+        "Linux desktop {:?} | Session bus {:?} | Audio {:?} | Global shortcut {:?} | Insertion {:?} | Clipboard {:?} | Window indicator {:?}",
+        caps.session,
+        caps.bus,
+        caps.audio,
+        caps.shortcut,
+        caps.insertion,
+        caps.clipboard,
+        caps.indicator
+    );
+    let mut desktop = Desktop {
+        audio_issue,
+        clipboard_ready: caps.clipboard.is_ready(),
+        ..Desktop::default()
+    };
     let mut last = String::new();
     loop {
         desktop.poll();
@@ -320,8 +435,79 @@ mod tests {
     }
 
     #[test]
+    fn startup_handshake_gates_audio_and_reports_partial_support() {
+        for (line, message) in [
+            ("display-missing", "No graphical Linux session found"),
+            ("display-failed", UI_HELP),
+            ("ready x11 bogus ready", UI_HELP),
+            ("ready unknown ready ready", UI_HELP),
+        ] {
+            let result = startup_capabilities(line, || panic!("audio probed without a display"));
+            assert!(result.err().unwrap().starts_with(message));
+        }
+
+        for (line, session, bus, audio, clipboard) in [
+            (
+                "ready x11 missing ready",
+                Session::X11,
+                Probe::Missing,
+                Probe::Failed,
+                Probe::Ready,
+            ),
+            (
+                "ready wayland failed failed",
+                Session::Wayland,
+                Probe::Failed,
+                Probe::Ready,
+                Probe::Failed,
+            ),
+        ] {
+            let caps = startup_capabilities(line, || audio).unwrap();
+            assert_eq!(caps.session, session);
+            assert_eq!(caps.bus, bus);
+            assert_eq!(caps.audio, audio);
+            assert_eq!(caps.clipboard, clipboard);
+            assert!(caps.indicator.is_ready());
+            assert!(!caps.insertion.is_ready());
+            assert!(!caps.shortcut.is_ready());
+        }
+    }
+
+    #[test]
+    fn headless_frontend_is_reaped_even_if_it_waits_for_input() {
+        let result = run_frontend(
+            Command::new("/bin/sh").args(["-c", "printf 'display-missing\\n'; read -r unused"]),
+        );
+        assert!(
+            result
+                .unwrap_err()
+                .starts_with("No graphical Linux session found")
+        );
+    }
+
+    #[test]
+    fn unavailable_controls_do_not_prevent_window_feedback() {
+        let mut desktop = Desktop {
+            audio_issue: Some("Synthetic audio probe failure".into()),
+            transcript: "Synthetic transcript".into(),
+            ..Desktop::default()
+        };
+        desktop.command("start");
+        desktop.command("copied");
+        assert!(desktop.attempt.is_none());
+        let view = desktop.view();
+        assert!(!view.start);
+        assert!(!view.copy);
+        assert_eq!(view.detail, "Synthetic audio probe failure");
+        assert_eq!(view.transcript, "Synthetic transcript");
+    }
+
+    #[test]
     fn manual_stop_review_and_copy_then_cancel_late_completion() {
-        let mut desktop = Desktop::default();
+        let mut desktop = Desktop {
+            clipboard_ready: true,
+            ..Desktop::default()
+        };
         assert!(desktop.view().start);
         let (send, control) = start_fixture(&mut desktop);
         assert_eq!(desktop.view().status, "Starting microphone…");
