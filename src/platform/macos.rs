@@ -738,7 +738,7 @@ struct Shell {
     local_lease: LocalLease,
     local_fixture: bool,
     fixture_target: Option<Focus>,
-    clipboard_attempt: Option<crate::remote::Attempt>,
+    remote_copy_generation: u64,
     selected_remote: crate::remote_review::Selection<RustDeskWindow>,
     /// Last app asked to expose accessibility, when, and when focus was last checked.
     prewarmed: (i32, Instant),
@@ -1014,7 +1014,7 @@ impl Shell {
             local_lease: LocalLease::default(),
             local_fixture,
             fixture_target: None,
-            clipboard_attempt: None,
+            remote_copy_generation: 0,
             selected_remote: Default::default(),
             prewarmed: (0, Instant::now()),
             prewarm_checked: Instant::now(),
@@ -2251,26 +2251,29 @@ impl Shell {
             self.show("Transcript ready · RustDesk focus changed. Review for RustDesk");
             return;
         }
+        let message = self
+            .speech_progress
+            .stage()
+            .completion_message("Fresh transcript copied · paste in RustDesk");
+        self.copy_remote(text, &message);
+    }
+    fn copy_remote(&mut self, text: &str, success_message: &str) {
         let mtm = MainThreadMarker::new().expect("shell main thread");
         let mut clipboard =
             super::macos_clipboard::MacClipboard::new(NSPasteboard::generalPasteboard(), mtm);
-        let attempt = crate::remote::Attempt(self.core.generation());
-        let result = self.clipboard_lease.share(&mut clipboard, attempt, text);
-        if self.clipboard_lease.pending() {
-            self.clipboard_attempt = Some(attempt);
+        self.remote_copy_generation = self
+            .remote_copy_generation
+            .checked_add(1)
+            .expect("remote copy counter exhausted");
+        let attempt = crate::remote::Attempt(self.remote_copy_generation);
+        match self.clipboard_lease.share(&mut clipboard, attempt, text) {
+            Ok(()) => self.show(success_message),
+            Err(reason) => self.show_remote_copy_failure(reason),
         }
-        match result {
-            Ok(()) => self.show(
-                &self
-                    .speech_progress
-                    .stage()
-                    .completion_message("Fresh transcript copied · paste in RustDesk"),
-            ),
-            Err(reason) => {
-                eprintln!("remote_copy reason={reason:?}");
-                self.show(reason.message());
-            }
-        }
+    }
+    fn show_remote_copy_failure(&mut self, reason: crate::remote_clipboard::Error) {
+        eprintln!("remote_copy reason={reason:?}");
+        self.show(reason.message());
     }
     fn observe_remote_window(&mut self) {
         use crate::remote_review::Foreground;
@@ -2303,9 +2306,7 @@ impl Shell {
         {
             Ok(id) => id,
             Err(Error::InvalidText) => {
-                self.show(
-                    "Record a single-line transcript first; remote copy rejects control characters",
-                );
+                self.show_remote_copy_failure(crate::remote_clipboard::Error::InvalidText);
                 return;
             }
             Err(_) => {
@@ -2335,20 +2336,7 @@ impl Shell {
                 return;
             }
         };
-        let attempt = crate::remote::Attempt(id.0);
-        let mut clipboard =
-            super::macos_clipboard::MacClipboard::new(NSPasteboard::generalPasteboard(), mtm);
-        let result = self.clipboard_lease.share(&mut clipboard, attempt, &text);
-        if self.clipboard_lease.pending() {
-            self.clipboard_attempt = Some(attempt);
-        }
-        match result {
-            Ok(()) => self.show("Copied · paste manually in RustDesk"),
-            Err(reason) => {
-                eprintln!("remote_copy reason={reason:?}");
-                self.show(reason.message());
-            }
-        }
+        self.copy_remote(&text, "Copied · paste manually in RustDesk");
     }
     fn restore_local_clipboard(&mut self) {
         if !self.local_lease.pending() {
@@ -2379,7 +2367,7 @@ impl Shell {
     }
     fn restore_remote_clipboard(&mut self) {
         use crate::remote_clipboard::{Recovery, RestoreReason};
-        let Some(attempt) = self.clipboard_attempt else {
+        let Some(attempt) = self.clipboard_lease.pending_attempt() else {
             self.show("No previous clipboard to restore");
             return;
         };
@@ -2403,9 +2391,6 @@ impl Shell {
             Ok(Recovery::OwnershipLost) => self.show("Newer clipboard kept"),
             Ok(_) => self.show("No previous clipboard to restore"),
             Err(_) => self.show("Restore failed; recovery retained for retry"),
-        }
-        if !self.clipboard_lease.pending() {
-            self.clipboard_attempt = None;
         }
     }
 }

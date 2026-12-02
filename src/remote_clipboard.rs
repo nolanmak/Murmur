@@ -27,14 +27,18 @@ impl Error {
         match self {
             Self::Busy => "Remote copy blocked · restore previous clipboard, then review again",
             Self::Unsupported => {
-                "Remote clipboard format unsupported · copy plain text, then review again"
+                "Clipboard unsupported for remote copy · copy a single plain-text item, then review again"
             }
-            Self::Unavailable => "Remote clipboard unavailable · review again to retry",
+            Self::Unavailable => {
+                "Remote clipboard data unavailable · copy plain text or retry review"
+            }
             Self::Changed => "Clipboard changed during remote copy · review again to retry",
             Self::WriteFailed => {
                 "Remote clipboard write failed · restore previous clipboard, then review again"
             }
-            Self::InvalidText => "Remote transcript must be a single line · record again",
+            Self::InvalidText => {
+                "Remote copy needs one nonempty line without control characters · record again"
+            }
         }
     }
 }
@@ -160,6 +164,9 @@ impl Lease {
         }
     }
     pub fn pending(&self) -> bool {
-        self.saved.is_some()
+        self.pending_attempt().is_some()
+    }
+    pub fn pending_attempt(&self) -> Option<Attempt> {
+        self.saved.as_ref().map(|saved| saved.id)
     }
 }

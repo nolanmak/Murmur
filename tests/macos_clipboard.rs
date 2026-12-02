@@ -25,16 +25,16 @@ mod native {
     }
     fn native_adapter_round_trips_unicode_and_multiple_materialized_formats() {
         let board = Board::new();
-        set(&board.0, "original");
-        let rtf = NSString::from_str("com.example.materialized-metadata");
-        unsafe {
-            board.0.addTypes_owner(&NSArray::from_slice(&[&*rtf]), None);
-        }
-        assert!(
-            board
-                .0
-                .setData_forType(Some(&NSData::with_bytes(br"{\rtf1 original}")), &rtf)
-        );
+        let item = NSPasteboardItem::new();
+        let text = "original".as_bytes();
+        let metadata = b"\0\xfffixture\0";
+        let kind = NSString::from_str("com.example.materialized-metadata");
+        assert!(item.setData_forType(&NSData::with_bytes(text), &text_type()));
+        assert!(item.setData_forType(&NSData::with_bytes(metadata), &kind));
+        board.0.clearContents();
+        let object: &ProtocolObject<dyn NSPasteboardWriting> = ProtocolObject::from_ref(&*item);
+        assert!(board.0.writeObjects(&NSArray::from_slice(&[object])));
+        assert_eq!(board.0.pasteboardItems().unwrap().len(), 1);
         let mut clipboard = MacClipboard::new(
             board.0.clone(),
             objc2::MainThreadMarker::new().expect("native tests run on main thread"),
@@ -47,30 +47,35 @@ mod native {
             board.0.stringForType(&text_type()).unwrap().to_string(),
             "Café 👋  日本語"
         );
+        lease
+            .share(&mut clipboard, Attempt(2), "second copy")
+            .unwrap();
         assert_eq!(
-            lease.recover(&mut clipboard, Attempt(1), None),
-            Ok(Recovery::Retained)
+            board.0.dataForType(&text_type()).unwrap().to_vec(),
+            b"second copy"
         );
         assert_eq!(
             lease.recover(
                 &mut clipboard,
                 Attempt(1),
-                Some(RestoreReason::ConsumptionConfirmed)
+                Some(RestoreReason::UserRequested)
+            ),
+            Ok(Recovery::Nothing)
+        );
+        assert_eq!(
+            lease.recover(
+                &mut clipboard,
+                Attempt(2),
+                Some(RestoreReason::UserRequested)
             ),
             Ok(Recovery::Restored)
         );
-        assert_eq!(
-            board.0.stringForType(&text_type()).unwrap().to_string(),
-            "original"
-        );
-        assert_eq!(
-            board.0.dataForType(&rtf).unwrap().to_vec(),
-            br"{\rtf1 original}"
-        );
-        assert_eq!(
-            board.0.dataForType(&rtf).unwrap().to_vec(),
-            br"{\rtf1 original}"
-        );
+        let items = board.0.pasteboardItems().unwrap();
+        assert_eq!(items.len(), 1);
+        let restored = items.iter().next().unwrap();
+        assert_eq!(restored.types().len(), 2);
+        assert_eq!(restored.dataForType(&text_type()).unwrap().to_vec(), text);
+        assert_eq!(restored.dataForType(&kind).unwrap().to_vec(), metadata);
     }
     fn native_adapter_preserves_newer_owner_and_refuses_stale_writes() {
         let board = Board::new();
@@ -141,11 +146,31 @@ mod native {
         assert!(board.0.types().is_none_or(|types| types.is_empty()));
     }
 
+    fn native_adapter_rejects_unavailable_data_without_writing() {
+        let board = Board::new();
+        let kind = NSString::from_str("com.example.unavailable");
+        // Advertise a representation without installing a provider or writing data.
+        unsafe {
+            board
+                .0
+                .declareTypes_owner(&NSArray::from_slice(&[&*kind]), None);
+        }
+        let revision = board.0.changeCount();
+        let mut clipboard =
+            MacClipboard::new(board.0.clone(), objc2::MainThreadMarker::new().unwrap());
+        assert_eq!(
+            Lease::default().share(&mut clipboard, Attempt(1), "fixture"),
+            Err(Error::Unavailable)
+        );
+        assert_eq!(board.0.changeCount(), revision);
+    }
+
     pub fn run() {
         native_adapter_round_trips_unicode_and_multiple_materialized_formats();
         native_adapter_preserves_newer_owner_and_refuses_stale_writes();
         native_adapter_rejects_multiple_items_without_modifying_them();
         native_adapter_restores_an_empty_clipboard();
+        native_adapter_rejects_unavailable_data_without_writing();
         for name in ["com.example.filepromise", &"x".repeat(257)] {
             let board = Board::new();
             set(&board.0, "original");
@@ -169,7 +194,6 @@ mod native {
             );
             assert_eq!(board.0.changeCount(), revision);
         }
-        println!("Native clipboard custom-format recovery and rejection contracts passed");
         for oversized in [false, true] {
             let board = Board::new();
             set(&board.0, "original");
@@ -201,6 +225,7 @@ mod native {
             );
             assert_eq!(board.0.changeCount(), revision);
         }
+        println!("Native clipboard custom-format recovery and rejection contracts passed");
     }
 }
 fn main() {
