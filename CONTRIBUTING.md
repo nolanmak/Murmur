@@ -21,3 +21,12 @@ Keep native code in src/platform; no unsafe code in the application core. Preser
 upstream attribution when adapting vendor sources. Never commit .env, audio,
 transcripts, signing material or build artifacts. This repository is public;
 use synthetic examples and keep personal data out of code, issues, and evidence.
+
+For Linux indicator changes, run `python3 tests/linux_indicator_layout.py`
+from a graphical session at 1× and 2× (`GDK_SCALE=1` and `GDK_SCALE=2`).
+Set `MURMUR_SCREENSHOTS` to an existing output directory to save synthetic
+renderer screenshots. In a debug build, also run repeated manual start, stop,
+and cancel sessions with fixture input. Verify that rendering leaves the
+destination focused after switching back to it and that moving and resizing
+the window across displays keeps the indicator and diagnostics readable.
+Renderer previews alone do not verify capture or focus.
