@@ -36,7 +36,7 @@ class IndicatorLayout(unittest.TestCase):
         for status, detail, transcript, start, stop, cancel in STATES:
             with self.subTest(status=status):
                 UI["render"](dict(status=status, detail=detail, transcript=transcript,
-                                  start=start, stop=stop, cancel=cancel))
+                                  start=start, stop=stop, cancel=cancel, copy=bool(transcript)))
                 # Allocate synchronously, including after a review pane is shown.
                 WINDOW.check_resize()
                 while Gtk.events_pending():

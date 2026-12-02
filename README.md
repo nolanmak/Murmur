@@ -239,6 +239,9 @@ remain English-only from Murmur's point of view. See [language behavior](docs/vo
 
 ### Linux desktop controls
 
+See the [Linux support matrix](docs/linux-support.md) for capability checks and
+native validation status.
+
 On a Linux graphical desktop, install Python 3 with PyGObject and the GTK 3
 typelib, plus the PulseAudio utilities (`pactl` and `parec`). Capture uses the
 default microphone through PulseAudio or PipeWire's PulseAudio compatibility

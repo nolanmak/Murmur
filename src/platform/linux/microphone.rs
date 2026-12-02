@@ -1,7 +1,7 @@
 use fotw_audio::{
     AudioTap, CaptureTimestamp, FrameFlags, FrameSink, SampleFormat, StreamFormat, TapError, TapId,
 };
-use std::io::Read;
+use std::io::{Read, Seek};
 #[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
@@ -10,6 +10,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 pub const INPUT_HELP: &str = "Check that the microphone is enabled and selected in Sound Settings, and that Murmur can access the PulseAudio or PipeWire audio server.";
 
@@ -25,38 +26,71 @@ struct Source {
     stopping: Arc<AtomicBool>,
 }
 
+pub fn default_input() -> Result<String, String> {
+    // Resolve the executable without opening the microphone.
+    let available = std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|dir| {
+            rustix::fs::access(dir.join("parec"), rustix::fs::Access::EXEC_OK).is_ok()
+                && dir.join("parec").is_file()
+        })
+    });
+    if !available {
+        return Err("Microphone recorder unavailable. Install the package that provides parec (PulseAudio utilities), then retry.".into());
+    }
+    let source = pactl(&["get-default-source"])?;
+    let device = source.trim();
+    if device.is_empty() || device == "@NONE@" || device.ends_with(".monitor") {
+        return Err(
+            "Select a microphone as the default input in Sound Settings, then retry.".into(),
+        );
+    }
+    let state = pactl(&["get-source-mute", device])?;
+    if !matches!(state.trim(), "Mute: yes" | "Mute: no") {
+        return Err("Cannot verify the default microphone on the audio server.".into());
+    }
+    Ok(device.into())
+}
+
+fn pactl(args: &[&str]) -> Result<String, String> {
+    const ERROR: &str = "Cannot query the microphone through pactl. Check that PulseAudio utilities and the audio server are available.";
+    // A file keeps polling and reaping independent of pipe capacity and EOF.
+    let mut output = tempfile::tempfile().map_err(|_| ERROR.to_string())?;
+    let mut child = Command::new("pactl")
+        .args(args)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(output.try_clone().map_err(|_| ERROR.to_string())?)
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| ERROR.to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return Err(ERROR.into()),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ERROR.into());
+            }
+        }
+    }
+    let mut value = String::new();
+    output.rewind().map_err(|_| ERROR.to_string())?;
+    output
+        .take(4096)
+        .read_to_string(&mut value)
+        .map_err(|_| ERROR.to_string())?;
+    Ok(value)
+}
+
 impl Microphone {
     pub fn prepare() -> Result<crate::capture::PreparedInput, String> {
-        // Resolve the executable without opening the microphone.
-        let available = std::env::var_os("PATH").is_some_and(|path| {
-            std::env::split_paths(&path).any(|dir| {
-                rustix::fs::access(dir.join("parec"), rustix::fs::Access::EXEC_OK).is_ok()
-                    && dir.join("parec").is_file()
-            })
-        });
-        if !available {
-            return Err("Microphone recorder unavailable. Install the package that provides parec (PulseAudio utilities), then retry.".into());
-        }
-        let default_source = Command::new("pactl")
-            .arg("get-default-source")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .map_err(|_| "Cannot check microphone selection. Install pactl (PulseAudio utilities), then retry.".to_string())?;
-        if !default_source.status.success() {
-            return Err("Cannot read the default microphone from the audio server.".into());
-        }
-        let device = std::str::from_utf8(&default_source.stdout)
-            .map_err(|_| "Cannot identify the default microphone.")?
-            .trim();
-        if device.is_empty() || device == "@NONE@" || device.ends_with(".monitor") {
-            return Err(
-                "Select a microphone as the default input in Sound Settings, then retry.".into(),
-            );
-        }
+        let device = default_input()?;
         Ok(crate::capture::PreparedInput::new(Box::new(Self {
-            id: TapId::mic(device),
-            device: device.into(),
+            id: TapId::mic(&device),
+            device,
             source: None,
         })))
     }
