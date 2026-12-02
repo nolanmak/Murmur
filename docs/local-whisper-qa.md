@@ -66,3 +66,63 @@ their silence thresholds; noisy silence can still hallucinate. Aborting an HTTP
 request prevents insertion/submission but does not promise immediate engine
 compute interruption. Local STT does not make separately configured TTS or
 native Codex/Claude reasoning local.
+
+## M4 release acceptance
+
+The [M4 synthetic report](local-whisper-m4-qa.json) records whisper.cpp 1.9.1
+and the same pinned base.en model on an Apple M4 with 16 GiB. With a Rust build
+running concurrently, the first request took 2.508 s, warm p95 was 0.189 s, and
+normalized WER was 0.599% for the clean synthetic corpus. The report covers
+raw-engine requests and has no process-tree memory measurement. The
+[real adapter busy-recovery report](local-busy-recovery.md) separately records
+three successful next requests after cancellation on the same hardware class.
+Those trials observed busy capacity after cancellation and recovery without an
+engine restart. They provide no immediate compute-interruption measurement.
+
+Record the source commit or PR, signed app and engine binary SHA-256, engine
+version, model SHA-256, hardware, macOS version, desktop load, and input device
+for each new run. Keep the raw-engine result separate from native timing.
+For the raw-engine first-request measurement, start a fresh engine and run the
+benchmark before sending any inference to it. The warm p95 uses the remaining
+clean 10-second clips. The benchmark now also reports the text and word counts
+for digital silence, seeded white noise, and a 120-second repetition of the
+technical fixture. Diagnostic clips are excluded from clean WER and warm p95.
+For native timing, measure Control release to observed insertion and sample
+resident memory for the app and its runtime process tree during cold and warm
+runs. Preserve the original M3 and M4 reports when adding new evidence.
+
+| Gate | Evidence to record | Status |
+| --- | --- | --- |
+| Signed app and real microphone | Input device, permission outcome, Control hold/release, supported app, expected synthetic phrase and actual field contents | Outstanding |
+| Focus switch | Contents of the original and newly focused fields after switching focus during an attempt | Outstanding |
+| Escape and stale completion | Field contents immediately after Escape and after delayed cloud, local, and cleanup results, plus the next attempt's contents | Outstanding |
+| Engine interruption and recovery | Time from cancellation until inference stops, how work termination was observed, and whether a fresh request succeeds on the same engine or needs a restart | Immediate interruption outstanding |
+| Sleep/wake and device transitions (#61) | Field contents and next-attempt result after sleep/wake and after available input devices are changed or disconnected | Outstanding |
+| Offline and mid-utterance failure (#60) | Selected route, network denial and observed failure, actual field contents after late completions, and next-attempt result | Native run outstanding |
+| Paired human speech (FlyOnTheWall #118) | Paired WER and cold/warm end-to-end timings with process-tree memory under normal desktop load | Outstanding |
+| Noisy silence | Room/device conditions, observed output and field contents for background noise without speech | Outstanding |
+
+Use disposable fields and scripted phrases for native insertion checks. Record
+the actual field text, including an empty field where applicable. A paste
+dispatch indication alone cannot verify field contents. Keep physical audio and
+personal sessions out of regression fixtures.
+
+## Benchmark regression run
+
+- Red: `python3 -m unittest discover -s scripts -p test_benchmark_local_whisper.py`
+  first failed because the fixture plan and threshold summary were missing.
+  A later red run showed silent synthesis was accepted as a speech fixture.
+- Green: the same command passed all three tests. Local `ffmpeg` renders
+  confirmed 16 kHz mono PCM16 and exact sample counts for silence, seeded
+  noise, and the 120-second loop using a synthetic PCM source. In this
+  workspace `say` produced no samples, and the benchmark rejected the
+  padded silence instead of submitting it as speech.
+- `CARGO_TARGET_DIR="$PWD/target" cargo test --offline --test completion
+  --test cleanup_completion --test local_busy --test fallback` passed all
+  nine completion and cleanup tests and the fallback cancellation test.
+  Eleven fallback tests stopped at denied loopback binds. Cargo stopped
+  before running the local busy tests. `cargo fmt --all -- --check` passed.
+- `python3 -m unittest discover -s scripts -p test_local_whisper.py -k busy_refuses`
+  stopped at the fixture's loopback bind with `PermissionError` in this
+  workspace. No new real engine/model result or native-device acceptance was
+  measured here.
