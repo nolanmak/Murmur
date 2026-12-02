@@ -66,3 +66,58 @@ Running the two new capture tests also stopped at fixture setup (0 passed,
 `Operation not permitted (1)`, matching the [previous validation record](VALIDATION.md#macos-permission-onboarding-and-recording-gate).
 Synthetic socket runtime results still need a runner that permits loopback
 binds. The native red/green record remains open.
+
+## X11 hold-Control adapter
+
+The adapter observes RECORD device key events on native X11. It leaves key
+delivery to X11 and uses the same 350 ms hold policy as macOS. It needs the
+server's RECORD extension and the `libxcb-record.so.0` runtime library. The
+desktop host can drive the listener on a worker and keep its manual controls
+available when registration or polling reports an error. The host calls
+`Adapter::suspend` on session lock or sleep and `Adapter::resume` when the
+session is active again. After a connection failure, it creates a new listener.
+Presses already held across recovery must be released before a fresh hold can
+start. If the controller ends or replaces the shortcut recording through a
+manual action, it calls `Adapter::disarm` so an old release cannot stop the
+next recording.
+
+| Shortcut criterion | Local evidence | Native status |
+| --- | --- | --- |
+| Left, right and overlapping Control | [Threshold, repeats and overlap](../tests/x11_shortcut.rs) with a fake clock | Open in terminal, editor and browser |
+| Quick taps and Control chords before and after the threshold | [Chord and quick-tap sequences](../tests/x11_shortcut.rs). The RECORD listener observes input without grabbing it. | Open in terminal, editor and browser |
+| Escape cancels without insertion | [Cancellation and late completion](../tests/x11_shortcut.rs) through the shared recording controller | Open through Linux capture and insertion |
+| Focus/session loss, missing release and shutdown | [Reset and rearming sequences](../tests/x11_shortcut.rs) cover policy recovery | Open for native focus/session transitions, lost release and disconnect |
+| Registration failure and manual Start/Stop | The [native probe](../examples/x11_shortcut_qa.rs) shows errors and keeps accepting manual commands | Open in the desktop host. RECORD is non-exclusive, so it cannot report another listener observing the same standalone hold. |
+| macOS hotkey regression | `cargo test --locked --test control_key --test hotkey --test space_hotkey --test sleep_shortcut` | 21 passed on macOS |
+
+Before implementation, `rustc --edition=2024 --test` on the standalone test
+harness reported `E0432: unresolved import murmur::platform::x11_shortcut`.
+After implementation, `cargo test --locked --test x11_shortcut` passed the
+six fake-clock and controller cases. Formatting, Clippy and repository checks
+passed. The workspace test run stopped in `agent_speech` (9 passed, 4 failed)
+when the sandbox denied the synthetic fixture's loopback bind.
+
+Run `cargo run --locked --example x11_shortcut_qa` in an interactive Linux
+X11 session as an ordinary desktop user. The probe logs only state transitions
+and uses the shared controller without opening a microphone or inserting text.
+
+1. In each disposable terminal, editor and browser field, tap either Control
+   and use a regular Control shortcut. Confirm the target gets its normal
+   behavior and the probe emits no transition.
+2. Hold each Control for longer than 350 ms. Repeat with both overlapped and
+   release them in both orders. Expect one `shortcut Start` followed by one
+   `shortcut Finish` on the last release.
+3. After `shortcut Start`, press Escape or a Control chord, or switch focus
+   with the mouse. Expect one `shortcut Cancel` and no Finish. Release both
+   controls and verify a new hold works.
+4. With a disposable X11 display, disconnect the display while holding Control.
+   Verify cancellation and a visible error. Use a keyboard-event fixture with
+   a dropped release to check that physical keymap reconciliation cancels.
+   Repeat a normal hold after reconnection. In a separate run, send `quit`
+   to the probe during a hold and verify cancellation on shutdown.
+5. Run the probe with `DISPLAY=` to exercise registration failure. Enter
+   `start` and `stop` and expect `manual Start` and `manual Finish`.
+
+The probe validates X11 events and the controller boundary. Linux session
+hooks, recording and insertion through the desktop entry point still need
+native integration evidence.
