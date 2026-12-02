@@ -20,3 +20,5 @@ pub mod macos_cleanup;
 
 #[cfg(target_os = "macos")]
 pub mod macos_transcription;
+
+pub mod x11_shortcut;
