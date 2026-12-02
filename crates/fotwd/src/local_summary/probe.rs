@@ -15,6 +15,8 @@ pub struct DeviceProfile {
     pub performance_cpus: Option<u32>,
     /// Available disk bytes on the selected installation volume.
     pub available_disk_bytes: Option<u64>,
+    /// Mac hardware model identifier for matching catalog performance samples.
+    pub hardware_model: Option<String>,
     /// OS version for runtime compatibility checks.
     pub macos_version: Option<String>,
 }
@@ -22,6 +24,7 @@ pub struct DeviceProfile {
 #[derive(Default)]
 struct RawMemory {
     arm64: bool,
+    hardware_model: Option<String>,
     version: Option<String>,
     physical: Option<u64>,
     page_bytes: Option<u64>,
@@ -58,9 +61,16 @@ fn snapshot(raw: &RawMemory) -> HardwareSnapshot {
     }
 }
 
-fn supported_version(version: &str) -> bool {
-    let parts: Option<Vec<u32>> = version.split('.').map(|part| part.parse().ok()).collect();
-    parts.is_some_and(|p| p.len() >= 2 && p.len() <= 3 && (p[0], p[1]) >= (14, 4))
+pub(super) fn supported_version(version: &str) -> bool {
+    version_parts(version).is_some_and(|parts| parts >= [14, 4, 0])
+}
+
+pub(super) fn version_parts(version: &str) -> Option<[u32; 3]> {
+    let mut parts = version.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    parts.next().is_none().then_some([major, minor, patch])
 }
 
 /// Observe system metadata and the installation volume. Missing/unknown fields
@@ -73,6 +83,7 @@ pub fn probe(installation_directory: &Path) -> DeviceProfile {
         logical_cpus,
         performance_cpus,
         available_disk_bytes: disk_available(installation_directory),
+        hardware_model: raw.hardware_model,
         macos_version: raw.version,
     }
 }
@@ -138,12 +149,12 @@ mod native {
         };
         (result == 0 && size == std::mem::size_of::<T>()).then_some(value)
     }
-    fn version() -> Option<String> {
+    fn string(name: &CStr) -> Option<String> {
         let mut bytes = [0_u8; 64];
         let mut size = bytes.len();
         let result = unsafe {
             libc::sysctlbyname(
-                c"kern.osproductversion".as_ptr(),
+                name.as_ptr(),
                 bytes.as_mut_ptr().cast(),
                 &raw mut size,
                 std::ptr::null_mut(),
@@ -196,7 +207,8 @@ mod native {
         let pages = pages();
         let raw = RawMemory {
             arm64: number::<u32>(c"hw.optional.arm64") == Some(1),
-            version: version(),
+            hardware_model: string(c"hw.model"),
+            version: string(c"kern.osproductversion"),
             physical: number(c"hw.memsize"),
             page_bytes: pages.map(|p| p.0),
             free_pages: pages.map(|p| p.1),
@@ -218,6 +230,7 @@ mod tests {
     fn valid() -> RawMemory {
         RawMemory {
             arm64: true,
+            hardware_model: Some("MacFixture".into()),
             version: Some("14.4.1".into()),
             physical: Some(16 * GIB),
             page_bytes: Some(16384),
