@@ -502,9 +502,7 @@ mod tests {
     }
     #[tokio::test]
     async fn cancelled_generation_stops_its_owned_runtime_and_cannot_be_reused() {
-        // Deliberately slower than the former shared two-second deadline:
-        // fixture boot under CI load must not consume the cancellation budget.
-        let (process, listening, marker) = process::stalled_fixture(Duration::from_secs(3));
+        let (process, allow_listen, listening, marker) = process::stalled_fixture();
         let config = RuntimeConfig {
             ownership_directory: "/unused".into(),
             model_id: "fixture".into(),
@@ -527,7 +525,8 @@ mod tests {
             queue: Semaphore::new(5),
             serial: Semaphore::new(1),
         });
-        let startup_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        // Allow for sandbox and interpreter startup under parallel CI load.
+        let startup_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         while !adapter.process.socket.exists() {
             adapter
                 .process
@@ -539,8 +538,10 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        // bind() creates the path before listen(). The fixture deliberately
-        // pauses between them, so path existence cannot serve as readiness.
+        // The fixture waits here so the bound-but-not-listening state is
+        // exercised even if the test runner is delayed.
+        assert!(!listening.exists());
+        std::fs::write(allow_listen, b"").unwrap();
         while !listening.exists() {
             adapter
                 .process
