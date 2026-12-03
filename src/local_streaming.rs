@@ -356,22 +356,17 @@ impl Endpoint {
     pub async fn prepare(&self, language: &str, deadline: Duration) -> Result<Self, String> {
         crate::language::validate_tag(language)?;
         let binding = self.service.ready(deadline).await?;
-        let base = language.split('-').next().unwrap_or(language);
-        let language = match language {
-            "multi" | "auto" => None,
-            _ if binding.languages.iter().any(|l| l == language || l == base) => {
-                Some(language.to_owned())
-            }
-            _ => {
-                return Err(format!(
-                    "Local streaming does not transcribe the selected language ({language})"
-                ));
-            }
-        };
+        // The helper can auto-detect for unknown prompts. Require the exact
+        // saved code so preflight guarantees the requested prompt is available.
+        if !binding.languages.iter().any(|code| code == language) {
+            return Err(format!(
+                "Local streaming does not transcribe the selected language ({language})"
+            ));
+        }
         Ok(Self {
             service: self.service.clone(),
             binding: Some(binding),
-            language,
+            language: Some(language.to_owned()),
         })
     }
 
