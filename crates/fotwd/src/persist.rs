@@ -78,6 +78,11 @@ pub fn persist_live_session(
             .ok_or_else(|| {
                 fotw_store::StoreError::InvalidArgument("capture has no session identity".into())
             })?;
+        if db.session_note_meeting(session)?.is_some() {
+            return Err(fotw_store::StoreError::InvalidArgument(
+                "capture already has a saved meeting; session files retained".into(),
+            ));
+        }
         if !has_session_notes(db, session)? {
             // Keep the WAL, including any gap padding. Recovery can still
             // attach a draft saved by a notes request already in flight.

@@ -125,6 +125,18 @@ fn a_conflicting_live_save_keeps_the_log_edited_primary_and_user_title() {
             .unwrap();
         db.meetings().set_title(&id, "A prior title").unwrap();
         db.meetings().set_title(&id, "Recovered recording").unwrap();
+        let empty = SessionOutcome {
+            dir: c.dir.clone(),
+            started_at_ms: c.started,
+            capture_ended_at_ms: Some(c.ended),
+            ..Default::default()
+        };
+        let saved = fotwd::persist::persist_live_session(&mut db, &empty, "Live title", || None);
+        assert!(
+            matches!(saved, Err(fotw_store::StoreError::InvalidArgument(message))
+                if message.contains("capture already has a saved meeting"))
+        );
+        assert!(!c.dir.join("no-delivered-audio").exists());
         if !journaled {
             std::fs::remove_file(c.dir.join("system.stt-coverage.jsonl")).unwrap();
         }
