@@ -613,6 +613,63 @@ pub fn decision_counts(conn: &Connection, engine_id: &str) -> rusqlite::Result<(
     )
 }
 
+/// Library-wide evidence required to revisit the auto unlock policy.
+pub const AUTO_UNLOCK_REVIEW_MIN: i64 = 50;
+
+/// Human release outcomes for the library or a single engine.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DecisionTally {
+    /// The engine id, or none for the whole library.
+    pub engine_id: Option<String>,
+    /// Releases approved without edits.
+    pub approved_unchanged: i64,
+    /// Releases approved after edits.
+    pub approved_edited: i64,
+    /// Releases dropped during review.
+    pub dropped: i64,
+}
+
+impl DecisionTally {
+    /// Total human decisions in this tally.
+    #[must_use]
+    pub fn total(&self) -> i64 {
+        self.approved_unchanged + self.approved_edited + self.dropped
+    }
+}
+
+/// Human release outcomes from one snapshot, library total first.
+///
+/// # Errors
+/// The read failed.
+pub fn decision_tallies(conn: &Connection) -> rusqlite::Result<Vec<DecisionTally>> {
+    let mut stmt = conn.prepare(
+        "WITH engines AS (
+           SELECT engine_id,
+                  SUM(decision = 'approved_unchanged') AS unchanged,
+                  SUM(decision = 'approved_edited') AS edited,
+                  SUM(decision = 'dropped') AS dropped
+           FROM release_decisions
+           WHERE decision IN ('approved_unchanged', 'approved_edited', 'dropped')
+           GROUP BY engine_id
+         )
+         SELECT NULL AS engine_id, COALESCE(SUM(unchanged), 0),
+                COALESCE(SUM(edited), 0), COALESCE(SUM(dropped), 0)
+         FROM engines
+         UNION ALL
+         SELECT engine_id, unchanged, edited, dropped FROM engines
+         ORDER BY engine_id",
+    )?;
+    stmt.query_map([], |row| {
+        Ok(DecisionTally {
+            engine_id: row.get(0)?,
+            approved_unchanged: row.get(1)?,
+            approved_edited: row.get(2)?,
+            dropped: row.get(3)?,
+        })
+    })?
+    .collect()
+}
+
 /// Whether every address has been sent a release before (D19 ledger).
 ///
 /// # Errors

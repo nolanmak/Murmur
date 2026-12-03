@@ -264,6 +264,14 @@ async fn run_cli(args: Vec<String>) -> ExitCode {
             let root = args.get(1).map_or_else(default_root, PathBuf::from);
             list(root)
         }
+        Some("release-unlock-review") => {
+            if args.len() > 2 || args.get(1).is_some_and(|arg| arg.starts_with('-')) {
+                eprintln!("usage: fotwd release-unlock-review [dir]");
+                return ExitCode::FAILURE;
+            }
+            let root = args.get(1).map_or_else(default_root, PathBuf::from);
+            release_unlock_review(&root)
+        }
         Some("retention") => {
             let pos = positionals(&args[1..], &["--days", "--budget-gib"]);
             let root = pos.first().map_or_else(default_root, PathBuf::from);
@@ -313,6 +321,7 @@ async fn run_cli(args: Vec<String>) -> ExitCode {
                  retitle-legacy [dir] [--apply] | \
                  templates <list|install|show <slug>> | \
                  export <id> [dir] [--format md|txt|json] [--out <file>] | \
+                 release-unlock-review [dir] | \
                  export-all <dest> [dir] [--audio] [--resume] [--yes-plaintext] | \
                  export-okf <dest> [dir] | \
                  mcp [dir] | \
@@ -1425,6 +1434,42 @@ fn a_retention_partial_update_refuses_to_replace_an_invalid_policy() {
 /// Open the library beside the sessions, keyed from the OS keychain.
 fn open_db(root: &std::path::Path) -> Result<Db, String> {
     fotwd::open_library(root)
+}
+
+fn release_unlock_review(root: &std::path::Path) -> ExitCode {
+    use fotwd::release::store::{AUTO_UNLOCK_REVIEW_MIN, decision_tallies};
+
+    let tallies =
+        match open_db(root).and_then(|db| decision_tallies(db.conn()).map_err(|e| e.to_string())) {
+            Ok(tallies) => tallies,
+            Err(e) => {
+                eprintln!("fotwd: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+
+    for tally in tallies {
+        let total = tally.total();
+        let scope = match tally.engine_id.as_deref() {
+            Some(engine) => format!("Engine {engine:?}"),
+            None => {
+                let status = if total >= AUTO_UNLOCK_REVIEW_MIN {
+                    "ready"
+                } else {
+                    "pending"
+                };
+                println!(
+                    "Threshold review {status} ({total}/{AUTO_UNLOCK_REVIEW_MIN} human decisions)"
+                );
+                "Library".to_owned()
+            }
+        };
+        println!(
+            "{scope}: {total} human decisions, {} approved unchanged, {} approved edited, {} dropped",
+            tally.approved_unchanged, tally.approved_edited, tally.dropped
+        );
+    }
+    ExitCode::SUCCESS
 }
 
 /// The placeholder a meeting is persisted under, before enrichment names it.
