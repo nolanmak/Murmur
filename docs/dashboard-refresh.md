@@ -243,3 +243,55 @@ This advances #123 without closing its full memory/accessibility/physical
 acceptance. No capture, provider, credential, clipboard, installed app or user
 library was used. Owned preview servers, temporary libraries and one-use URL
 files were removed; the fixture stores no real conversation data.
+
+## Dashboard library and reading surfaces
+
+The latest pass uses the pinned revision and source map above. The library
+header and search follow the SidebarView and DashboardRootView pattern. The
+header remains above the scrolling history, and the sidebar stacks above the
+reading pane on narrow screens. Rows retain their title, date, duration or
+state, and accessible current selection.
+
+MeetingDetailView informs the title, date, actions, and summary-first layout.
+MeetingNotesView informs the separate notes surface, which uses the existing
+revisioned notes editor. Transcript and sharing use the same surface, border,
+spacing, and typography tokens. The transcript stacks metadata over the words
+when its reading column narrows. The recording header stays reachable above
+the reading panes, with the recording dot, elapsed time and Stop. The existing
+health disclosure wraps source status when space is tight. Saved-meeting
+loading and errors occupy the detail pane while updating the Return to
+recording action. The rest of the live transcript rendering is unchanged.
+
+### Current before and after
+
+The baseline is FlyOnTheWall revision
+`f6330ef66fc8262d5f453b0192af13a616a8fc84`. Both versions use identical
+synthetic meetings and API responses. The isolated Chromium fixture
+intercepts all requests and uses a synthetic token and clipboard stub.
+
+| Appearance | Width | Before | After |
+| --- | --- | --- | --- |
+| Light | 390 | [Before](dashboard-refresh/current/before-light-390.png) | [After](dashboard-refresh/current/after-light-390.png) |
+| Light | 768 | [Before](dashboard-refresh/current/before-light-768.png) | [After](dashboard-refresh/current/after-light-768.png) |
+| Light | 1440 | [Before](dashboard-refresh/current/before-light-1440.png) | [After](dashboard-refresh/current/after-light-1440.png) |
+| Dark | 390 | [Before](dashboard-refresh/current/before-dark-390.png) | [After](dashboard-refresh/current/after-dark-390.png) |
+| Dark | 768 | [Before](dashboard-refresh/current/before-dark-768.png) | [After](dashboard-refresh/current/after-dark-768.png) |
+| Dark | 1440 | [Before](dashboard-refresh/current/before-dark-1440.png) | [After](dashboard-refresh/current/after-dark-1440.png) |
+
+[The browser fixture](../crates/fotw-web/tests/fixtures/dashboard-browser.cjs)
+takes an output directory and optional baseline revision. It uses an installed
+Playwright via `PLAYWRIGHT_MODULE` and Chromium via `CHROMIUM_EXECUTABLE`.
+It checks keyboard focus and selection, search and empty results, restored
+selection, clipboard payload, Markdown download, and recording navigation
+against synthetic responses. The 390px cases also exercise the controls at
+195 CSS pixels, the effective width of a 390px viewport at 200% zoom. Native
+screen-reader output, actual browser zoom, physical capture and live providers
+were outside this capture.
+
+Core token contrast in light and dark respectively is 13.57:1 and 14.54:1 for
+canvas text, 4.70:1 and 4.61:1 for selected-row metadata, 7.15:1 and 9.45:1 for
+enabled primary button text, and 7.08:1 and 7.39:1 for recording text.
+
+Notes persistence remains on the [#122 implementation](notes-editor.md).
+Signed-app recording and native controls remain under
+[#58 acceptance](native-connected-shell-progress.md).

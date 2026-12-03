@@ -11,7 +11,17 @@
   --surface: #ffffff;
   --sidebar: #edf0ec;
   --selected: #deebdf;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --radius-control: 8px;
   --radius: 12px;
+  --recording-ink: #a42c26;
+  --primary-ink: #fff;
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --reading-width: 760px;
   --fg: #222b25;
   --muted: #5e6860;
@@ -21,7 +31,7 @@
      red for one meaning — audio is being captured right now — and a second
      red on screen dilutes the one that must never be missed. Amber is the
      caveat colour: read this before you act on it. */
-  --caution: #a1620a;
+  --caution: #855200;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -35,6 +45,8 @@
     --line: #3a483e;
     --accent: #a0d6aa;
     --caution: #e0a54a;
+    --recording-ink: #ff9b93;
+    --primary-ink: #17271c;
   }
 }
 
@@ -50,36 +62,45 @@ body {
   flex-direction: column;
   background: var(--bg);
   color: var(--fg);
-  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  font: 14px/1.5 var(--font-ui);
   overflow-y: auto;
 }
 
-header {
+body > header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   display: flex;
+  flex: none;
   align-items: center;
-  gap: 12px;
-  padding: 16px 24px;
   flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-3) var(--space-6);
   background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
 
-h1 {
-  font-size: 15px;
-  margin: 0;
-  white-space: nowrap;
+body > header h1 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 16px;
+  letter-spacing: -0.02em;
+  margin: 0 auto 0 0;
 }
 
 #search {
-  flex: 1;
-  padding: 10px 14px;
-  min-width: min(180px, 100%);
+  width: 100%;
+  min-height: 40px;
+  padding: var(--space-2) var(--space-3);
   border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--bg);
+  border-radius: var(--radius-control);
+  background: var(--surface);
   color: var(--fg);
   font: inherit;
 }
+
+#search::placeholder { color: var(--muted); opacity: 1; }
 
 .live {
   color: var(--accent);
@@ -95,7 +116,8 @@ h1 {
    page with a socket open is not a page that is recording. Two facts, two
    indicators. */
 .recording {
-  color: #d2453d;
+  --recording-dot: #d2453d;
+  color: var(--recording-ink);
   font-weight: 600;
   text-transform: uppercase;
   font-size: 11px;
@@ -106,6 +128,7 @@ h1 {
    transition or an opacity, so nothing can fade it out and leave a recording
    running behind a dimmed badge. */
 .recording::before {
+  color: var(--recording-dot);
   content: "\25CF";
   margin-right: 4px;
 }
@@ -135,24 +158,29 @@ h1 {
   display: flex;
   align-items: center;
   gap: 4px;
-  white-space: nowrap;
+  min-width: 0;
 }
 
-#record {
+#record,
+#return-live,
+#note-drafts {
   font: inherit;
-  font-size: 12px;
-  padding: 4px 10px;
+  font-weight: 600;
+  padding: var(--space-2) var(--space-3);
   color: var(--fg);
   background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   cursor: pointer;
 }
 
-#record:disabled {
-  color: var(--muted);
-  cursor: not-allowed;
+#record:enabled {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--primary-ink);
 }
+
+#record:disabled { color: var(--muted); cursor: not-allowed; }
 
 /* The column heights come from flex on the body, not from a hardcoded
    calc(): the GitHub-export bar made the old 90px a lie, which pushed the
@@ -168,20 +196,27 @@ main {
   min-height: max(18rem, 55dvh);
 }
 
-nav {
-  padding: 12px;
+.library {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   background: var(--sidebar);
-  overflow-y: auto;
   border-right: 1px solid var(--line);
 }
+
+.library-header { padding: var(--space-4) var(--space-4) var(--space-2); }
+.library-header h2 { margin: 0 0 var(--space-3); font-size: 16px; }
+#list { overflow-y: auto; padding: var(--space-1) var(--space-4) var(--space-4); }
+#list > :last-child { margin-bottom: 0; }
 
 .meeting {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-1);
   width: 100%;
-  padding: 14px;
-  margin-bottom: 6px;
+  padding: var(--space-3);
+  margin-bottom: var(--space-1);
   border: 1px solid transparent;
   border-radius: var(--radius);
   overflow-wrap: anywhere;
@@ -224,7 +259,28 @@ section {
   margin-right: auto;
 }
 
-#detail { overflow-wrap: anywhere; }
+#detail {
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+  padding: var(--space-6) var(--space-8);
+}
+#detail > :first-child { margin-top: 0; }
+#detail .summary,
+#detail .transcript,
+#detail section.notes {
+  margin-block: var(--space-6);
+  padding: var(--space-4) var(--space-6);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow: visible;
+}
+#detail :is(.summary, .transcript, section.notes) > h3:first-child { margin-top: 0; }
+#detail .summary > .summary-body,
+#detail section.notes > .note-body { padding: 0; border: 0; }
+.transcript #segments { font-size: 15px; line-height: 1.6; }
+#list .meeting:focus-visible { outline-offset: -3px; }
+body > #status:empty { padding: 0; }
 #detail h2 { font-size: 26px; line-height: 1.25; letter-spacing: -0.025em; }
 #detail h3 { margin-top: 28px; font-size: 16px; }
 .meeting[aria-current="true"] {
@@ -441,7 +497,6 @@ button, summary { min-height: 36px; }
 #sum-save,
 .gh-retry,
 .gh-sync-now,
-#return-live,
 .copy {
   font: inherit;
   font-size: 12px;
@@ -597,28 +652,21 @@ button, summary { min-height: 36px; }
     min-height: 100dvh;
   }
 
-  header {
-    flex-wrap: wrap;
-    row-gap: 8px;
-  }
-
-  #search {
-    /* Full width on its own row, so the controls after it wrap as a group
-       rather than one at a time. */
-    flex-basis: 100%;
-    order: 1;
-  }
+  body > header { padding-inline: var(--space-4); }
+  body > header h1 { flex-basis: 100%; }
 
   main {
     display: block;
     flex: none;
   }
 
-  nav {
-    max-height: 35vh;
-    max-height: 35dvh;
+  .library {
     border-right: 0;
     border-bottom: 1px solid var(--line);
+  }
+  #list {
+    max-height: 26vh;
+    max-height: 26dvh;
   }
 
   section {
@@ -626,6 +674,7 @@ button, summary { min-height: 36px; }
   }
 
   #detail {
+    padding: var(--space-4);
     /* Keep the transcript's own scroll owner for live following/history,
        while giving it usable room even below a tall wrapped header. */
     height: 75vh;
@@ -661,7 +710,7 @@ button, summary { min-height: 36px; }
 }
 
 /* Purpose-aware sharing drafts and a dedicated, transcript-safe print surface. */
-.sharing-panel { margin: 1.5rem 0; padding: 1.25rem; border: 1px solid var(--border, #d9dde4); border-radius: 12px; }
+.sharing-panel { margin: var(--space-6) 0; padding: var(--space-4) var(--space-6); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
 .sharing-panel h3 { margin-top: 0; }
 .document-preferences { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin: 1rem 0; }
 .document-field { display: flex; flex-direction: column; gap: .4rem; font-size: .85rem; }
@@ -697,10 +746,9 @@ button, summary { min-height: 36px; }
   #sharing-print .document-transcript { break-before: page; }
   #sharing-print .document-omission { font-style: italic; }
 }
-.sharing-panel button { padding: .55rem .85rem; border: 1px solid #606e81; border-radius: 6px; cursor: pointer; font: inherit; font-size: .85rem; background: #253449; color: #f4f7fb; }
-.sharing-panel button:hover:not(:disabled) { background: #344963; }
+.sharing-panel button { padding: .55rem .85rem; border: 1px solid var(--line); border-radius: var(--radius-control); cursor: pointer; font: inherit; font-size: .85rem; background: var(--bg); color: var(--fg); }
+.sharing-panel button:hover:not(:disabled) { background: var(--selected); }
 .sharing-panel button:disabled { opacity: .5; cursor: default; }
-.sharing-panel input:focus-visible, .sharing-panel button:focus-visible, .sharing-panel textarea:focus-visible { outline: 2px solid #74baff; outline-offset: 2px; }
 .sharing-preview h1, #sharing-print h1 { white-space: normal; }
 .sharing-preview .document-transcript { padding: 0; overflow: visible; }
 @media print {
@@ -710,7 +758,7 @@ button, summary { min-height: 36px; }
 .document-options { margin: 1rem 0; }
 .document-options > summary, .document-edit > summary { cursor: pointer; font-weight: 600; }
 .document-options[open] { padding-bottom: .8rem; }
-.sharing-panel .document-primary { background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 600; }
+.sharing-panel .document-primary { background: var(--accent); color: var(--primary-ink); border-color: var(--accent); font-weight: 600; }
 .sharing-panel .document-primary:hover:not(:disabled) { filter: brightness(1.08); background: var(--accent); }
 /* The wait between Create and the file arriving is a model call, so it gets motion,
    not just a line of text. Drawn in currentColor so it follows both themes. */
@@ -832,10 +880,9 @@ button, summary { min-height: 36px; }
   cursor: pointer;
   color: var(--muted);
   font-weight: 600;
-  line-height: 36px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.5;
+  padding-block: var(--space-2);
+  overflow-wrap: anywhere;
 }
 .live-status.attention > summary { color: var(--caution); }
 .live-status[open] > summary { margin-bottom: 6px; }
@@ -1035,3 +1082,14 @@ button, summary { min-height: 36px; }
 .share-confirm ul { margin: 4px 0 8px; }
 .share-history { margin: 8px 0; color: var(--muted); font-size: 14px; }
 .share-history ul { margin: 6px 0 0; padding-left: 18px; }
+
+@container (max-width: 34rem) {
+  .segment {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .segment .words { grid-column: 1 / -1; }
+}
+
+@media (max-height: 420px) {
+  body > header { position: static; }
+}

@@ -36,3 +36,15 @@ crates/fotw-stt/src/vocabulary.rs is adapted from Murmur src/vocabulary.rs
 and src/language.rs at revision 9c6723f07e6996dd0aeca87919211cc5519cc7cc.
 Copyright 2026 The Murmur Contributors. Licensed under Apache-2.0.
 Filesystem persistence and native editing remain in Murmur.
+
+Dashboard design reference
+--------------------------
+
+The FlyOnTheWall web dashboard draws layout and presentation concepts from
+Muesli at revision 55c207859bcf6e7c33d99568c4f731662d4c08cd. References:
+design-system/muesli-design-system.html, design-system/README.md,
+MuesliTheme.swift, DashboardRootView.swift, SidebarView.swift,
+MeetingListItemView.swift, MeetingDetailView.swift, and MeetingNotesView.swift.
+See docs/dashboard-refresh.md for the source-to-component map. The web
+implementation uses repository-owned HTML, CSS, and JavaScript and the
+existing FlyOnTheWall icon. It does not incorporate Muesli code or assets.
