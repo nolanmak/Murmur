@@ -14,7 +14,7 @@ fn main() {
     let result = match command.as_str() {
         "--help" | "help" => {
             println!(
-                "Murmur — desktop dictation\n\n{desktop_help}\ndoctor  Report provider configuration without printing secrets\nspeech  Select parakeet, whisper [URL], local [URL], streaming, deepgram or fallback [parakeet|whisper] [URL];\n        speech install-parakeet [--parakeet-from DIR] [--vad-from DIR] installs the Parakeet model;\n        speech install-streaming [--from DIR] installs the streaming (Nemotron 3.5) model\nlanguage CODE  Select an explicit transcription language (default en)\nvocabulary  Import/export/validate a versioned vocabulary profile\ncleanup  Configure a provider, then explicitly turn text cleanup on/off\nprivacy  Choose offline-all (local speech, no cleanup) or configured providers\n{}{desktop_controls}",
+                "Murmur — desktop dictation\n\n{desktop_help}\ndoctor  Report provider configuration without printing secrets\nspeech  Select parakeet, whisper [URL], local [URL], streaming, deepgram or fallback [parakeet|whisper] [URL];\n        speech install-parakeet [--parakeet-from DIR] [--vad-from DIR] installs the Parakeet model;\n        speech install-streaming [--from DIR] installs the streaming (Nemotron 3.5) model\nlanguage CODE  Select an explicit transcription language (default en)\nvocabulary  Import/export/validate a versioned vocabulary profile\ncleanup  Configure a provider, then explicitly turn text cleanup on/off\nhistory  Manage optional local transcript history and retry a selected entry\nprivacy  Choose offline-all (local speech, no cleanup) or configured providers\n{}{desktop_controls}",
                 murmur::agent::cli::USAGE
             );
             #[cfg(target_os = "linux")]
@@ -24,6 +24,7 @@ fn main() {
             Ok(())
         }
         "speech" => configure_speech(),
+        "history" => manage_history(),
         "cleanup" => configure_cleanup(false),
         "privacy" => configure_cleanup(true),
         "vocabulary" => configure_vocabulary(),
@@ -57,6 +58,79 @@ fn main() {
         eprintln!("{error}");
         std::process::exit(1);
     }
+}
+
+fn manage_history() -> Result<(), String> {
+    use murmur::dictation_history::{FileHistory, UNAVAILABLE, now};
+    use std::io::{self, IsTerminal, Write};
+
+    const USAGE: &str =
+        "Usage: murmur history on --allow-plaintext | off | list | retry ID | delete ID | clear";
+    const MISSING: &str = "Transcript unavailable. Run murmur history list to select an entry.";
+    let args: Vec<_> = std::env::args().skip(2).collect();
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let history = FileHistory::for_app()?;
+    let now = now();
+    let unavailable = |_: io::Error| UNAVAILABLE.to_string();
+    match args.as_slice() {
+        ["on", "--allow-plaintext"] => {
+            history.enable().map_err(unavailable)?;
+            println!("Local plaintext transcript history enabled.");
+        }
+        ["off"] => {
+            history.disable().map_err(unavailable)?;
+            println!("Local transcript history disabled and cleared.");
+        }
+        ["clear"] => {
+            history.clear(now).map_err(unavailable)?;
+            println!("Local transcript history cleared.");
+        }
+        ["delete", id] => {
+            if !history.delete(now, id).map_err(unavailable)? {
+                return Err(MISSING.into());
+            }
+            println!("Transcript deleted.");
+        }
+        ["list"] => {
+            let Some(history) = history.read(now).map_err(unavailable)? else {
+                println!("Local transcript history is off.");
+                return Ok(());
+            };
+            if history.entries().is_empty() {
+                println!("Local transcript history is empty.");
+            }
+            for entry in history.entries().iter().rev() {
+                println!("{}", entry.id());
+            }
+        }
+        ["retry", id] => {
+            let snapshot = history.read(now).map_err(unavailable)?;
+            let text = snapshot
+                .as_ref()
+                .and_then(|history| history.select(id))
+                .ok_or(MISSING)?;
+            let stdout = io::stdout();
+            let mut output = stdout.lock();
+            if stdout.is_terminal() {
+                for ch in text.chars() {
+                    if ch.is_control() && !matches!(ch, '\n' | '\t') {
+                        write!(output, "{}", ch.escape_default())
+                            .map_err(|_| "Cannot display transcript")?;
+                    } else {
+                        write!(output, "{ch}").map_err(|_| "Cannot display transcript")?;
+                    }
+                }
+                writeln!(output).map_err(|_| "Cannot display transcript")?;
+            } else {
+                output
+                    .write_all(text.as_bytes())
+                    .map_err(|_| "Cannot write transcript")?;
+            }
+            output.flush().map_err(|_| "Cannot write transcript")?;
+        }
+        _ => return Err(USAGE.into()),
+    }
+    Ok(())
 }
 
 fn configure_cleanup(privacy: bool) -> Result<(), String> {

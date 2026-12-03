@@ -2,6 +2,7 @@ pub mod capture;
 pub mod config;
 pub mod control_key;
 pub mod core;
+pub mod dictation_history;
 pub mod indicator;
 pub mod insertion;
 pub mod local_clipboard;

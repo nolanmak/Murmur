@@ -699,6 +699,7 @@ struct Shell {
     onboarding: Onboarding,
     prompted_at: Instant,
     last: crate::transcript::Latest,
+    history: Option<crate::dictation_history::FileHistory>,
     started: Instant,
     released: Instant,
     retry_at: Instant,
@@ -750,6 +751,11 @@ impl Shell {
         let remote_fixture = std::env::args().any(|arg| arg == "--remote-fixture");
         let local_fixture =
             cfg!(debug_assertions) && std::env::args().any(|arg| arg == "--local-fixture");
+        let history = if local_fixture || remote_fixture {
+            None
+        } else {
+            crate::dictation_history::FileHistory::open_for_desktop()
+        };
         let menu = Menu::new();
         let status = MenuItem::with_id("status", "Hold Control to dictate", false, None);
         let speech = crate::speech::Selection::load(crate::speech::Settings::path());
@@ -970,6 +976,7 @@ impl Shell {
             permissions,
             onboarding: Onboarding::default(),
             prompted_at: Instant::now(),
+            history,
             last: if local_fixture {
                 LOCAL_FIXTURE_TEXT.into()
             } else if remote_fixture {
@@ -1988,7 +1995,7 @@ impl Shell {
                 "copy" if self.recording_remote && self.core.phase == Phase::Idle => {
                     self.review_remote()
                 }
-                "copy" if !self.last.is_empty() => {
+                "copy" if self.core.phase == Phase::Idle && !self.last.is_empty() => {
                     self.copy_local_transcript();
                 }
                 "setup" => {
@@ -2039,6 +2046,12 @@ impl Shell {
             let Some(effect) = self.core.complete(done.generation, done.result) else {
                 continue;
             };
+            if let Some(history) = &self.history
+                && done.command.is_none()
+                && matches!(effect, CompletionEffect::Transcript(_))
+            {
+                history.record_completion(&effect);
+            }
             match effect {
                 CompletionEffect::Transcript(_) if done.command.is_some() => {
                     if let Some(spoken) = done.command.as_ref() {
@@ -2058,10 +2071,6 @@ impl Shell {
                         Some(crate::cleanup::Disposition::Offline) => " · Offline-all",
                         _ => "",
                     };
-                    eprintln!(
-                        "transcription complete: {} characters",
-                        text.chars().count()
-                    );
                     self.last.set(text.clone());
                     if !self.recording_remote && text.contains('\n') {
                         self.show(&self.speech_progress.stage().completion_message(
@@ -2361,6 +2370,17 @@ impl Shell {
     }
     fn copy_local_transcript(&mut self) {
         let main = MainThreadMarker::new().expect("app runs on main thread");
+        let alert = NSAlert::new(main);
+        alert.setMessageText(&NSString::from_str("Copy this transcript?"));
+        alert.setInformativeText(&NSString::from_str(
+            "Copy replaces the clipboard. Paste manually into your chosen field.",
+        ));
+        alert.setAccessoryView(Some(&transcript_scroll(&self.last, 0.0, main)));
+        alert.addButtonWithTitle(&NSString::from_str("Copy for manual paste"));
+        alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        if alert.runModal() != 1000 {
+            return;
+        }
         let mut board = MacLocalBoard::new(NSPasteboard::generalPasteboard(), main, || false);
         match crate::local_delivery::copy_transcript(
             &mut board,
@@ -2428,6 +2448,23 @@ fn remote_selection_diagnostic() {
         supported_title
     );
 }
+fn transcript_scroll(transcript: &str, y: f64, mtm: MainThreadMarker) -> Retained<NSScrollView> {
+    let scroll = NSScrollView::initWithFrame(
+        NSScrollView::alloc(mtm),
+        NSRect::new(NSPoint::new(0.0, y), NSSize::new(480.0, 175.0)),
+    );
+    scroll.setHasVerticalScroller(true);
+    let text = NSTextView::initWithFrame(
+        NSTextView::alloc(mtm),
+        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(455.0, 175.0)),
+    );
+    text.setString(&NSString::from_str(transcript));
+    text.setEditable(false);
+    text.setSelectable(true);
+    text.setVerticallyResizable(true);
+    scroll.setDocumentView(Some(&text));
+    scroll
+}
 fn review_dialog(
     title: &str,
     transcript: &str,
@@ -2443,21 +2480,7 @@ fn review_dialog(
         NSView::alloc(mtm),
         NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(480.0, 220.0)),
     );
-    let scroll = NSScrollView::initWithFrame(
-        NSScrollView::alloc(mtm),
-        NSRect::new(NSPoint::new(0.0, 45.0), NSSize::new(480.0, 175.0)),
-    );
-    scroll.setHasVerticalScroller(true);
-    let text = NSTextView::initWithFrame(
-        NSTextView::alloc(mtm),
-        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(455.0, 175.0)),
-    );
-    text.setString(&NSString::from_str(transcript));
-    text.setEditable(false);
-    text.setSelectable(true);
-    text.setVerticallyResizable(true);
-    scroll.setDocumentView(Some(&text));
-    content.addSubview(&scroll);
+    content.addSubview(&transcript_scroll(transcript, 45.0, mtm));
     // SAFETY: This checkbox has no target or action; its state is read after the modal closes.
     let confirmation = unsafe {
         NSButton::checkboxWithTitle_target_action(

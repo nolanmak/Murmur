@@ -135,7 +135,7 @@ pub(crate) async fn transcribe_with_start(
     let (socket, _) = tokio::time::timeout(connect_deadline, connect_async(request))
         .await
         .map_err(|_| failure(SttErrorClass::Network, "Provider connection timed out"))?
-        .map_err(|e| fotw_stt::map_transport_error(&e))?;
+        .map_err(|e| provider_failure(fotw_stt::map_transport_error(&e)))?;
     connected();
     let (mut sink, mut incoming) = socket.split();
     let mut normalizer = DeepgramNormalizer::new(DeepgramConfig::new("dictation", Source::Mic));
@@ -156,7 +156,7 @@ pub(crate) async fn transcribe_with_start(
            let wire:serde_json::Value=serde_json::from_str(raw.as_str()).map_err(|_|failure(SttErrorClass::BadRequest,"Invalid provider response"))?;
            if wire["type"]=="Error" {
             let error: fotw_stt::deepgram_wire::DeepgramErrorFrame = serde_json::from_value(wire).map_err(|_|failure(SttErrorClass::BadRequest,"Invalid provider error"))?;
-            return Err(error.to_stt_error());
+            return Err(provider_failure(error.to_stt_error()));
            }
            if wire["is_final"]==true && let Some(segment)=normalizer.push_json(raw.as_str()).map_err(|_|failure(SttErrorClass::BadRequest,"Invalid transcript response"))?{transcript.accept(&segment.id,segment.revision,&segment.text,segment.is_final);}
            if finalizing && wire["type"]=="Metadata" {
@@ -171,6 +171,29 @@ pub(crate) async fn transcribe_with_start(
          },
          _=keepalive.tick()=>{sink.send(Message::text(fotw_stt::deepgram_wire::KEEPALIVE_FRAME)).await.map_err(|_|failure(SttErrorClass::Network,"Provider disconnected"))?;},
          _=&mut end,if finalizing=>return Err(failure(SttErrorClass::Network,"Finalization timed out; no text inserted"))
+        }
+    }
+}
+
+fn provider_failure(mut error: SttError) -> SttError {
+    error.message = error.class.user_hint().into();
+    error.detail = None;
+    error
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_errors_keep_the_failure_class_without_echoing_payloads() {
+        for class in [SttErrorClass::Auth, SttErrorClass::Network] {
+            let error = provider_failure(
+                failure(class, "private dictated content").with_detail("private provider detail"),
+            );
+            assert_eq!(error.class, class);
+            assert_eq!(error.message, class.user_hint());
+            assert!(error.detail.is_none());
         }
     }
 }
