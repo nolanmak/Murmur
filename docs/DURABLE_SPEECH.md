@@ -227,6 +227,15 @@ install it. Audio the detector does not hear as speech never reaches Whisper,
 and non-speech around speech inside a chunk is silenced in place, so segment
 times are unchanged.
 
+On macOS, set `FOTW_MUSIC_GATE=1` in the daemon environment to try the
+experimental music gate with Whisper or Parakeet. It uses the built-in Sound
+Analysis classifier on chunks that pass Silero and silences windows classified
+as music or singing with low spoken-speech confidence. It requires no model
+install. The gate defaults to off pending corpus-v2 and M3 Air qualification.
+For offline comparisons, use the same flag with the
+[`vad_gate_eval` Whisper harness](../crates/fotw-stt/examples/vad_gate_eval.rs)
+or the [`parakeet_eval` harness](../crates/fotw-stt/examples/parakeet_eval.rs).
+
 The catalog uses publisher revision
 `5359861c739e955e79d9a303bcbc70fb988958b1`; [its model card](https://huggingface.co/ggerganov/whisper.cpp/blob/5359861c739e955e79d9a303bcbc70fb988958b1/README.md)
 and LFS metadata were checked against the pinned hashes/sizes. Transferred

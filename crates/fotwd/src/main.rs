@@ -2380,7 +2380,8 @@ async fn stt_test(
             return ExitCode::FAILURE;
         }
         let engine = WhisperEngine::new(&path, settings.language())
-            .with_speech_gate(fotwd::stt::vad_model_path(data_root));
+            .with_speech_gate(fotwd::stt::vad_model_path(data_root))
+            .with_music_gate(fotw_stt::music::evaluation_enabled());
         if let Err(e) = engine.load() {
             eprintln!("fotwd: {e}");
             return ExitCode::FAILURE;

@@ -8,7 +8,7 @@ repository.workspace = true
 
 [features]
 # Apps using an external local helper need contracts, not another model runtime.
-local-whisper = ["dep:whisper-rs"]
+local-whisper = ["dep:whisper-rs", "dep:cc"]
 conformance = []
 
 [dependencies]
@@ -65,3 +65,6 @@ tokio = { workspace = true, features = [
 ] }
 # Throwaway model stores for the helper tests; already in the lock.
 tempfile = "3"
+
+[build-dependencies]
+cc = { version = "1", optional = true }
