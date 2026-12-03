@@ -3,12 +3,13 @@
 [![CI](https://github.com/nolanmak/Murmur/actions/workflows/ci.yml/badge.svg)](https://github.com/nolanmak/Murmur/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-**Voice dictation for your Mac. Built at Ship Systems, shared as open source.**
+**Voice dictation for your Mac. Built at Ship Systems.**
 
 A macOS voice dictation app built from FlyOnTheWall's Rust audio and transcription stack.
 **Hold Control, speak, release to insert. Esc cancels.** Murmur turns your speech
 into text, inspired by the dictation workflow of [Wispr Flow](https://wisprflow.ai/features).
-It is an independent, open-source Apache-2.0 project.
+Murmur is an independent Apache-2.0 project under private development.
+Public source release requires explicit owner approval.
 
 ## Status
 
@@ -23,16 +24,16 @@ The [GitHub issues](https://github.com/nolanmak/Murmur/issues) contain acceptanc
 criteria, dependencies and test-first evidence. See [vocabulary editing](docs/vocabulary.md)
 for the native forms and capability limits. [Optional text cleanup](docs/text-cleanup.md)
 now has explicit provider opt-in and Offline-all controls. Real-model cleanup
-quality/latency, optional history, notarized distribution and additional platforms
-remain follow-on work. No claim
-of full Wispr Flow parity is made.
+quality and latency still require release validation. The Linux desktop adapters
+have a separate [acceptance matrix](docs/linux-acceptance.md). Developer ID
+distribution and publication are pending. See the [release runbook](docs/release.md).
 
 ## Build and run
 
 Requires macOS 14.4+, Git, Xcode command-line tools, Rust installed through rustup
 (the toolchain is pinned to 1.95.0), and either a configured local Whisper engine or your own Deepgram API key.
-FlyOnTheWall does not need to be installed. This is a source-based developer preview;
-there is no signed/notarized public release yet.
+FlyOnTheWall does not need to be installed. Authorized developers can build
+the preview from the private repository.
 
 ```sh
 git clone https://github.com/nolanmak/Murmur.git
@@ -46,6 +47,7 @@ cargo clippy --locked --all-targets -- -D warnings
 open Murmur.app
 ```
 
+Run `./scripts/build-app.sh --release` to package an optimized app.
 The script signs with MURMUR_SIGN_IDENTITY when set, otherwise the local
 `FlyOnTheWall Dev` identity when present (unlocking its dev keychain), so macOS
 permissions survive rebuilds. Without either it signs ad-hoc and warns: macOS then

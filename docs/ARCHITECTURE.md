@@ -24,9 +24,10 @@ recovery/history has its own issue.
 
 ## M3: distribution and portability
 
-Signing/notarization, native compatibility QA and eventual public-source readiness.
-Additional STT providers and Windows/Linux adapters follow the same tested boundaries.
-No public repository or release is authorized by the current private-development setup.
+The macOS build packages and signs an installable developer app. Developer ID
+notarization and native release acceptance are pending. Linux has X11 and Wayland
+adapters with separate acceptance criteria. See the [release runbook](release.md)
+for evidence and the owner approval required for publication.
 
 ## Protocol decision
 
@@ -45,9 +46,9 @@ on close; the new dictation adapter intentionally waits for the provider to fini
 
 ## Control shortcut
 
-A quick Control tap replays its original native keydown before keyup. If another
-modifier arrives first, that deferred Control is replayed before the shortcut.
-Long holds suppress repeated spaces and start dictation once; release finishes.
+The event tap listens for Control without suppressing native typing. A quick
+Control tap passes through. An eligible long hold starts dictation once and
+release finishes. Space passes through as ordinary typing.
 Command/Shift/Fn-modified Control is passed through. Control+Option (held
 without another key) is the same dictation with a note asking the agent to
 answer aloud with the speak tool; see [agent voice](agent-voice.md). Fn

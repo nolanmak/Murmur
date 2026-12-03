@@ -64,6 +64,8 @@ jobs:
         run: cargo test --locked --example local_transcribe
       - run: cargo run --locked --example cleanup_eval
       - run: python3 scripts/check-repo.py
+      - name: Test release packaging and tracked-file exclusions
+        run: python3 -m unittest discover -s scripts -p test_release_packaging.py
       - name: Test X11 insertion policy
         run: python3 -m unittest discover -s tests -p 'test_x11_insertion.py'
       - name: Test managed local Whisper lifecycle
@@ -97,7 +99,9 @@ jobs:
       - if: runner.os == 'macOS'
         name: Build installable Mac preview
         run: |
-          ./scripts/build-app.sh
+          MURMUR_SIGN_IDENTITY=- ./scripts/build-app.sh --release
+          plutil -lint Murmur.app/Contents/Info.plist
+          test -x Murmur.app/Contents/MacOS/murmur
           ditto -c -k --sequesterRsrc --keepParent Murmur.app Murmur-macOS-preview.zip
           shasum -a 256 Murmur-macOS-preview.zip > Murmur-macOS-preview.zip.sha256
       - if: runner.os == 'macOS'
