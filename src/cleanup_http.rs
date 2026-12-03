@@ -88,7 +88,7 @@ impl Service {
         let owned_raw = raw.to_owned();
         let language = profile.language.clone();
         let settings = settings.clone();
-        let deadline = Duration::from_millis(settings.deadline_ms);
+        let expires = tokio::time::Instant::now() + Duration::from_millis(settings.deadline_ms);
         let (send, receive) = tokio::sync::oneshot::channel();
         let worker = std::thread::Builder::new()
             .name("murmur-cleanup".into())
@@ -100,7 +100,9 @@ impl Service {
                         .build()
                         .map_err(|_| "Cleanup unavailable".to_string())?;
                     let result = runtime.block_on(async {
-                        if owned_cancel.load(Ordering::Acquire) == 2 {
+                        if owned_cancel.load(Ordering::Acquire) == 2
+                            || tokio::time::Instant::now() >= expires
+                        {
                             return Err("Cancelled".into());
                         }
                         let key = resolve(&settings.credential_env)?;
@@ -117,7 +119,7 @@ impl Service {
                             true,
                             privacy,
                             owned_cancel,
-                            deadline,
+                            expires.saturating_duration_since(tokio::time::Instant::now()),
                             &adapter,
                         )
                         .await
@@ -135,7 +137,7 @@ impl Service {
         if worker.is_err() {
             return Ok(unchanged(Disposition::Fallback));
         }
-        let result = tokio::time::timeout(deadline, receive);
+        let result = tokio::time::timeout_at(expires, receive);
         tokio::pin!(result);
         let mut tick = tokio::time::interval(Duration::from_millis(5));
         let result = loop {
@@ -150,8 +152,9 @@ impl Service {
         let Ok(Ok(Ok(outcome))) = result else {
             return Ok(unchanged(Disposition::Fallback));
         };
-        if outcome.disposition == Disposition::Cleaned
-            && !preserves_hints(raw, &outcome.text, &profile.recognition_hints)
+        if (outcome.disposition == Disposition::Cleaned
+            && !preserves_hints(raw, &outcome.text, &profile.recognition_hints))
+            || tokio::time::Instant::now() >= expires
         {
             return Ok(unchanged(Disposition::Fallback));
         }

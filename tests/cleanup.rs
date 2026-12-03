@@ -199,3 +199,39 @@ fn formatted_lists_remain_available_locally_and_cannot_relax_remote_paste_policy
     assert_eq!(remote.text, raw);
     assert_eq!(remote.disposition, Disposition::Fallback);
 }
+
+#[tokio::test]
+async fn result_ready_after_deadline_cannot_replace_raw_text() {
+    struct Late;
+    impl Adapter for Late {
+        fn propose<'a>(
+            &'a self,
+            _: Request<'a>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Plan, String>> + Send + 'a>>
+        {
+            Box::pin(async {
+                // Simulate response processing that overruns the deadline in one poll.
+                std::thread::sleep(Duration::from_millis(30));
+                Ok(Plan {
+                    version: 1,
+                    remove: vec![0],
+                    breaks: vec![],
+                })
+            })
+        }
+    }
+    let raw = "um keep invoice 42";
+    let outcome = process(
+        raw,
+        "en",
+        true,
+        Privacy::Configured,
+        Arc::new(AtomicU8::new(1)),
+        Duration::from_millis(5),
+        &Late,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.text, raw);
+    assert_eq!(outcome.disposition, Disposition::Fallback);
+}

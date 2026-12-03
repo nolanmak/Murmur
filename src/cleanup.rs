@@ -95,7 +95,7 @@ pub fn apply_plan(raw: &str, language: &str, plan: &Plan) -> Option<String> {
     };
     // Literal/code quotations are deliberately outside this automatic editor.
     if tokens.iter().any(|t| {
-        t.contains(['"', '“', '”', '«', '»'])
+        t.contains(['"', '“', '”', '«', '»', '`'])
             || t.starts_with('\'')
             || t.ends_with('\'')
             || matches!(
@@ -108,8 +108,21 @@ pub fn apply_plan(raw: &str, language: &str, plan: &Plan) -> Option<String> {
     if !plan.remove.is_empty() && language.split('-').next() != Some("en") {
         return None;
     }
+    // Track the original separators so edits leave untouched layout intact.
+    let mut end = 0;
+    let mut gaps = Vec::with_capacity(tokens.len() + 1);
+    for token in &tokens {
+        let start = end + raw[end..].find(token)?;
+        gaps.push(&raw[end..start]);
+        end = start + token.len();
+    }
+    gaps.push(&raw[end..]);
+    let line_break = |gap: &str| gap.contains(['\r', '\n', '\u{0085}', '\u{2028}', '\u{2029}']);
     let mut removed = vec![false; tokens.len()];
     for &i in &plan.remove {
+        if line_break(gaps[i]) || line_break(gaps[i + 1]) {
+            return None;
+        }
         removed[i] = true;
     }
     let filler = |s: &str| {
@@ -135,6 +148,9 @@ pub fn apply_plan(raw: &str, language: &str, plan: &Plan) -> Option<String> {
         // Only a single explicitly corrected source token may be replaced by
         // the following retained token. No clause deletion or generated text.
         if i == tokens.len()
+            || tokens[start..i]
+                .iter()
+                .any(|token| token.ends_with(['.', '!', '?', ';', ':']))
             || word(tokens[start]).ends_with("n't")
             || word(tokens[start]).ends_with("n’t")
             || matches!(
@@ -166,12 +182,13 @@ pub fn apply_plan(raw: &str, language: &str, plan: &Plan) -> Option<String> {
     {
         return None;
     }
-    let mut output = String::new();
+    let mut output = String::with_capacity(raw.len());
+    let mut breaks = plan.breaks.iter().peekable();
     for (i, token) in tokens.iter().enumerate() {
         if removed[i] {
             continue;
         }
-        if let Some(b) = plan.breaks.iter().find(|b| b.before == i) {
+        if let Some(b) = breaks.next_if(|b| b.before == i) {
             if !output.is_empty() {
                 output.push_str(if b.kind == BreakKind::Bullet {
                     "\n"
@@ -182,10 +199,13 @@ pub fn apply_plan(raw: &str, language: &str, plan: &Plan) -> Option<String> {
             if b.kind == BreakKind::Bullet {
                 output.push_str("- ");
             }
-        } else if !output.is_empty() {
-            output.push(' ');
+        } else if i == 0 || !output.is_empty() {
+            output.push_str(gaps[i]);
         }
         output.push_str(token);
+    }
+    if removed.last() == Some(&false) {
+        output.push_str(gaps[tokens.len()]);
     }
     (!output.trim().is_empty()).then_some(output)
 }
@@ -219,11 +239,12 @@ pub async fn process(
     if raw.len() > MAX_TEXT_BYTES || deadline.is_zero() {
         return Ok(outcome(Disposition::Fallback));
     }
+    let expires = tokio::time::Instant::now() + deadline;
     let request = adapter.propose(Request {
         text: raw,
         language,
     });
-    let request = tokio::time::timeout(deadline, request);
+    let request = tokio::time::timeout_at(expires, request);
     tokio::pin!(request);
     let mut cancel = tokio::time::interval(Duration::from_millis(5));
     let result = loop {
@@ -240,6 +261,7 @@ pub async fn process(
         .ok()
         .and_then(Result::ok)
         .and_then(|plan| apply_plan(raw, language, &plan))
+        .filter(|_| tokio::time::Instant::now() < expires)
     else {
         return Ok(outcome(Disposition::Fallback));
     };

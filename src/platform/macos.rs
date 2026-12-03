@@ -419,6 +419,7 @@ enum InstallEvent {
 struct Completion {
     command: Option<SpokenCommand>,
     cleanup: Option<crate::cleanup::Disposition>,
+    raw_ready: Option<Instant>,
     input_failed: bool,
     generation: u64,
     result: Result<String, String>,
@@ -1332,6 +1333,7 @@ impl Shell {
             let fault = Arc::new(AtomicBool::new(false));
             let mut cleanup_notice = None;
             let mut spoken_command = None;
+            let mut raw_ready = None;
             let result = crate::core::contain_worker(|| {
                 let vocabulary =
                     crate::vocabulary::Profile::load(&crate::vocabulary::Profile::path()?)?;
@@ -1372,6 +1374,7 @@ impl Shell {
                         vocabulary.clone(),
                     )
                     .await?;
+                    raw_ready = Some(Instant::now());
                     // A whole-utterance engine command is never cleaned up,
                     // expanded or inserted; it is applied by the UI instead.
                     if let Some(command) = crate::engine_command::parse(&raw) {
@@ -1441,6 +1444,7 @@ impl Shell {
             let _ = completed.send(Completion {
                 command: spoken_command,
                 cleanup: cleanup_notice,
+                raw_ready,
                 input_failed: fault.load(Ordering::Acquire),
                 generation,
                 result,
@@ -1508,6 +1512,7 @@ impl Shell {
         let _ = self.completed.send(Completion {
             command: None,
             cleanup: None,
+            raw_ready: None,
             input_failed: false,
             generation,
             result: Ok(text.into()),
@@ -1516,6 +1521,7 @@ impl Shell {
             let _ = self.completed.send(Completion {
                 command: None,
                 cleanup: None,
+                raw_ready: None,
                 input_failed: false,
                 generation,
                 result: Ok("Late synthetic duplicate".into()),
@@ -2062,6 +2068,13 @@ impl Shell {
                         "transcription complete: {} characters",
                         text.chars().count()
                     );
+                    if let Some(raw_ready) = done.raw_ready {
+                        eprintln!(
+                            "dictation release_to_raw_ms={} cleanup={:?}",
+                            raw_ready.duration_since(self.released).as_millis(),
+                            done.cleanup
+                        );
+                    }
                     self.last.set(text.clone());
                     if !self.recording_remote && text.contains('\n') {
                         self.show(&self.speech_progress.stage().completion_message(
@@ -2081,6 +2094,13 @@ impl Shell {
                             .and_then(|f| f.insert(&text, &mut self.local_lease));
                         match result {
                             Ok(outcome) => {
+                                if done.raw_ready.is_some() {
+                                    eprintln!(
+                                        "dictation release_to_paste_dispatch_ms={} cleanup={:?}",
+                                        self.released.elapsed().as_millis(),
+                                        done.cleanup
+                                    );
+                                }
                                 self.show(&self.speech_progress.stage().completion_message(
                                     &format!("{}{cleanup_suffix}", outcome.message()),
                                 ))

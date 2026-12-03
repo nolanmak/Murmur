@@ -1,6 +1,6 @@
 # Optional text cleanup
 
-Cleanup is off by default and independent of speech transcription. Raw text and
+On macOS, cleanup is off by default and independent of speech transcription. Raw text and
 local snippets need no language model. Explicitly enabled cleanup sends only the
 winning utterance text, its whitespace tokens and selected language to your
 configured compatible provider. It never receives clipboard/screen contents or
@@ -59,8 +59,9 @@ changing its network policy.
 
 The provider proposes a strict version-1 edit plan, not replacement prose. The app
 renders from original source tokens. It accepts English `um`/`uh`/`erm` removals,
-conservative single-token corrections with `sorry`, `correction` or `I mean`, and
-list/paragraph breaks. Arbitrary clause deletion, reordering, generated words,
+conservative single-token corrections with `sorry`, `correction` or `I mean` within
+the same line and sentence, and list/paragraph breaks. It preserves existing
+spacing outside the edited boundaries. Arbitrary clause deletion, reordering, generated words,
 negation deletion, unsupported languages for deletion, quotations and literal
 material fall back to raw text. Empty/invalid plans, refusals, tool calls,
 truncated/oversized responses, network errors and deadlines retain raw text.
@@ -85,13 +86,35 @@ cargo run --locked --example cleanup_eval
 ```
 
 For a separately opted-in provider, an explicit `--provider` run evaluates that
-configured model on the same synthetic corpus. It reports golden matches, raw
-fallbacks and elapsed time without logging transcript content. The agent did not
-run provider mode. Passing the deterministic validator is not proof of general
-semantic fidelity or real-model quality; a provider that returns unchanged text
-can be faithful while offering no cleanup utility. Real-model meaning preservation
-and total release-to-paste latency remain unverified release gates in issue #8.
-Cleanup stays off by default.
+configured model on the same synthetic corpus. It reports golden matches,
+unchanged-transcript baseline matches, raw fallbacks and elapsed time without
+logging transcript content. Exact matches score against the intended edit or raw
+fallback. Human review of meaning preservation is still required for real model
+outputs, especially ambiguous unpunctuated corrections and unfamiliar names.
+Cleanup stays off by default. Local cleanup remains future adapter work.
+
+| Acceptance criterion | Evidence |
+| --- | --- |
+| Opt-in BYO destination, separate from ASR | [Configuration, Offline-all and no-opt-in tests](../tests/cleanup_http.rs) |
+| Faithful edits and adversarial dictation | [Version 1 corpus](../tests/fixtures/cleanup/v1.json) and [validator tests](../tests/cleanup.rs) |
+| Raw fallback, deadline and request scope | [Fake provider tests](../tests/cleanup.rs), [initializer ownership](../tests/cleanup_ownership.rs) and [transport fixtures](../tests/cleanup_transport.rs) |
+| Escape, focus and generation fencing | [Cancellation tests](../tests/cleanup.rs) and [delivery guards](../tests/cleanup_completion.rs) |
+| Quality and latency comparison | [Corpus evaluator](../examples/cleanup_eval.rs) and native checks below |
+
+The red run of `cargo test --locked --test cleanup` turned “Pay 42. Sorry I cannot
+help.” into “Pay I cannot help.” and accepted a provider edit after its deadline.
+The regression fixtures also cover cross-line corrections, unchanged whitespace
+and backtick-delimited technical tokens. The same cleanup suite passed after the
+fix, along with the cleanup completion, dictation completion and insertion suites.
+
+For native QA, repeat the same single-line dictation with cleanup off, on, and
+with an opted-in provider that times out. Compare `release_to_raw_ms` with
+`release_to_paste_dispatch_ms` in the macOS process log. Paste dispatch is the end
+of the app's measurement. Verify the text in the destination separately. While
+cleanup is in flight, try Escape, change the focused field or window, and start
+another dictation after cancellation. Verify that the affected attempt never
+pastes. For list output, verify Copy Last Transcript retains the formatting.
+These native gates and real-model evaluation remain unverified.
 
 Actual tests first exposed calls while disabled/offline, unbounded waiting,
 late-success cancellation, missing edit validation, credential access under

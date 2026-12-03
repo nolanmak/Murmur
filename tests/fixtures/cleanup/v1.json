@@ -227,6 +227,61 @@
         "breaks": []
       },
       "cleaned": null
+    },
+    {
+      "name": "sentence-ending apology is not a correction",
+      "language": "en",
+      "raw": "Pay 42. Sorry I cannot help.",
+      "plan": {
+        "version": 1,
+        "remove": [
+          1,
+          2
+        ],
+        "breaks": []
+      },
+      "cleaned": null
+    },
+    {
+      "name": "line boundary separates a correction from the preceding text",
+      "language": "en",
+      "raw": "Deploy build 42\nCorrection 43 is also available",
+      "plan": {
+        "version": 1,
+        "remove": [
+          2,
+          3
+        ],
+        "breaks": []
+      },
+      "cleaned": null
+    },
+    {
+      "name": "filler removal preserves formatting elsewhere",
+      "language": "en",
+      "raw": "um, Send  API_KEY=demo\nDo not restart",
+      "plan": {
+        "version": 1,
+        "remove": [
+          0
+        ],
+        "breaks": []
+      },
+      "cleaned": "Send  API_KEY=demo\nDo not restart"
+    },
+    {
+      "name": "backtick-delimited technical text remains literal",
+      "language": "en",
+      "raw": "um set `42` correction `43`",
+      "plan": {
+        "version": 1,
+        "remove": [
+          2,
+          3
+        ],
+        "breaks": []
+      },
+      "cleaned": null
     }
   ]
 }
