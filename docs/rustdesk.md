@@ -1,19 +1,10 @@
 # RustDesk dictation: manual review preview
 
-## Automatic recording in a focused RustDesk window
-
-Hold Control with the intended RustDesk remote window focused to record on the
-Mac; release to finish and copy the fresh transcript. No mode toggle is needed.
-Focus is checked again before copying. Paste manually into the remote terminal
-with its normal shortcut. Murmur cannot observe the remote text field or confirm
-delivery. Clipboard sync may share text with other connected sessions, so keep
-only the intended session connected. The Control modifier still reaches RustDesk.
-Local browser and terminal fields continue using local insertion automatically.
-The manual review controls below remain available as an alternative.
-
-This development feature keeps speech capture and provider credentials on the
-local Mac. **Automatic remote paste is not available yet.** The current fallback
-copies reviewed text; you perform the paste in RustDesk yourself.
+Enable **Remote review mode** to dictate with the local Mac microphone and
+review the final transcript before sharing it. Murmur copies the reviewed text
+to the Mac clipboard for RustDesk to sync. Paste manually in the intended remote
+field and check its contents. Local dictation remains available with remote
+review mode off.
 
 ## Use the fallback
 
@@ -23,13 +14,14 @@ copies reviewed text; you perform the paste in RustDesk yourself.
    use the Control dictation hotkey, since the current listener cannot suppress
    modifier events sent to RustDesk. Ordinary keyboard events still reach the
    remote computer; use the menu for recording.
-3. Choose **Remote paste shortcut** to cycle through macOS `⌘V`, Linux `Ctrl+V`,
-   and Linux terminal `Ctrl+Shift+V`. This is an instruction for your manual paste;
-   the app does not dispatch that shortcut.
+3. Select **Remote paste shortcut** to cycle through macOS `⌘V`, Linux
+   `Ctrl+V`, and Linux terminal `Ctrl+Shift+V`. Choose the shortcut you will
+   press manually in the remote field.
 4. Disconnect other RustDesk sessions. Select the intended remote window, then
    choose **Review for RustDesk…** from the Control menu.
 5. Read the transcript and selected window, confirm the intended session/field,
-   and choose **Copy for manual paste**. Clipboard sync must be enabled in RustDesk.
+   and choose **Copy for manual paste**. Murmur reports when the transcript is
+   copied locally. Enable clipboard sync in RustDesk for remote transfer.
 6. Focus the intended remote text field and paste using the selected shortcut.
    Check the actual field contents. The app cannot confirm remote receipt or
    detect a remote password field. It never sends Enter or executes the text.
@@ -42,9 +34,9 @@ paste profile reset on app restart; no transcript or destination is saved.
 
 ## Recovery and limits
 
-- If the window changes during review, copying is blocked. Select the intended
-  remote window and review again. The window check cannot prove that a connection
-  remained active or that RustDesk did not reconnect inside the same window.
+- If Murmur observes a window change before copying, it blocks the copy.
+  Select the intended remote window and review again. A reconnect inside the
+  same window or a switch away and back between checks may go undetected.
 - If confirmation is unchecked, nothing is copied. Open review again to confirm.
 - If a clipboard cannot be preserved, the transcript remains available. Copy
   simple text locally, then retry. Materialized custom formats are preserved
@@ -74,7 +66,8 @@ synthetic text. It never reads credentials, records audio, or modifies a clipboa
 This checks the local review layout; it does not test remote insertion.
 
 For a native integration test, launch the built app with `run --remote-fixture`.
-It starts in remote review mode with a labeled synthetic transcript. Unlike the
+It starts in remote review mode with a labeled synthetic transcript. Choose a paste
+profile before reviewing. Unlike the
 UI-only preview, its explicit **Copy for manual paste** action uses the real
 clipboard. Prepare a disposable remote editor and isolate the intended session
 before confirming. Restart normally after testing to clear the fixture.

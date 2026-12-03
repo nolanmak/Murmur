@@ -725,20 +725,18 @@ struct Shell {
     recording_remote: bool,
     /// The dictation being finished was Control+Option.
     recording_speak: bool,
-    recording_remote_target: Option<RustDeskWindow>,
     remote_toggle: MenuItem,
     remote_profile: MenuItem,
     /// Present only when launched from an app bundle; `cargo run` never installs.
     login: Option<(crate::login_item::LoginItem, std::path::PathBuf)>,
     login_toggle: MenuItem,
     login_retry: Option<LoginRetry>,
-    profile: crate::remote::Profile,
+    profile: Option<crate::remote::Profile>,
     review: crate::remote_review::Review,
     clipboard_lease: crate::remote_clipboard::Lease,
     local_lease: LocalLease,
     local_fixture: bool,
     fixture_target: Option<Focus>,
-    remote_copy_generation: u64,
     selected_remote: crate::remote_review::Selection<RustDeskWindow>,
     /// Last app asked to expose accessibility, when, and when focus was last checked.
     prewarmed: (i32, Instant),
@@ -830,7 +828,7 @@ impl Shell {
         let remote_review = MenuItem::with_id("remote_review", "Review for RustDesk…", true, None);
         let remote_profile = MenuItem::with_id(
             "remote_profile",
-            "Remote paste shortcut: macOS ⌘V",
+            "Remote paste shortcut: Choose profile",
             true,
             None,
         );
@@ -1002,19 +1000,17 @@ impl Shell {
             remote_mode: remote_fixture,
             recording_remote: remote_fixture,
             recording_speak: false,
-            recording_remote_target: None,
             remote_toggle,
             remote_profile,
             login,
             login_toggle,
             login_retry,
-            profile: crate::remote::Profile::Mac,
+            profile: None,
             review: Default::default(),
             clipboard_lease: Default::default(),
             local_lease: LocalLease::default(),
             local_fixture,
             fixture_target: None,
-            remote_copy_generation: 0,
             selected_remote: Default::default(),
             prewarmed: (0, Instant::now()),
             prewarm_checked: Instant::now(),
@@ -1252,7 +1248,7 @@ impl Shell {
                 }
                 _ => message.into(),
             },
-            None if self.remote_mode => "Hold Control to record for remote review".into(),
+            None if self.remote_mode => "Use Start/Stop dictation for remote review".into(),
             None => "Hold Control to dictate".into(),
         }
     }
@@ -1267,14 +1263,18 @@ impl Shell {
     }
     fn start(&mut self) {
         // Gate both shortcut and menu starts before focus preflight or capture.
-        let remote_target = RustDeskWindow::selected();
-        let route = if remote_target.is_some() {
-            Route::RustDesk
-        } else if self.remote_mode {
-            Route::RemoteReview
-        } else {
-            Route::Local
-        };
+        use crate::remote_review::RecordingDestination;
+        let rustdesk_focused = RustDeskWindow::selected().is_some();
+        let route =
+            match crate::remote_review::recording_destination(self.remote_mode, rustdesk_focused) {
+                RecordingDestination::Local => Route::Local,
+                RecordingDestination::Review => Route::RemoteReview,
+                RecordingDestination::BlockedRustDesk => {
+                    self.cancel();
+                    self.show("Enable Remote review mode and use Start dictation for RustDesk");
+                    return;
+                }
+            };
         if !self.permitted(route) {
             return;
         }
@@ -1302,10 +1302,10 @@ impl Shell {
             self.show(hold);
             return;
         }
-        self.recording_remote =
-            crate::remote_review::recording_destination(self.remote_mode, remote_target.is_some());
-        self.recording_remote_target = remote_target;
-        let focus = match self.preflight_focus() {
+        self.recording_remote = route == Route::RemoteReview;
+        self.recording_speak = false;
+        self.review.cancel();
+        let focus = match self.preflight_focus(rustdesk_focused) {
             Ok(focus) => focus,
             Err(reason) => {
                 self.cancel();
@@ -1374,7 +1374,7 @@ impl Shell {
                     .await?;
                     // A whole-utterance engine command is never cleaned up,
                     // expanded or inserted; it is applied by the UI instead.
-                    if let Some(command) = crate::engine_command::parse(&raw) {
+                    if !remote_cleanup && let Some(command) = crate::engine_command::parse(&raw) {
                         // Probe the local engine this command would land on.
                         let engine = crate::engine_command::target(
                             command,
@@ -1447,8 +1447,11 @@ impl Shell {
             });
         });
     }
-    fn preflight_focus(&mut self) -> Result<Option<Focus>, DeliveryFailure> {
-        if self.recording_remote_target.is_some() {
+    fn preflight_focus(
+        &mut self,
+        rustdesk_focused: bool,
+    ) -> Result<Option<Focus>, DeliveryFailure> {
+        if self.recording_remote && rustdesk_focused {
             return Ok(None);
         }
         let focus = if self.remote_mode {
@@ -1494,7 +1497,7 @@ impl Shell {
         if !self.local_fixture || self.remote_mode || !self.core.start_manual() {
             return;
         }
-        let focus = match self.preflight_focus() {
+        let focus = match self.preflight_focus(false) {
             Ok(focus) => focus,
             Err(reason) => {
                 self.cancel();
@@ -1502,6 +1505,8 @@ impl Shell {
                 return;
             }
         };
+        self.recording_remote = false;
+        self.recording_speak = false;
         self.begin_attempt(focus, "Synthetic result queued");
         let generation = self.core.generation();
         self.core.stop();
@@ -1754,11 +1759,13 @@ impl Shell {
                 self.microphone_readiness.cancel();
             }
             match event {
-                Input::HotkeyDown => {
+                Input::HotkeyDown if !self.remote_mode => {
                     let now = self.now();
                     self.indicator.arm(now)
                 }
+                Input::HotkeyDown => {}
                 Input::HotkeyAbort => self.indicator.disarm(),
+                Input::Flags(..) if self.remote_mode => {}
                 Input::Flags(down, other) => match self.core.flags(down, other) {
                     Some("start") => self.start(),
                     Some("finish") => {
@@ -1859,6 +1866,7 @@ impl Shell {
                         continue;
                     }
                     self.cancel();
+                    self.core.flags(false, false);
                     self.remote_mode = !self.remote_mode;
                     self.remote_toggle.set_text(if self.remote_mode {
                         "Remote review mode: On"
@@ -1866,7 +1874,7 @@ impl Shell {
                         "Remote review mode: Off"
                     });
                     if self.remote_mode {
-                        self.show("Hold Control to record for remote review");
+                        self.show("Use Start/Stop dictation for remote review");
                     } else {
                         self.indicator.clear();
                         self.status(&self.ready());
@@ -1874,15 +1882,14 @@ impl Shell {
                 }
                 "remote_profile" => {
                     use crate::remote::Profile;
-                    self.profile = match self.profile {
-                        Profile::Mac => Profile::Linux,
-                        Profile::Linux => Profile::LinuxTerminal,
-                        Profile::LinuxTerminal => Profile::Mac,
+                    let profile = match self.profile {
+                        None | Some(Profile::LinuxTerminal) => Profile::Mac,
+                        Some(Profile::Mac) => Profile::Linux,
+                        Some(Profile::Linux) => Profile::LinuxTerminal,
                     };
-                    self.remote_profile.set_text(format!(
-                        "Remote paste shortcut: {}",
-                        profile_name(self.profile)
-                    ));
+                    self.profile = Some(profile);
+                    self.remote_profile
+                        .set_text(format!("Remote paste shortcut: {}", profile_name(profile)));
                 }
                 "open_at_login" => {
                     if let Some((item, bundle)) = &self.login {
@@ -1985,11 +1992,12 @@ impl Shell {
                     self.finish();
                 }
                 "cancel" => self.cancel(),
-                "copy" if self.recording_remote && self.core.phase == Phase::Idle => {
-                    self.review_remote()
-                }
-                "copy" if !self.last.is_empty() => {
-                    self.copy_local_transcript();
+                "copy" if self.core.phase == Phase::Idle && !self.last.is_empty() => {
+                    if self.recording_remote {
+                        self.review_remote();
+                    } else {
+                        self.copy_local_transcript();
+                    }
                 }
                 "setup" => {
                     self.cancel();
@@ -2058,17 +2066,17 @@ impl Shell {
                         Some(crate::cleanup::Disposition::Offline) => " · Offline-all",
                         _ => "",
                     };
-                    eprintln!(
-                        "transcription complete: {} characters",
-                        text.chars().count()
-                    );
+                    if !self.recording_remote {
+                        eprintln!(
+                            "transcription complete: {} characters",
+                            text.chars().count()
+                        );
+                    }
                     self.last.set(text.clone());
                     if !self.recording_remote && text.contains('\n') {
                         self.show(&self.speech_progress.stage().completion_message(
                             "Formatted text ready · choose Copy Last Transcript",
                         ));
-                    } else if self.recording_remote_target.is_some() {
-                        self.copy_automatic_remote(&text);
                     } else if self.recording_remote {
                         self.show(&self.speech_progress.stage().completion_message(&format!(
                             "Transcript ready · Review for RustDesk…{cleanup_suffix}"
@@ -2249,41 +2257,13 @@ impl RustDeskWindow {
     }
 }
 impl Shell {
-    fn copy_automatic_remote(&mut self, text: &str) {
-        let Some(target) = self.recording_remote_target.take() else {
-            return;
-        };
-        if target.revalidate() != Some(target.token) {
-            self.show("Transcript ready · RustDesk focus changed. Review for RustDesk");
-            return;
-        }
-        let message = self
-            .speech_progress
-            .stage()
-            .completion_message("Fresh transcript copied · paste in RustDesk");
-        self.copy_remote(text, &message);
-    }
-    fn copy_remote(&mut self, text: &str, success_message: &str) {
-        let mtm = MainThreadMarker::new().expect("shell main thread");
-        let mut clipboard =
-            super::macos_clipboard::MacClipboard::new(NSPasteboard::generalPasteboard(), mtm);
-        self.remote_copy_generation = self
-            .remote_copy_generation
-            .checked_add(1)
-            .expect("remote copy counter exhausted");
-        let attempt = crate::remote::Attempt(self.remote_copy_generation);
-        match self.clipboard_lease.share(&mut clipboard, attempt, text) {
-            Ok(()) => self.show(success_message),
-            Err(reason) => self.show_remote_copy_failure(reason),
-        }
-    }
     fn show_remote_copy_failure(&mut self, reason: crate::remote_clipboard::Error) {
         eprintln!("remote_copy reason={reason:?}");
         self.show(reason.message());
     }
     fn observe_remote_window(&mut self) {
         use crate::remote_review::Foreground;
-        if self.last.is_empty() {
+        if !self.remote_mode || !self.recording_remote || self.last.is_empty() {
             self.selected_remote.observe(Foreground::Other);
             return;
         }
@@ -2304,6 +2284,14 @@ impl Shell {
     }
     fn review_remote(&mut self) {
         use crate::remote_review::Error;
+        if !self.remote_mode {
+            self.show("Enable Remote review mode to share a reviewed transcript");
+            return;
+        }
+        let Some(profile) = self.profile else {
+            self.show("Choose a remote paste shortcut before reviewing");
+            return;
+        };
         self.observe_remote_window();
         let selected = self.selected_remote.take();
         let id = match self
@@ -2325,11 +2313,16 @@ impl Shell {
         };
         let selected = selected.expect("review validated selected window");
         let mtm = MainThreadMarker::new().expect("shell main thread");
-        let Some(confirmed) = review_dialog(&selected.title, &self.last, self.profile, mtm) else {
+        let Some(confirmed) = review_dialog(&selected.title, &self.last, profile, mtm) else {
             self.review.cancel();
             self.show("Remote copy cancelled");
             return;
         };
+        if self.sleep_events.take() {
+            self.suspend_for_sleep();
+            self.show("Remote copy cancelled · review again after waking");
+            return;
+        }
         let text = match self.review.confirm(id, selected.revalidate(), confirmed) {
             Ok(text) => text,
             Err(Error::ConfirmationNeeded) => {
@@ -2342,7 +2335,30 @@ impl Shell {
                 return;
             }
         };
-        self.copy_remote(&text, "Copied · paste manually in RustDesk");
+        let mut clipboard =
+            super::macos_clipboard::MacClipboard::new(NSPasteboard::generalPasteboard(), mtm);
+        let mut interrupted = false;
+        let result = self.clipboard_lease.share_if(
+            &mut clipboard,
+            crate::remote::Attempt(id.0),
+            &text,
+            || {
+                let current = selected.revalidate() == Some(selected.token);
+                interrupted = self.sleep_events.take();
+                current && !interrupted
+            },
+        );
+        if interrupted {
+            self.suspend_for_sleep();
+            self.show("Remote copy cancelled · review again after waking");
+            return;
+        }
+        match result {
+            Ok(()) => {
+                self.show("Transcript copied locally · paste manually and check the remote input")
+            }
+            Err(reason) => self.show_remote_copy_failure(reason),
+        }
     }
     fn restore_local_clipboard(&mut self) {
         if !self.local_lease.pending() {
@@ -2454,7 +2470,7 @@ fn review_dialog(
     );
     text.setString(&NSString::from_str(transcript));
     text.setEditable(false);
-    text.setSelectable(true);
+    text.setSelectable(false);
     text.setVerticallyResizable(true);
     scroll.setDocumentView(Some(&text));
     content.addSubview(&scroll);

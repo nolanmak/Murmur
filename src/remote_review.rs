@@ -94,7 +94,20 @@ pub fn rustdesk_bundle(bundle: &str) -> bool {
     matches!(bundle, "com.carriez.rustdesk" | "com.carriez.flutterHbb")
 }
 
-/// Whether this attempt should capture for remote review instead of local AX insertion.
-pub fn recording_destination(manual_remote: bool, rustdesk_focused: bool) -> bool {
-    manual_remote || rustdesk_focused
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordingDestination {
+    Local,
+    Review,
+    BlockedRustDesk,
+}
+
+/// RustDesk focus alone neither authorizes sharing nor permits local AX insertion.
+pub fn recording_destination(remote_mode: bool, rustdesk_focused: bool) -> RecordingDestination {
+    if remote_mode {
+        RecordingDestination::Review
+    } else if rustdesk_focused {
+        RecordingDestination::BlockedRustDesk
+    } else {
+        RecordingDestination::Local
+    }
 }

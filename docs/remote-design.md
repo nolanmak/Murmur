@@ -59,9 +59,12 @@ consumed synchronously with their fresh destination check; queuing a command for
 later execution would require another check. Native callbacks should enqueue
 observations for the main-thread controller rather than run blocking operations.
 
-The automatic controller is not connected to a RustDesk transport yet. A separate
-explicit manual-copy fallback is now wired into the menu and transcript completion
-path. See [setup and limitations](rustdesk.md). Local insertion remains the default.
+The app uses the manual-copy fallback. RustDesk focus alone blocks recording
+with remote review mode off. In remote review mode, Start/Stop captures a draft
+and completion retains it for review. A user-selected paste profile and explicit
+confirmation are required before the local clipboard changes. Once copied, the
+user pastes and checks the field. Wiring the paste dispatcher depends on evidence
+for session isolation and receipt. See [setup and limitations](rustdesk.md).
 
 The installed RustDesk accessibility tree exposes the remote window as a single
 container; the inspected tree did not expose remote fields or delivery status.
@@ -136,6 +139,16 @@ Command: `cargo test --locked --test remote`.
   This is an unverified positive path, not a passing remote review test. A manually
   focused disposable remote editor is needed to distinguish automation behavior
   from a remaining native issue. No remote fields were populated by the app.
+
+## Explicit fallback regressions
+
+Two test-first regressions reproduced the implicit remote opt-in from RustDesk
+focus and a clipboard write after focus was lost while reading the snapshot.
+The routing policy now blocks the RustDesk canvas in local mode, and the manual
+copy path rechecks the selected window after reading the clipboard. The
+clipboard lease uses the same generation as the confirmed review. The focus
+check is an observation at the point of use. It cannot detect a transient
+switch away and back between observations, or a reconnect in the same window.
 
 ## Remaining work
 
