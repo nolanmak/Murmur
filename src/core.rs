@@ -42,6 +42,10 @@ impl Dictation {
     pub fn flags(&mut self, key_down: bool, other_modifier: bool) -> Option<&'static str> {
         let rising = key_down && !self.down;
         let falling = !key_down && self.down;
+        // A rejected press during a manual recording must not claim its release.
+        if rising && self.phase == Phase::Recording {
+            return None;
+        }
         self.down = key_down;
         if other_modifier && self.phase == Phase::Recording {
             self.cancel();
@@ -101,6 +105,9 @@ impl Dictation {
         self.finish();
         Some(effect)
     }
+    pub fn stop_if_overdue(&mut self, elapsed: std::time::Duration) -> bool {
+        elapsed >= RECORDING_LIMIT && self.stop()
+    }
     pub fn stop(&mut self) -> bool {
         if self.phase == Phase::Recording {
             self.phase = Phase::Processing;
@@ -110,6 +117,8 @@ impl Dictation {
         }
     }
 }
+pub const RECORDING_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// UI-side limit on Processing after release. Every worker path has its own
 /// deadline (longest: 3 s cloud final + 180 s local inference); this only
 /// catches a worker that never reports back, so the pill cannot spin forever.

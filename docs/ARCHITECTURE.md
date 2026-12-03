@@ -45,10 +45,8 @@ on close; the new dictation adapter intentionally waits for the provider to fini
 
 ## Control shortcut
 
-A quick Control tap replays its original native keydown before keyup. If another
-modifier arrives first, that deferred Control is replayed before the shortcut.
-Long holds suppress repeated spaces and start dictation once; release finishes.
-Command/Shift/Fn-modified Control is passed through. Control+Option (held
-without another key) is the same dictation with a note asking the agent to
-answer aloud with the speak tool; see [agent voice](agent-voice.md). Fn
-itself is not registered, so Wispr Flow can keep using it.
+The listen-only event tap passes native keyboard events through. Holding Control
+alone for 350 ms arms one dictation, and releasing it requests finalization.
+Shift, Option, Command and Fn chords bypass dictation. Fn remains available to
+Wispr Flow. Escape cancels the pending hold, capture or finalization, and the
+recording limit requests finalization after 120 seconds.

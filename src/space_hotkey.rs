@@ -68,9 +68,13 @@ impl HoldSpace {
                         replay: true,
                         ..Action::default()
                     },
-                    Dictating | Cancelled => Action {
+                    Dictating => Action {
                         consume: true,
                         command: Some(Command::Finish),
+                        ..Action::default()
+                    },
+                    Cancelled => Action {
+                        consume: true,
                         ..Action::default()
                     },
                     _ => Action::default(),
@@ -81,6 +85,7 @@ impl HoldSpace {
                     self.state = PassThrough;
                     Action {
                         replay: true,
+                        command: matches!(key, Key::Escape).then_some(Command::Cancel),
                         ..Action::default()
                     }
                 }

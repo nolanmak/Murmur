@@ -950,7 +950,7 @@ pub async fn run_provider_raw_with_preparation(
                    fault.store(true, Ordering::Release);
                    return Err("Microphone stopped delivering audio; no text inserted".into());
                }
-               if control.load(Ordering::Acquire)==1 || started.elapsed()>=Duration::from_secs(120) {
+               if control.load(Ordering::Acquire)==1 || started.elapsed()>=crate::core::RECORDING_LIMIT {
                 // Time spent closing the microphone spends the same cloud-final budget.
                 released.get_or_init(tokio::time::Instant::now);
                 guard.close(&control).await?;
