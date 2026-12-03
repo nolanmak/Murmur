@@ -57,10 +57,20 @@ pub struct RuntimeConfig {
     pub output_tokens: usize,
     /// CPU threads; selected by resource admission, not inferred from RAM alone.
     pub threads: usize,
-    /// Declared cold-load deadline for this configuration.
+    /// Declared cold-load deadline for this configuration, defaulting to 60 seconds.
+    #[serde(default = "default_load_timeout_seconds")]
     pub load_timeout_seconds: u64,
-    /// Declared per-call deadline, including rendering and tokenization.
+    /// Declared per-call deadline including rendering and tokenization, defaulting to 120 seconds.
+    #[serde(default = "default_call_timeout_seconds")]
     pub call_timeout_seconds: u64,
+}
+
+fn default_load_timeout_seconds() -> u64 {
+    60
+}
+
+fn default_call_timeout_seconds() -> u64 {
+    120
 }
 
 /// Cancellation request for one owned model load. Requesting cancellation is
@@ -731,6 +741,30 @@ fn inherit_file(command: &mut Command, file: &File) {
             }
             Ok(())
         });
+    }
+}
+
+#[cfg(test)]
+pub(super) fn idle_fixture() -> Process {
+    let root = tempfile::tempdir().unwrap();
+    let child = Command::new("/bin/sleep")
+        .arg("30")
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let pid = child.id().unwrap();
+    Process {
+        child: Arc::new(Mutex::new(child)),
+        pid,
+        group_pid: pid,
+        supervision: None,
+        stopped: Arc::new(AtomicBool::new(false)),
+        monitor: None,
+        socket: root.path().join("unused.sock"),
+        _root: root,
+        _models: None,
+        lease: None,
     }
 }
 

@@ -381,6 +381,42 @@ fn mono_tone(seconds: f32) -> WavData {
     WavData { format, samples }
 }
 
+/// Delivers a complete fixture into the session ring before capture can stop.
+struct FixedTap {
+    id: TapId,
+    data: WavData,
+}
+
+impl AudioTap for FixedTap {
+    fn id(&self) -> &TapId {
+        &self.id
+    }
+
+    fn format(&self) -> StreamFormat {
+        self.data.format
+    }
+
+    fn format_is_authoritative(&self) -> bool {
+        true
+    }
+
+    fn start(
+        &mut self,
+        mut sink: Box<dyn fotw_audio::FrameSink>,
+    ) -> Result<StreamFormat, fotw_audio::TapError> {
+        sink.on_frames(
+            &self.data.samples,
+            fotw_audio::CaptureTimestamp::new(0, 0),
+            fotw_audio::FrameFlags::empty(),
+        );
+        Ok(self.format())
+    }
+
+    fn stop(&mut self) -> Result<(), fotw_audio::TapError> {
+        Ok(())
+    }
+}
+
 #[tokio::test]
 async fn each_leg_records_its_own_format_so_a_mono_mic_is_not_read_as_stereo() {
     // #80 originated here: the WAL was created with the system tap's format
@@ -388,12 +424,20 @@ async fn each_leg_records_its_own_format_so_a_mono_mic_is_not_read_as_stereo() {
     // half its real length at 2× speed. The manifest has to carry what each
     // tap actually reported.
     let root = tmpdir("legformats");
+    // Both fixtures fit in their rings, so startup order and scheduler delays
+    // cannot change how many frames arrive on either leg.
     let outcome = session::run(
         &root,
-        source(tone(2.0)),
-        Some(source(mono_tone(2.0))),
+        Box::new(FixedTap {
+            id: TapId::system_default(),
+            data: tone(0.01),
+        }),
+        Some(Box::new(FixedTap {
+            id: TapId::mic("fixture"),
+            data: mono_tone(0.01),
+        })),
         Transcription::Disabled,
-        Duration::from_millis(900),
+        Duration::ZERO,
     )
     .await
     .unwrap();
@@ -405,18 +449,10 @@ async fn each_leg_records_its_own_format_so_a_mono_mic_is_not_read_as_stereo() {
     );
     assert_eq!(state.manifest.mic_format, Some(TrackFormat::new(48_000, 1)));
 
-    // Which makes the two legs the same length in frames — the same wall
-    // clock, read at each leg's own frame size. Loose bounds because this is
-    // a real-time replay and the mic tap starts second; a factor of two is
-    // the bug, and nothing near it is timing jitter.
-    let (sys, mic) = (state.system_frames, state.mic_frames);
-    assert!(sys > 0 && mic > 0, "a leg is empty: {sys} / {mic}");
-    let ratio = mic as f64 / sys as f64;
-    assert!(
-        (0.8..=1.2).contains(&ratio),
-        "the mic leg is {ratio:.2}× the system leg ({mic} frames against \
-         {sys}) for the same wall clock"
-    );
+    // Both fixtures contain 10 ms at 48 kHz. Reading the mic as stereo
+    // would report 240 frames instead of 480.
+    assert_eq!(state.system_frames, 480, "stereo system frames");
+    assert_eq!(state.mic_frames, 480, "mono mic frames");
 }
 
 /// A tap that opens with one callback too large for the session's ring, then

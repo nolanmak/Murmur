@@ -11,6 +11,7 @@ impl ModelSetupControl for Fake {
     fn read(&self) -> Status {
         Status {
             models: vec![],
+            summary_models: vec![],
             job: Job::default(),
         }
     }
@@ -45,6 +46,7 @@ async fn provisioning_only_accepts_authenticated_explicit_typed_actions() {
         r#"{}"#,
         r#"{"source":"unknown","model":"small.en"}"#,
         r#"{"source":"download","model":"small.en","path":"/x"}"#,
+        r#"{"source":"summary_download","model":"qwen3-06b-q8-0"}"#,
     ] {
         assert_eq!(
             h.post("/api/models/install", &h.authorised(), Some(body))
@@ -54,6 +56,16 @@ async fn provisioning_only_accepts_authenticated_explicit_typed_actions() {
         );
     }
     assert_eq!(c.0.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        h.post(
+            "/api/models/install",
+            &h.authorised(),
+            Some(r#"{"source":"summary_download","model":"qwen3-06b-q8-0","bundle_sha256":"fixture-bundle"}"#)
+        )
+        .await
+        .status,
+        200
+    );
     assert_eq!(
         h.post(
             "/api/models/install",
@@ -74,5 +86,5 @@ async fn provisioning_only_accepts_authenticated_explicit_typed_actions() {
         .status,
         200
     );
-    assert_eq!(c.0.load(Ordering::SeqCst), 2);
+    assert_eq!(c.0.load(Ordering::SeqCst), 3);
 }
