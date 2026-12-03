@@ -100,27 +100,32 @@
     constructor(id, api, notify = () => {}, options = {}) {
       this.id=id; this.api=api; this.notify=notify;this.options=options;this.savedMeetingId=null;
       this.body=''; this.anchors=[]; this.revision=0; this.dirty=false;
+      this.savedBody='';this.discarding=false;this.discardFailed=false;
       this.status='loading'; this.version=0; this.pending=null; this.loaded=false;
       this.composing=false;this.view=null;this.captureElapsed=null;this.reading=0;this.readVersion=0;
     }
     path() { return '/api/'+(this.options.session?'sessions':'meetings')+'/'+encodeURIComponent(this.id)+'/notes'; }
-    document(response) {
+    document(response, retainDraft=true) {
       if(!this.options.session)return response;
       this.savedMeetingId=response.meeting_id || this.savedMeetingId;
-      if(this.savedMeetingId && Number.isFinite(response.elapsed_ms)) {
+      if(response.meeting_id && Number.isFinite(response.elapsed_ms)) {
         // A final status may arrive after typing. Preserve the text, but do not
         // pretend blocks typed beyond capture's end were spoken during it.
         this.captureElapsed=response.elapsed_ms;
-        const bounded=this.anchors.filter(a=>a.typed_at_ms<=this.captureElapsed);
-        if(bounded.length!==this.anchors.length) {this.anchors=bounded;this.version++;this.dirty=true;}
+        if(retainDraft) {
+          const bounded=this.anchors.filter(a=>a.typed_at_ms<=this.captureElapsed);
+          if(bounded.length!==this.anchors.length) {this.anchors=bounded;this.version++;this.dirty=true;}
+        }
       }
       if(this.savedMeetingId)linkSession(this.id,this.savedMeetingId);
       return response.note;
     }
     changed() { this.notify(this);trimDraft(this); }
-    async load() {
-      if (this.dirty || this.composing) return;
-      const version=this.version, previousStatus=this.status, readVersion=++this.readVersion;
+    async load(discard=false) {
+      if (this.discarding || this.composing || (this.dirty && !discard)) return;
+      const version=this.version, readVersion=++this.readVersion;
+      const conflicted=this.status==='conflict';
+      this.discarding=discard;this.discardFailed=false;
       this.reading++;
       this.status='loading';this.changed();
       try {
@@ -128,15 +133,23 @@
         // A remount may have started a newer read. Its body, revision and final
         // capture clock must not be replaced by an older request's snapshot.
         if(readVersion!==this.readVersion)return;
-        const d=this.document(response);
-        if(this.version!==version || this.dirty || this.composing) {
-          if(this.status==='loading')this.status=this.dirty?'unsaved':previousStatus;
+        const retainDraft=this.version!==version || this.composing;
+        const d=this.document(response,retainDraft);
+        if(retainDraft) {
+          if(this.status==='loading')this.status=conflicted?'conflict':'unsaved';
           this.changed();return;
         }
         this.body=d.body_md;this.revision=d.revision;this.anchors=d.anchors;
-        this.loaded=true;this.status='saved';
-      } catch (_) { if(readVersion===this.readVersion)this.status='error'; }
-      finally {this.reading--;trimDraft(this);}
+        this.savedBody=d.body_md;this.dirty=false;this.loaded=true;this.status='saved';
+      } catch (_) {
+        if(readVersion===this.readVersion) {
+          this.discardFailed=discard;
+          this.status=conflicted?'conflict':'error';
+        }
+      } finally {
+        if(discard)this.discarding=false;
+        this.reading--;trimDraft(this);
+      }
       this.changed();
     }
     edit(body, selection, checkpoint) {
@@ -188,7 +201,7 @@
         if(this.dirty && !this.composing && this.status==='unsaved')return this.flush();
         return;
       }
-      if (this.composing || !this.dirty || this.status==='conflict' || !this.loaded) return;
+      if (this.composing || this.discarding || !this.dirty || this.status==='conflict' || !this.loaded) return;
       this.pending=this.saveLoop();
       try { await this.pending; } finally { this.pending=null;this.changed(); }
     }
@@ -196,11 +209,12 @@
       while (this.dirty && !this.composing) {
         const version=this.version;
         const payload={revision:this.revision,body_md:this.body,anchors:this.anchors};
-        this.status='saving';this.changed();
+        this.discardFailed=false;this.status='saving';this.changed();
         try {
           const response=await this.api(this.path(), {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
           const saved=this.document(response);
           this.revision=saved.revision;
+          this.savedBody=saved.body_md;
           this.dirty=version!==this.version;
           this.status=this.dirty?'unsaved':'saved';
         } catch (e) {
@@ -212,7 +226,7 @@
     }
     async retrySave() {
       if(this.pending)await this.pending;
-      if(this.status==='conflict' || !this.dirty)return;
+      if(this.discarding || this.status==='conflict' || !this.dirty)return;
       if(this.options.session) {
         const readVersion=++this.readVersion;this.reading++;
         try {
@@ -241,7 +255,7 @@
     }
     async discard() {
       if(this.pending)return;
-      this.dirty=false;await this.load();
+      await this.load(true);
     }
   }
 
@@ -287,7 +301,14 @@
     const up=make('button','Move block up'), down=make('button','Move block down');
     for(const b of [up,down])b.type='button';
     for(const b of [retry,overwrite,reload,up,down])actions.appendChild(b);
-    section.appendChild(actions);parent.appendChild(section);
+    section.appendChild(actions);
+    let preview, previewBody, renderedBody;
+    if(options.renderMarkdown) {
+      preview=make('details');preview.appendChild(make('summary','Saved notes preview'));
+      previewBody=make('div');previewBody.className='note-body';
+      preview.appendChild(previewBody);section.appendChild(preview);
+    }
+    parent.appendChild(section);
     const key=(options.session?'session:':'meeting:')+id;
     drafts.get(key)?.view?.release();
     let draft=drafts.get(key);
@@ -301,19 +322,27 @@
     const selectedBlock=()=>blocks(draft.body).findIndex(b=>input.selectionStart>=b.start && input.selectionStart<=b.end);
     const updateMovement=()=>{
       const index=selectedBlock(), count=blocks(draft.body).length;
-      up.disabled=composing || !draft.loaded || index<=0;
-      down.disabled=composing || !draft.loaded || index<0 || index>=count-1;
+      up.disabled=composing || draft.discarding || !draft.loaded || index<=0;
+      down.disabled=composing || draft.discarding || !draft.loaded || index<0 || index>=count-1;
     };
     const labels={loading:'Loading notes…',saved:'Saved',unsaved:'Unsaved changes',saving:'Saving…',error:'Could not save or load notes. Your unsaved draft is kept in this tab.',conflict:'Another tab changed these notes. Your draft is kept; choose which version to use.'};
     draft.notify=()=>{
       if(!active())return;
       if(!composing && input.value!==draft.body)input.value=draft.body;
-      input.disabled=!draft.loaded;
+      input.disabled=!draft.loaded || draft.discarding;
       status.textContent=composing?'Composing… Your draft is kept in this tab until committed. '+(draft.status==='conflict'?labels.conflict:''):labels[draft.status];
+      if(draft.discardFailed)status.textContent='Could not reload saved notes. Your draft is still in this tab. '+(draft.status==='conflict'?labels.conflict:'');
       retry.disabled=composing||draft.status==='saving'||draft.status==='loading'||draft.status==='conflict';
       overwrite.hidden=draft.status!=='conflict';overwrite.disabled=composing;
       reload.hidden=!draft.dirty;
-      reload.disabled=composing||!!draft.pending;
+      reload.disabled=composing||draft.discarding||!!draft.pending;
+      if(preview) {
+        preview.hidden=!draft.savedBody.trim();
+        if(renderedBody!==draft.savedBody) {
+          renderedBody=draft.savedBody;previewBody.textContent='';
+          options.renderMarkdown(renderedBody,previewBody);
+        }
+      }
       updateMovement();
     };
     let selection=null;

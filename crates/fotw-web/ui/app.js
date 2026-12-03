@@ -489,7 +489,7 @@ function renderDetail(detail) {
   // and the summary is a derived artifact. Search has always indexed notes, so
   // before this they could be matched but never read.
   if (typeof FOTWNotes !== "undefined") {
-    FOTWNotes.mount(detail.meeting.id, el.detail, api);
+    FOTWNotes.mount(detail.meeting.id, el.detail, api, {renderMarkdown});
   } else if (detail.note_md) {
     const notes = document.createElement("section");
     notes.className = "notes";
@@ -1606,7 +1606,7 @@ function mountLiveNotes() {
   FOTWNotes.flushAll();
   clear(parent);
   const id = liveSessionId;parent.dataset.sessionId = id;
-  FOTWNotes.mount(id, parent, api, {session:true, clock:()=>noteClock?.offset(id) ?? null});
+  FOTWNotes.mount(id, parent, api, {session:true, clock:()=>noteClock?.offset(id) ?? null, renderMarkdown});
 }
 
 // Is the live view the thing on screen?

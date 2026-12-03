@@ -146,3 +146,52 @@ for(const action of ['retrySave','overwrite'])for(const outcome of ['success','e
     assert.equal(posts,beforePosts,'a discarded operation must not write afterward');
   });
 }
+
+test('a failed discard reload retains the conflicted draft and unload warning',async()=>{
+  const h=fixture();let offline=false,posts=0;
+  const api=async(_,options)=>{
+    if(options){posts++;throw Object.assign(new Error('fixture conflict'),{status:409});}
+    if(offline)throw new Error('fixture offline');
+    return {revision:1,body_md:'saved text',anchors:[]};
+  };
+  const host=h.host(),draft=h.notes.mount('discard-offline',host,api);await settle();
+  draft.edit('local 日本語 draft');await draft.flush();
+  offline=true;await draft.discard();
+  assert.equal(draft.dirty,true);
+  assert.equal(draft.body,'local 日本語 draft');
+  assert.equal(draft.status,'conflict');
+  let warned=false;h.events.get('beforeunload')({preventDefault(){warned=true;}});
+  assert.equal(warned,true);
+  await h.notes.release(host);
+  assert.equal(posts,1);
+});
+
+test('an in-flight live read cannot install a final clock after handoff',async()=>{
+  const h=fixture();let completeRead;
+  const api=()=>new Promise(resolve=>completeRead=resolve);
+  const draft=h.notes.mount('late-live-read',h.host(),api,{session:true});
+  h.notes.linkSession('late-live-read','saved-after-read');
+  completeRead({meeting_id:null,elapsed_ms:100,note:{revision:0,body_md:'',anchors:[]}});
+  await settle();
+  assert.equal(draft.savedMeetingId,'saved-after-read');
+  assert.equal(draft.captureElapsed,null);
+});
+
+test('discard reload adopts final notes even when discarded anchors exceeded the final clock',async()=>{
+  const h=fixture();let finalized=false;
+  const saved={revision:2,body_md:'saved notes',anchors:[]};
+  const api=async()=>finalized
+    ? {meeting_id:'saved-discard',elapsed_ms:500,note:saved}
+    : {meeting_id:null,elapsed_ms:800,note:{revision:0,body_md:'',anchors:[]}};
+  const draft=h.notes.mount('discard-after-stop',h.host(),api,{
+    session:true,clock:()=>800,newId:()=> 'late-block',
+  });
+  await settle();
+  draft.edit('discard this block');
+  finalized=true;
+  await draft.discard();
+  assert.equal(draft.body,saved.body_md);
+  assert.equal(draft.revision,saved.revision);
+  assert.equal(draft.captureElapsed,500);
+  assert.equal(draft.dirty,false);
+});
