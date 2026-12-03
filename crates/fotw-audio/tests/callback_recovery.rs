@@ -111,6 +111,47 @@ fn callback_fault_rebuilds_on_next_poll_and_rejects_further_pcm() {
     assert_eq!(downstream.samples(), vec![0.25, 0.25]);
 }
 #[test]
+fn recovery_gap_includes_time_spent_opening_the_replacement() {
+    use fotw_audio::supervisor::HealthEvent;
+    use fotw_audio::testing::FakeTap;
+
+    let clock = ManualClock::new();
+    let open_clock = clock.clone();
+    let sink = SinkHandle::new();
+    let mut opened = false;
+    let mut supervisor = CaptureSupervisor::new(
+        SupervisorConfig::default(),
+        clock.clone(),
+        move || {
+            if opened {
+                open_clock.advance(Duration::from_secs(2));
+            }
+            opened = true;
+            Ok(Box::new(FakeTap::new(
+                TapId::system_default(),
+                StreamFormat::new(48_000, 1, SampleFormat::F32),
+            )))
+        },
+        move || sink.sink(),
+    );
+    supervisor.start().unwrap();
+    clock.advance(Duration::from_secs(6));
+    assert_eq!(
+        supervisor.poll(TapActivity::default(), &OutputActivity::Unknown),
+        PollOutcome::Rebuilt
+    );
+    let gap = supervisor
+        .drain_events()
+        .into_iter()
+        .find_map(|event| match event {
+            HealthEvent::Recovered { gaps, .. } => gaps.into_iter().next(),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(gap.end_ns, 8_000_000_000);
+}
+
+#[test]
 fn callback_faults_obey_spacing_budget_and_stop() {
     let (mut supervisor, clock, callbacks, _) = setup();
     supervisor.start().unwrap();
