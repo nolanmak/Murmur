@@ -737,27 +737,28 @@ fn inherit_file(command: &mut Command, file: &File) {
 }
 
 #[cfg(test)]
-/// Own a deliberately slow fixture and publish listening readiness separately
-/// from socket creation and request receipt.
-pub(super) fn stalled_fixture(startup_delay: Duration) -> (Process, PathBuf, PathBuf) {
+/// Own a fixture that waits for permission to listen after binding its socket.
+pub(super) fn stalled_fixture() -> (Process, PathBuf, PathBuf, PathBuf) {
     let root = tempfile::Builder::new()
         .prefix("fotw-summary-test-")
         .tempdir_in("/private/tmp")
         .unwrap();
     let socket = root.path().join("owned.sock");
+    let allow_listen = root.path().join("allow-listen");
     let marker = root.path().join("received");
     let listening = root.path().join("listening");
-    let code = r#"import socket,pathlib
-s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);s.bind('owned.sock');time.sleep(0.2);s.listen(1);pathlib.Path('listening').write_text('ready')
+    let code = r#"import socket,pathlib,time
+s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+s.bind('owned.sock')
+while not pathlib.Path('allow-listen').exists():
+ time.sleep(0.01)
+s.listen(1)
+pathlib.Path('listening').write_text('ready')
 c,_=s.accept();c.recv(8192);pathlib.Path('received').write_text('received')
 while c.recv(8192):pass
 "#;
-    let code = format!(
-        "import time;time.sleep({});\n{code}",
-        startup_delay.as_secs_f64()
-    );
     let child = sandboxed_command(Path::new("/usr/bin/python3"), root.path(), &socket)
-        .args(["-I", "-S", "-c", &code])
+        .args(["-I", "-S", "-c", code])
         .spawn()
         .unwrap();
     let pid = child.id().unwrap();
@@ -774,6 +775,7 @@ while c.recv(8192):pass
             lease: None,
             socket,
         },
+        allow_listen,
         listening,
         marker,
     )
