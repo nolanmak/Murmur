@@ -942,20 +942,32 @@ mod tests {
         supervise(&mut wal, Channel::System, &mut leg, &plat, 0, &mut scratch).unwrap();
         assert_eq!(leg.consumer.slots(), 160);
         assert_eq!(leg.boundary_samples, 960 + 6 * 48_000 * 2);
-        let n = leg.consumer.pop_into(&mut scratch);
-        let mut converted = leg.converter.process(&mut scratch[..n]);
-        converted.extend(leg.converter.finish());
-        assert_eq!(converted.len(), 960);
-        wal.write_system(&converted).unwrap();
-        wal.flush().unwrap();
-        let bytes = std::fs::read(wal.dir().join("system.pcm")).unwrap();
+        let dir = wal.dir().to_owned();
+        let result = pump_recording(
+            wal,
+            vec![(Channel::System, leg)],
+            &plat,
+            0,
+            &AtomicBool::new(true),
+        )
+        .unwrap();
+        assert_eq!(result[0].2, 960 + 6 * 48_000 * 2 + 960);
+        let state = SessionState::read(&dir).unwrap();
+        assert!(state.manifest.ended_at_ms.is_some());
+        assert_eq!(state.system_frames, 6 * 48_000 + 960);
+        let bytes = std::fs::read(dir.join("system.pcm")).unwrap();
         assert_eq!(bytes.len() / 2, 960 + 6 * 48_000 * 2 + 960);
         assert!(
             bytes[960 * 2..bytes.len() - 960 * 2]
                 .iter()
                 .all(|b| *b == 0)
         );
-        drop(wal);
+        assert!(
+            bytes[bytes.len() - 960 * 2..]
+                .chunks_exact(2)
+                .any(|sample| i16::from_le_bytes([sample[0], sample[1]]) > 20_000)
+        );
+        drop(result);
         std::fs::remove_dir_all(root).unwrap();
     }
 

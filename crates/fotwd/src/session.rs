@@ -3856,6 +3856,8 @@ fn pump_drain(
                         }
                     }
                 }
+                // Queue occupancy measures how much PCM remains at expiry.
+                // A WAL gap requires a known interval on the session clock.
                 abandoned = LegSamples {
                     system: sys.slots() as u64,
                     mic: mic.slots() as u64,
@@ -6506,6 +6508,12 @@ mod supervised_recovery_tests {
             outcome.stt_errors
         );
         assert_eq!(outcome.dropped_samples(), 0, "a tail is not a ring drop");
+        let state = SessionState::read(&outcome.dir).unwrap();
+        assert!(state.manifest.ended_at_ms.is_some());
+        assert!(
+            state.manifest.gaps.is_empty(),
+            "a drain deadline has no measured outage interval"
+        );
     }
 
     #[test]
