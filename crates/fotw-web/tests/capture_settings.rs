@@ -16,6 +16,7 @@ impl CaptureControl for Fake {
             settings: Some(*self.stored.lock().unwrap()),
             supported: false,
             error: None,
+            unavailable: None,
         }
     }
     fn set(&self, doc: CaptureSettingsDoc) -> Result<(), String> {

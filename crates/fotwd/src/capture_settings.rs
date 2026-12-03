@@ -141,10 +141,13 @@ mod policy_tests {
     }
 }
 
+type ApplicationFamily = fn(&str) -> Result<Vec<fotw_audio::AppRef>, fotw_audio::TapError>;
+
 /// HTTP control with its own encrypted-library connection.
 pub struct SettingsControl {
     db: std::sync::Mutex<Db>,
     supported: bool,
+    family: ApplicationFamily,
 }
 impl std::fmt::Debug for SettingsControl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -157,6 +160,7 @@ impl SettingsControl {
         Self {
             db: std::sync::Mutex::new(db),
             supported: fotw_audio::platform::application_exclusions_supported(),
+            family: fotw_audio::platform::application_exclusion_family,
         }
     }
 }
@@ -176,6 +180,7 @@ impl fotw_web::capture::CaptureControl for SettingsControl {
             settings,
             supported: self.supported,
             error,
+            unavailable: settings.and_then(|doc| scope(doc, self.supported, self.family).err()),
         }
     }
     fn set(&self, doc: CaptureSettingsDoc) -> Result<(), String> {
@@ -199,12 +204,32 @@ mod control_tests {
     use super::*;
     use fotw_web::capture::CaptureControl;
     #[test]
+    fn missing_app_is_reported_before_start_without_losing_saved_choice() {
+        let mut control = SettingsControl::new(
+            Db::open_in_memory(&fotw_store::DbKey::from_bytes([0x42; 32])).unwrap(),
+        );
+        control.supported = true;
+        control.family = |_| Err(fotw_audio::TapError::unsupported("Install Spotify"));
+        let enabled = CaptureSettingsDoc {
+            ignore_spotify: true,
+            ignore_brave: false,
+        };
+        control.set(enabled).unwrap();
+        let response = control.read();
+        assert_eq!(response.settings, Some(enabled));
+        assert!(response.unavailable.unwrap().contains("Install Spotify"));
+        control.set(CaptureSettingsDoc::default()).unwrap();
+        assert!(control.read().unavailable.is_none());
+    }
+
+    #[test]
     fn encrypted_settings_control_refuses_unsupported_enable_but_allows_explicit_disable() {
         let control = SettingsControl {
             db: std::sync::Mutex::new(
                 Db::open_in_memory(&fotw_store::DbKey::from_bytes([0x42; 32])).unwrap(),
             ),
             supported: false,
+            family: |_| panic!("unsupported or disabled policy must not query apps"),
         };
         let enabled = CaptureSettingsDoc {
             ignore_spotify: true,
@@ -221,6 +246,9 @@ mod control_tests {
             .unwrap()
             .put_setting(SETTINGS_KEY, &serde_json::to_string(&enabled).unwrap())
             .unwrap();
+        let saved = control.read();
+        assert_eq!(saved.settings, Some(enabled));
+        assert!(saved.unavailable.unwrap().contains("macOS 26"));
         control.set(CaptureSettingsDoc::default()).unwrap();
         assert_eq!(
             control.read().settings.unwrap(),
