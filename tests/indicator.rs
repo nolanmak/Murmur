@@ -355,3 +355,35 @@ fn the_live_pill_keeps_one_width_so_partials_do_not_reflow_it() {
     assert_eq!(Look::Live.size(40.0), Look::Live.size(260.0));
     assert_eq!(Look::Live.size(40.0), (NOTICE_MAX_WIDTH, NOTICE_HEIGHT));
 }
+
+#[test]
+fn cancel_clears_the_armed_hint_and_reveals_the_permission_warning() {
+    let mut indicator = Indicator::default();
+    indicator.arm(0);
+    assert_eq!(
+        indicator.look(ARMED_DELAY_MS, Phase::Idle, false, false),
+        Look::Armed
+    );
+    indicator.message("Cancelled", ARMED_DELAY_MS);
+    assert_eq!(
+        indicator.look(ARMED_DELAY_MS, Phase::Idle, false, true),
+        Look::Warning
+    );
+}
+
+#[test]
+fn active_pill_keeps_activity_readable_with_or_without_a_streaming_preview() {
+    assert_eq!(
+        Look::Starting.activity_label(),
+        Some("Starting microphone…")
+    );
+    assert_eq!(Look::Listening.activity_label(), Some("Recording"));
+    assert_eq!(Look::Processing.activity_label(), Some("Finishing"));
+    assert_eq!(Look::Notice.activity_label(), None);
+    assert_eq!(recording_preview("  "), "Recording");
+    assert_eq!(recording_preview(" two   words "), "Recording · two words");
+    let preview = recording_preview("The quick brown fox jumps over the lazy dog and runs away");
+    assert!(preview.starts_with("Recording · …"));
+    assert!(preview.ends_with("runs away"));
+    assert!(preview.chars().count() <= NOTICE_CHARS);
+}

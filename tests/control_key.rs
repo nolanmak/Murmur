@@ -111,3 +111,27 @@ fn control_option_with_a_key_is_still_a_shortcut() {
     c.event(FLAGS_CHANGED, LEFT_CONTROL, CONTROL | OPTION, false);
     assert_eq!(key(c.event(KEY_DOWN, 4, CONTROL | OPTION, false)), "other");
 }
+
+#[test]
+fn control_space_aborts_a_pending_hold_or_cancels_a_recording() {
+    use murmur::space_hotkey::{Command, HOLD_MS, HoldSpace};
+
+    const SPACE: i64 = 49;
+    for recording in [false, true] {
+        let mut control = ControlKey::default();
+        let mut hold = HoldSpace::default();
+        let down = control.event(FLAGS_CHANGED, LEFT_CONTROL, CONTROL, false);
+        hold.key(down.unwrap(), 0);
+        let at = if recording {
+            assert_eq!(hold.tick(HOLD_MS).command, Some(Command::Start));
+            HOLD_MS + 1
+        } else {
+            HOLD_MS - 1
+        };
+        let space = control.event(KEY_DOWN, SPACE, CONTROL, false);
+        let action = hold.key(space.unwrap(), at);
+        assert!(!action.consume);
+        assert_eq!(action.command, recording.then_some(Command::Cancel));
+        assert_eq!(hold.tick(at + HOLD_MS).command, None);
+    }
+}

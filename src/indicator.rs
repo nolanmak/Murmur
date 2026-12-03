@@ -9,6 +9,7 @@ pub const NOTICE_CHARS: usize = 48;
 pub const NOTICE_HEIGHT: f64 = 22.0;
 pub const NOTICE_PADDING: f64 = 12.0;
 pub const NOTICE_MAX_WIDTH: f64 = 300.0;
+pub const ACTIVITY_INSET: f64 = 48.0;
 pub const BARS: usize = 7;
 pub const BAR_WIDTH: f64 = 2.5;
 pub const BAR_GAP: f64 = 2.5;
@@ -33,13 +34,25 @@ pub enum Look {
     Live,
 }
 impl Look {
-    /// Target (width, height); `text_width` sizes the labeled warning and notice pills.
+    /// Visible activity alongside the animation or streaming preview.
+    pub fn activity_label(self) -> Option<&'static str> {
+        match self {
+            Self::Starting => Some("Starting microphone…"),
+            Self::Listening | Self::Live => Some("Recording"),
+            Self::Processing => Some("Finishing"),
+            _ => None,
+        }
+    }
+
+    /// Target (width, height) including room for measured label text.
     pub fn size(self, text_width: f64) -> (f64, f64) {
         match self {
             Look::Idle => (36.0, 6.0),
             Look::Armed | Look::Success => (44.0, 8.0),
-            Look::Starting | Look::Processing => (50.0, 20.0),
-            Look::Listening => (64.0, 22.0),
+            Look::Starting | Look::Listening | Look::Processing => (
+                (ACTIVITY_INSET + text_width + NOTICE_PADDING).ceil(),
+                NOTICE_HEIGHT,
+            ),
             // A partial changes several times a second; a fixed width keeps
             // the pill from easing (and hiding its text) on each one.
             Look::Live => (NOTICE_MAX_WIDTH, NOTICE_HEIGHT),
@@ -126,7 +139,10 @@ impl Indicator {
     pub fn message(&mut self, message: &str, now: u64) -> Option<String> {
         match classify(message) {
             Kind::Success => self.flash = Some((Look::Success, now + SUCCESS_MS)),
-            Kind::Cancelled => self.flash = None,
+            Kind::Cancelled => {
+                self.disarm();
+                self.clear();
+            }
             Kind::Notice => {
                 self.flash = Some((Look::Notice, now + NOTICE_MS));
                 return Some(shorten(message));
@@ -211,23 +227,39 @@ pub fn microphone_notice(
 /// A streaming partial for the pill: its newest words that fit, cut at a word
 /// and led by "…" when anything was dropped. Display only.
 pub fn live_text(text: &str) -> String {
+    tail_text(text, NOTICE_CHARS)
+}
+
+/// Keep the recording state visible while showing the latest streaming words.
+pub fn recording_preview(text: &str) -> String {
+    let label = Look::Live.activity_label().expect("live activity label");
+    let prefix = format!("{label} · ");
+    let tail = tail_text(text, NOTICE_CHARS - prefix.chars().count());
+    if tail.is_empty() {
+        label.into()
+    } else {
+        prefix + &tail
+    }
+}
+
+fn tail_text(text: &str, limit: usize) -> String {
     let words: Vec<&str> = text.split_whitespace().collect();
     let whole = words.join(" ");
-    if whole.chars().count() <= NOTICE_CHARS {
+    if whole.chars().count() <= limit {
         return whole;
     }
     let mut kept: Vec<&str> = Vec::new();
     let mut length = 1; // the leading "…"
     for word in words.iter().rev() {
         let added = word.chars().count() + usize::from(!kept.is_empty());
-        if length + added > NOTICE_CHARS {
+        if length + added > limit {
             break;
         }
         length += added;
         kept.push(word);
     }
     if kept.is_empty() {
-        let tail: String = whole.chars().rev().take(NOTICE_CHARS - 1).collect();
+        let tail: String = whole.chars().rev().take(limit - 1).collect();
         return format!("…{}", tail.chars().rev().collect::<String>());
     }
     kept.reverse();
