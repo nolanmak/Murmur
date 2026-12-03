@@ -63,6 +63,39 @@ pub struct RuntimeConfig {
     pub call_timeout_seconds: u64,
 }
 
+impl RuntimeConfig {
+    pub(super) fn binding_id(&self) -> String {
+        let mut runtime: Vec<_> = self
+            .runtime_files
+            .iter()
+            .map(|file| {
+                (
+                    file.path.file_name().and_then(|name| name.to_str()),
+                    &file.sha256,
+                )
+            })
+            .collect();
+        runtime.sort_unstable();
+        let weights: Vec<_> = std::iter::once(&self.model)
+            .chain(&self.model_shards)
+            .map(|file| &file.sha256)
+            .collect();
+        let binding = serde_json::json!({
+            "protocol": 1,
+            "executable": self.executable,
+            "runtime": runtime,
+            "weights": weights,
+            "context_tokens": self.context_tokens,
+            "output_tokens": self.output_tokens,
+        });
+        let digest: String = Sha256::digest(binding.to_string())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        format!("sha256:{digest}")
+    }
+}
+
 /// Cancellation request for one owned model load. Requesting cancellation is
 /// nonblocking; the owner must retain and await the load future to confirm
 /// verification/native cleanup before admitting a replacement.
@@ -497,7 +530,7 @@ pub(super) async fn launch(
             "--model".into(),
             model.first_path.to_string_lossy().into_owned(),
             "--alias".into(),
-            config.model_id.clone(),
+            config.binding_id(),
             "--ctx-size".into(),
             config.context_tokens.to_string(),
             "--threads".into(),
@@ -799,7 +832,8 @@ pub(super) fn protocol_fixture(content: &str) -> (Process, PathBuf, PathBuf) {
 s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
 s.bind('owned.sock');s.listen(1)
 pathlib.Path('listening').write_text('ready')
-for _ in range(3):
+completed=0
+while True:
  c,_=s.accept()
  data=b''
  while b'\r\n\r\n' not in data:
@@ -820,7 +854,9 @@ for _ in range(3):
  elif path==b'/tokenize': answer=json.dumps({'tokens':[1,2,3]}).encode()
  elif path==b'/completion':
   pathlib.Path('completion.json').write_bytes(body)
-  answer=pathlib.Path('answer.json').read_bytes()
+  candidate=pathlib.Path(f'answer-{completed}.json')
+  answer=(candidate if candidate.exists() else pathlib.Path('answer.json')).read_bytes()
+  completed+=1
  else: raise RuntimeError('unexpected fixture endpoint')
  c.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: '+str(len(answer)).encode()+b'\r\n\r\n'+answer)
  c.close()

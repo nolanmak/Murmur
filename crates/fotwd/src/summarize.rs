@@ -418,9 +418,19 @@ where
             ..PipelineConfig::default()
         });
 
-        let outcome = pipeline
-            .run_with_anchors(&document, &notes.body_md, &anchors, duration_ms)
-            .await?;
+        let run = pipeline.run_with_anchors(&document, &notes.body_md, &anchors, duration_ms);
+        let outcome = if engine.is_local() {
+            const LOCAL_JOB_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+            tokio::time::timeout(LOCAL_JOB_DEADLINE, run)
+                .await
+                .map_err(|_| {
+                    fotw_summarize::SummarizeError::Truncated(
+                        "local summary exceeded its job deadline; retry from Summaries".into(),
+                    )
+                })??
+        } else {
+            run.await?
+        };
         check()?;
         outcome
     };
@@ -454,6 +464,15 @@ where
         markdown.push_str(&format!("> [!WARNING]\n> {}\n\n", warning.text));
     }
     markdown.push_str(&outcome.markdown());
+    if engine.is_local() {
+        append_local_extraction(&mut markdown, &outcome.validation.extraction);
+        let dropped = outcome.validation.drop_count();
+        if dropped > 0 {
+            markdown.push_str(&format!(
+                "\n\n> [!WARNING]\n> Omitted {dropped} candidate items with unverifiable evidence.\n"
+            ));
+        }
+    }
     for warning in warnings
         .iter()
         .filter(|w| w.placement == Placement::Trailing)
@@ -517,6 +536,43 @@ where
     })
 }
 
+fn append_local_extraction(markdown: &mut String, extraction: &fotw_summarize::schema::Extraction) {
+    use std::fmt::Write as _;
+
+    // Extracted values are meeting data. Keep them in their own list item and
+    // prevent them from introducing Markdown links, HTML, or headings.
+    fn inline(value: &str) -> String {
+        let one_line = value.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut escaped = String::new();
+        for c in one_line.chars() {
+            if c.is_ascii_punctuation() {
+                escaped.push('\\');
+            }
+            escaped.push(c);
+        }
+        escaped
+    }
+
+    if !extraction.decisions.is_empty() {
+        markdown.push_str("\n\n## Extracted decisions\n");
+        for decision in &extraction.decisions {
+            let _ = writeln!(markdown, "- {}", inline(&decision.text));
+        }
+    }
+    if !extraction.action_items.is_empty() {
+        markdown.push_str("\n\n## Extracted action items\n");
+        for item in &extraction.action_items {
+            let _ = writeln!(
+                markdown,
+                "- {} (owner: {}, due: {})",
+                inline(&item.text),
+                inline(item.owner.as_deref().unwrap_or("unassigned")),
+                inline(item.due.as_deref().unwrap_or("unspecified"))
+            );
+        }
+    }
+}
+
 /// The adapters one engine provides, and what to record about a run on them.
 ///
 /// Built by [`engine_adapters`] so the three-arm match over [`Engine`] lives in
@@ -552,6 +608,13 @@ where
     T: fotw_summarize::transport::HttpTransport + 'static,
 {
     match engine {
+        #[cfg(target_os = "macos")]
+        crate::engine::Engine::Local { adapter, .. } => EngineAdapters {
+            prose: Box::new(Arc::clone(adapter)),
+            extraction: Box::new(Arc::clone(adapter)),
+            provider: "local",
+            model: adapter.binding_id(),
+        },
         crate::engine::Engine::Anthropic { key, .. } => EngineAdapters {
             prose: Box::new(AnthropicAdapter::new(
                 Arc::clone(transport),
@@ -668,7 +731,31 @@ where
     let adapter = GuardedAdapter::new(built.prose.as_ref(), &check);
 
     let document = TranscriptDocument::from_segments(&segments);
-    let request = title::title_request(&document, title::head_indices(&document), model);
+    let mut request = title::title_request(
+        &document,
+        title::head_indices(&document),
+        if engine.is_local() {
+            adapter.model_id()
+        } else {
+            model
+        },
+    );
+    request.max_output_tokens = request
+        .max_output_tokens
+        .min(adapter.capabilities().max_output_tokens);
+    if engine.is_local() {
+        while let Err(error) = adapter.check_context(&request).await {
+            let source = request.document.as_mut().expect("title has a transcript");
+            if !matches!(
+                error,
+                fotw_summarize::SummarizeError::ContextOverflow { .. }
+            ) || source.indices.len() <= 1
+            {
+                return Err(error.into());
+            }
+            source.indices.truncate(source.indices.len() / 2);
+        }
+    }
     let response = adapter.complete(&request).await?;
     // SUM-10, and it means something specific here: the cap is 64 output
     // tokens over an instruction that says "the title alone". A model that ran
@@ -792,7 +879,7 @@ pub(crate) fn load_segments(
     transcript_id: &str,
 ) -> Result<Vec<TranscriptSegment>, fotw_store::StoreError> {
     let mut stmt = db.conn().prepare(
-        "SELECT s.idx, s.start_ms, s.end_ms, s.channel, s.speaker_label, s.text, s.confidence,
+        "SELECT s.id, s.start_ms, s.end_ms, s.channel, s.speaker_label, s.text, s.confidence,
                 s.is_final, s.words
            FROM segments s JOIN transcripts t ON t.id = s.transcript_id
           WHERE s.transcript_id = ?1 AND s.meeting_id = ?2 AND t.meeting_id = ?2
@@ -802,7 +889,7 @@ pub(crate) fn load_segments(
         let channel: String = r.get(3)?;
         let words: Option<Vec<u8>> = r.get(8)?;
         Ok(TranscriptSegment {
-            id: format!("seg-{}", r.get::<_, i64>(0)?),
+            id: r.get(0)?,
             session_id: transcript_id.to_owned(),
             source: if channel == "mic" {
                 Source::Mic

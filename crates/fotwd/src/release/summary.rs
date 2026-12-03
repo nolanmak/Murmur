@@ -39,6 +39,9 @@ pub async fn run(
     input: &PrepareInput,
     retained: &[usize],
 ) -> Result<ReleaseSummary, PrepareError> {
+    if engine.is_local() {
+        return Err(PrepareError::PolicyRefused);
+    }
     let model = Preset::Balanced
         .prose_model()
         .ok_or(PrepareError::ModelFailed)?;

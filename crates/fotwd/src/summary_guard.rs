@@ -55,7 +55,7 @@ fn permitted(settings: &SummarizeSettings, engine: &Engine) -> bool {
     match settings.policy {
         // Injected engines support the same pre-policy test seam. Actual
         // resolvers additionally bind their settings generation above.
-        None => true,
+        None => !engine.is_local(),
         Some(SummaryPolicy::Anthropic) => {
             settings.acknowledged_egress && matches!(engine, Engine::Anthropic { .. })
         }
@@ -65,7 +65,8 @@ fn permitted(settings: &SummarizeSettings, engine: &Engine) -> bool {
         Some(SummaryPolicy::CodexCli) => {
             settings.acknowledged_egress && matches!(engine, Engine::Codex { .. })
         }
-        Some(SummaryPolicy::Off | SummaryPolicy::LocalOnly) => false,
+        Some(SummaryPolicy::LocalOnly) => engine.is_local(),
+        Some(SummaryPolicy::Off) => false,
     }
 }
 
@@ -73,7 +74,17 @@ fn permitted(settings: &SummarizeSettings, engine: &Engine) -> bool {
 /// for an injected engine.
 fn settings_version(db: &Db, engine: &Engine) -> Result<SettingVersion, PolicyError> {
     match engine.settings_version() {
-        Some(version) => Ok(version.clone()),
+        Some(version) => {
+            if engine.is_local()
+                && db
+                    .setting_version(SETTINGS_KEY)
+                    .map_err(|_| PolicyError::SettingsChanged)?
+                    != *version
+            {
+                return Err(PolicyError::SettingsChanged);
+            }
+            Ok(version.clone())
+        }
         None => db
             .setting_version(SETTINGS_KEY)
             .map_err(|_| PolicyError::SettingsChanged),
@@ -190,6 +201,17 @@ impl LlmAdapter for GuardedAdapter<'_> {
     }
     fn model_id(&self) -> &str {
         self.inner.model_id()
+    }
+    fn check_context<'a>(
+        &'a self,
+        request: &'a LlmRequest,
+    ) -> BoxFuture<'a, Result<(), SummarizeError>> {
+        Box::pin(async move {
+            (self.check)()?;
+            let result = self.inner.check_context(request).await;
+            (self.check)()?;
+            result
+        })
     }
     fn complete<'a>(
         &'a self,

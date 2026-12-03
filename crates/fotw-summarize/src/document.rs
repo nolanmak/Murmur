@@ -118,7 +118,7 @@ fn format_timestamp(ms: u64) -> String {
 /// The transcript, indexed for citation.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TranscriptDocument {
-    segments: Vec<DocumentSegment>,
+    segments: std::sync::Arc<[DocumentSegment]>,
 }
 
 impl TranscriptDocument {
