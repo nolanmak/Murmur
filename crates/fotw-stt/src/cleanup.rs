@@ -184,21 +184,19 @@ pub fn is_marked_sound_label(text: &str) -> bool {
 ///
 /// Judged on the text as it would be shown, after [`remove_artifacts`], so
 /// `[Music] Thank you.` is judged as `Thank you.`. Marked sound labels always
-/// go. Stock phrases and bare sound labels go only when the model doubted the
-/// audio was speech (`no_speech_probability` at least
-/// [`FILLER_NO_SPEECH_THRESHOLD`]) *and* the segment does not overlap audio the
-/// speech gate heard as speech: inside a gated chunk, the silenced stretches
-/// raise the model's doubt for every segment in its window, including a real
-/// "Thank you." beside them.
+/// go. Stock phrases go when the decoder's no-speech probability reaches
+/// [`FILLER_NO_SPEECH_THRESHOLD`]. For bare sound labels, speech detected in
+/// the same interval is still enough to keep a possible one-word answer.
 #[must_use]
 pub fn should_drop(text: &str, no_speech_probability: f32, overlaps_speech: bool) -> bool {
     let shown = remove_artifacts(text);
     if shown.is_empty() || is_marked_sound_label(&shown) || crate::local::is_non_speech(&shown) {
         return true;
     }
-    !overlaps_speech
-        && (is_filler_hallucination(&shown, no_speech_probability)
-            || (no_speech_probability >= FILLER_NO_SPEECH_THRESHOLD && is_sound_label(&shown)))
+    is_filler_hallucination(&shown, no_speech_probability)
+        || (!overlaps_speech
+            && no_speech_probability >= FILLER_NO_SPEECH_THRESHOLD
+            && is_sound_label(&shown))
 }
 
 /// Whisper's stock phrases over non-speech, normalised: lowercase, letters,
@@ -348,8 +346,12 @@ mod tests {
             ("[Music] Thank you.", 0.5, false, true),
             ("Thank you. [BLANK_AUDIO]", 0.5, false, true),
             ("[Music] Thank you.", 0.1, false, false),
-            // A real "Thank you." beside silenced music keeps its place.
-            ("Thank you.", 0.8, true, false),
+            // Gate overlap cannot rescue a low-confidence stock phrase.
+            ("Thank you.", 0.3, true, true),
+            ("[Music] Thanks for watching!", 0.5, true, true),
+            ("Bye.", 0.31, true, true),
+            ("You", 0.8, true, true),
+            ("Thank you.", 0.29, true, false),
             ("Thank you.", 0.8, false, true),
             // Bare labels need the model's doubt; marked labels never do.
             ("Music.", 0.5, false, true),
