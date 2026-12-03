@@ -226,7 +226,7 @@ fn local_delivery_notice_expires_while_permission_warning_remains_independent() 
         local_delivery::Failure,
     };
     let mut indicator = Indicator::default();
-    let message = Failure::UnsupportedClipboard.recovery_message(false);
+    let message = Failure::UnsupportedTarget.recovery_message();
     let notice = indicator.message(message, 100).unwrap();
     assert!(notice.starts_with("Transcript ready"));
     assert!(notice.contains("Copy Last Transcript"));

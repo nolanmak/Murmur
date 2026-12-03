@@ -1,19 +1,68 @@
-# Local macOS paste and clipboard recovery
+# Local macOS insertion and transcript recovery
 
-Murmur uses a temporary clipboard item followed by Command-V for recognized macOS text inputs in any app, including Messages, WhatsApp, Slack, Discord, Notes, browsers and terminals. It does not rely on direct Accessibility text writes: some editors acknowledge those writes without changing their contents. Murmur requests Accessibility exposure from the focused app before reading the input, including Electron apps. Dispatching the paste shortcut cannot prove the target consumed the text, so the app reports **Paste sent · verify text in target**. It never sends Enter or runs the transcript as a command.
+Murmur retains the focused Accessibility app and text element when dictation
+starts, along with the field’s window when available. At completion it checks
+the process and compares the retained objects with current focus. Local writes
+require a supported text role with writable `AXSelectedText`. Secure and
+password fields, known terminal apps, unsupported fields and missing
+Accessibility permission block automatic insertion.
 
-Supported inputs expose AXTextField, AXTextArea or AXComboBox. Known terminal surfaces also support their group/scroll-area roles. Password fields remain blocked. Apps that expose only an opaque custom canvas, disable Accessibility, or ignore synthetic paste are not guaranteed; Murmur does not blindly paste into an arbitrary window. RustDesk continues to use its separate remote clipboard workflow.
+The write replaces the selected text or inserts at the caret using the original
+element. Automatic insertion sends no keyboard events and leaves the clipboard
+untouched. Blank and control-character output is blocked. When a completed
+transcript is available, **Copy Last Transcript (replaces clipboard)** explicitly
+copies it for manual paste. A new recording attempt clears the previous
+transcript. RustDesk uses its separate remote delivery workflow.
 
-Before a local paste, Murmur materializes supported clipboard items in order, retaining each type identifier and its bytes. The limits are 32 items, 32 formats per item, 8 MiB per item and 16 MiB total. Unavailable data and promised formats are unsupported. In those cases, transcription remains available through **Copy Last Transcript (replaces clipboard)**, and the clipboard is left alone. The explicit copy action can replace clipboard contents; use it only after considering what is currently copied.
+## Evidence
 
-After a successful paste request, another dictation can replace the temporary transcript without requiring Restore. Murmur retains the original clipboard snapshot across consecutive pastes. **Restore clipboard from local paste…** remains optional. Wait for the previous text to appear before another dictation or restoration; dispatch cannot confirm consumption by a slow reader. A newer external copy becomes the recovery snapshot for the next paste. Failed writes or dispatches still require recovery. Quitting loses the in-memory snapshot and leaves the current clipboard unchanged.
+| Acceptance criterion | Automated evidence | Native evidence |
+| --- | --- | --- |
+| Retain original app and field and recheck before writing | [Insertion adapter tests](../tests/insertion.rs) cover process and element drift and window comparison. [Completion tests](../tests/completion.rs) cover cancellation and stale results. | Pending the focus-change checks below. |
+| Block secure, unsupported and inaccessible fields | [Insertion adapter tests](../tests/insertion.rs) cover secure observations, unsupported targets, missing permission and terminal exclusion. | Pending the password, read-only and revoked-permission checks below. |
+| Insert Unicode with no keystrokes or clipboard writes and offer explicit copy | [Insertion adapter tests](../tests/insertion.rs) preserve Unicode, reject control text and limit completed attempts to one write. [Recovery tests](../tests/local_delivery.rs) cover copy and failure messages. [The native adapter](../src/platform/macos.rs) writes the AX attribute directly. | Pending the Unicode, form-submit and clipboard checks below. |
+| Verify TextEdit, browser fields and an editor in a signed app | Native QA required. | All rows pending. |
 
-**Copy Last Transcript** stays available until a new recording attempt or Murmur quits. Starting an attempt clears it even if preflight rejects the target. Clipboard recovery is maintained separately from this transcript.
+The pre-change terminal test failed because the old paste policy accepted Apple
+Terminal’s text area. The new adapter tests were also run before implementation
+and initially failed to compile because the adapter API was missing. The
+existing `local_pasteboard` integration test could not create an isolated
+`NSPasteboard` in the validation environment. Run it in a macOS desktop session
+alongside the explicit copy check.
 
-Clipboard writes on macOS have no atomic compare-and-swap operation. Murmur checks the change count immediately before destructive operations and aborts on detected ownership changes. A change between that check and a native write remains possible. Terminal tabs that reuse the same Accessibility element may also be indistinguishable; Murmur revalidates the original process and retained element just before insertion. Always inspect the intended target before speaking and verify the inserted text before pressing Enter.
+## Signed-app matrix
 
-For debug builds only, launch `Murmur.app/Contents/MacOS/murmur run --local-fixture` to add **Insert synthetic test phrase** to the menu. It uses the real local focus and paste path with synthetic text, without microphone or Deepgram. Use a disposable terminal input and inspect actual text. Native automated clipboard tests use uniquely named pasteboards and do not read the user's general clipboard.
+Run a signed debug build with `Murmur.app/Contents/MacOS/murmur run --local-fixture`.
+Use disposable documents and fields. **Simulate synthetic dictation result**
+uses the real local preflight and completion path with `Murmur fixture Café 👋`
+and requires neither microphone capture nor a transcription provider. Record
+the app version, macOS version, signing identity, actual result and any related
+issue against each row.
 
-The debug menu also provides **Capture synthetic test target** and **Insert at captured synthetic target**. Capture a disposable terminal input, switch tabs or windows, then try insertion. A detectable target change must report a changed target without altering the clipboard or the newly focused input. The captured target is used once. A terminal that reuses the same Accessibility element and window may still be indistinguishable, as described above.
+| Target | Caret and selection replacement | Unicode appears once and survives further edits | Clipboard and submission unchanged |
+| --- | --- | --- | --- |
+| TextEdit plain-text document | Pending | Pending | Pending |
+| Safari or Chrome plain input and textarea on a local test page | Pending | Pending | Pending |
+| Editor of choice in a disposable document | Pending | Pending | Pending |
 
-For controller-state checks, the same debug menu provides **Simulate synthetic dictation result**, **Simulate empty dictation result**, and **Simulate duplicate dictation result**. They use the normal preflight and completion route without opening a microphone or contacting Deepgram. Use a disposable text input. A duplicate result must not insert twice or replace the first result's status; an empty result must return to Idle so the next synthetic attempt can start.
+Seed the clipboard with recognizable plain and rich content. Test both ordinary
+and **Simulate duplicate dictation result** completions with the field focused.
+Verify the clipboard contents and change count stay the same. In a browser form,
+verify the submit handler never fires.
+
+Use **Capture synthetic test target** and **Insert at captured synthetic target**
+to change the app, window or field between observation and delivery. Verify
+neither the old nor the new field changes. Repeat after moving to a password
+field and after revoking Accessibility. Start a new attempt in a read-only field
+and verify preflight refuses it. After a completed result is blocked, select
+**Copy Last Transcript** and verify it replaces the clipboard with the full
+transcript. Verify Escape cancels both capture and processing on a real offline
+dictation.
+
+An Accessibility success result means the app accepted the write request. Some
+editors can acknowledge it without updating visible text or their internal
+document state. Focus checks and the direct write are separate OS calls. A focus
+change between them can race the check, but the write still addresses the
+retained element. Focus that leaves and returns between observations, or controls
+that reuse the same Accessibility identity, can be indistinguishable. Cross-app
+support remains pending until the signed-app matrix passes.
