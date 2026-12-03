@@ -7,7 +7,7 @@ fn main() {
         "run     Launch the macOS menu-bar app (use the .app bundle)"
     };
     let desktop_controls = if cfg!(target_os = "macos") {
-        "\n\nHold Control to dictate; release to insert; Esc cancels.\nRun scripts/build-app.sh and launch the resulting .app for capture."
+        "\n\nHold Space to dictate; release to insert; Esc cancels.\nRun scripts/build-app.sh and launch the resulting .app for capture."
     } else {
         ""
     };

@@ -19,10 +19,7 @@ copies reviewed text; you perform the paste in RustDesk yourself.
 
 1. Open the **Control** menu in the macOS menu bar and enable **Remote review
    mode**. The compact floating pill is click-through; controls stay in the menu.
-2. Use **Start dictation** and **Stop dictation** in the menu. Remote mode does not
-   use the Control dictation hotkey, since the current listener cannot suppress
-   modifier events sent to RustDesk. Ordinary keyboard events still reach the
-   remote computer; use the menu for recording.
+2. Hold **Space** to record and release it to finish. Press **Esc** to cancel.
 3. Choose **Remote paste shortcut** to cycle through macOS `⌘V`, Linux `Ctrl+V`,
    and Linux terminal `Ctrl+Shift+V`. This is an instruction for your manual paste;
    the app does not dispatch that shortcut.
@@ -37,7 +34,7 @@ copies reviewed text; you perform the paste in RustDesk yourself.
    is kept. Recovery exists only in memory until this app quits. Clipboard sync
    can propagate both the transcript and restored content to the remote host.
 
-Turn remote review mode off to resume local hold-Control dictation. The mode and
+Turn remote review mode off to resume local hold-Space dictation. The mode and
 paste profile reset on app restart; no transcript or destination is saved.
 
 ## Recovery and limits

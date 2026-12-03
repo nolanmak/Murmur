@@ -1,11 +1,11 @@
 use murmur::space_hotkey::{Command, HOLD_MS, HoldSpace, Key};
 #[test]
-fn quick_tap_replays_control_without_recording() {
+fn quick_tap_replays_one_space_without_leaking_the_original_key_up() {
     let mut h = HoldSpace::default();
     assert!(h.key(Key::Down, 0).consume);
     let a = h.key(Key::Up, 80);
     assert!(a.replay);
-    assert!(!a.consume);
+    assert!(a.consume);
     assert_eq!(a.command, None);
 }
 #[test]
@@ -21,17 +21,17 @@ fn hold_starts_once_and_release_finishes_without_typing() {
     assert_eq!(up.command, Some(Command::Finish));
 }
 #[test]
-fn other_key_during_pending_control_is_replayed() {
+fn other_key_during_pending_space_is_replayed() {
     let mut h = HoldSpace::default();
     h.key(Key::Down, 0);
     let a = h.key(Key::Other, 20);
     assert!(a.replay);
     assert!(!a.consume);
     assert_eq!(h.tick(1000).command, None);
-    assert!(!h.key(Key::Up, 1001).consume);
+    assert!(h.key(Key::Up, 1001).consume);
 }
 #[test]
-fn modified_control_and_repeat_events_preserve_shortcuts() {
+fn modified_space_and_repeat_events_preserve_shortcuts() {
     let mut h = HoldSpace::default();
     assert!(!h.key(Key::ModifiedDown, 0).consume);
     assert_eq!(h.tick(1000).command, None);

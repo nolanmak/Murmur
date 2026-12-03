@@ -79,7 +79,8 @@ def button(label, action):
     return widget
 
 
-start = button("Start", lambda *_: send("start"))
+can_start = False
+space_held = False
 stop = button("Stop", lambda *_: send("stop"))
 cancel = button("Cancel", lambda *_: send("cancel"))
 
@@ -99,22 +100,51 @@ copy = button("Copy transcript", copy_transcript)
 
 
 def key_pressed(_, event):
+    global space_held
+    if event.keyval == Gdk.KEY_space:
+        modifiers = event.state & Gtk.accelerator_get_default_mod_mask()
+        if space_held or (can_start and not modifiers):
+            if not space_held:
+                space_held = True
+                send("start")
+            return True
     if event.keyval == Gdk.KEY_Escape and cancel.get_sensitive():
         send("cancel")
         return True
     return False
 
 
+def key_released(_, event):
+    global space_held
+    if event.keyval == Gdk.KEY_space and space_held:
+        space_held = False
+        send("stop")
+        return True
+    return False
+
+
+def focus_lost(*_):
+    global space_held
+    if space_held:
+        space_held = False
+        send("cancel")
+    return False
+
+
 window.connect("key-press-event", key_pressed)
+window.connect("key-release-event", key_released)
+window.connect("focus-out-event", focus_lost)
 
 
 def render(view):
+    global can_start
+    can_start = view["start"]
     status.set_text(view["status"])
     detail.set_text(view["detail"])
     detail_box.set_visible(bool(view["detail"]))
     transcript.set_text(view["transcript"])
     review_box.set_visible(bool(view["transcript"]))
-    for widget, field in ((start, "start"), (stop, "stop"), (cancel, "cancel"), (copy, "copy")):
+    for widget, field in ((stop, "stop"), (cancel, "cancel"), (copy, "copy")):
         widget.set_sensitive(view[field])
 
 

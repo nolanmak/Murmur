@@ -47,6 +47,7 @@ struct Attempt {
     receiving: Arc<AtomicBool>,
     result: Receiver<Result<String, String>>,
     worker: JoinHandle<()>,
+    started: Instant,
     stopped: Option<Instant>,
 }
 
@@ -85,6 +86,7 @@ impl Desktop {
                     receiving,
                     result,
                     worker,
+                    started: Instant::now(),
                     stopped: None,
                 })
             }
@@ -132,6 +134,14 @@ impl Desktop {
     }
 
     fn poll(&mut self) {
+        if self.dictation.phase == Phase::Recording
+            && self
+                .attempt
+                .as_ref()
+                .is_some_and(|attempt| attempt.started.elapsed() >= capture::MAX_CAPTURE_DURATION)
+        {
+            self.command("stop");
+        }
         let Some(attempt) = &self.attempt else { return };
         let result = match attempt.result.try_recv() {
             Ok(result) => result,
@@ -198,7 +208,7 @@ impl Desktop {
             self.outcome.as_ref().map_or(
                 (
                     activity,
-                    "Use Start to dictate. Review and copy the result here.",
+                    "Hold Space in this window to dictate. Review and copy the result here.",
                 ),
                 |(status, text)| (*status, text.as_str()),
             )
@@ -429,6 +439,7 @@ mod tests {
             receiving: Arc::default(),
             result,
             worker: thread::spawn(|| {}),
+            started: Instant::now(),
             stopped: None,
         });
         (send, control)

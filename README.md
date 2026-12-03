@@ -6,13 +6,13 @@
 **Voice dictation for your Mac. Built at Ship Systems, shared as open source.**
 
 A macOS voice dictation app built from FlyOnTheWall's Rust audio and transcription stack.
-**Hold Control, speak, release to insert. Esc cancels.** Murmur turns your speech
+**Hold Space, speak, release to insert. Esc cancels.** Murmur turns your speech
 into text, inspired by the dictation workflow of [Wispr Flow](https://wisprflow.ai/features).
 It is an independent, open-source Apache-2.0 project.
 
 ## Status
 
-Developer build with native hold-Control dictation, Deepgram/local Whisper and
+Developer build with native hold-Space dictation, Deepgram/local Whisper and
 cloud-to-local fallback, bounded microphone ownership, a nonactivating indicator,
 and macOS text insertion. Language selection, vocabulary hints and deliberate
 spoken snippets now have native menu controls and guarded editing forms. It is
@@ -58,13 +58,14 @@ not a shell process, so macOS assigns permissions to this app.
 1. At launch Murmur requests missing Microphone, Accessibility and Input Monitoring
    grants one at a time. The idle pill and menu status name the missing grants.
    **Set up permissions** opens the pane for the first missing grant.
-2. After granting Input Monitoring, choose **Reopen Murmur** if hold-Control
+2. After granting Input Monitoring, choose **Reopen Murmur** if hold-Space
    still does not work. Local dictation, automatic RustDesk dictation and remote
    review all require Microphone and Accessibility before recording.
 3. Keep Wispr Flow on Fn. This app does not bind Fn.
-   Hold **Control for 350 ms** to begin dictation; a quick tap remains a normal Control key.
-   Modified Control shortcuts pass through normally.
-4. Click a supported editable field, hold Control and speak, then release. Esc cancels
+   Hold **Space for 350 ms** to begin dictation; a quick tap remains a normal space.
+   Shift, Control, Command and Fn shortcuts with Space pass through normally.
+   Hold Option+Space to mark a dictation for a spoken agent reply.
+4. Click a supported editable field, hold Space and speak, then release. Esc cancels
    during capture or processing. Pressing another key cancels dictation.
 5. If insertion is blocked, use **Copy Last Transcript (replaces clipboard)**
    from the Control menu and paste manually. After a terminal or browser paste
@@ -96,7 +97,7 @@ cargo run -- doctor  # shows credential source, never the value
 
 ## Behavior and limits
 
-- Microphone capture starts through Control or the Start dictation menu. No
+- Microphone capture starts only when you press Space. No
   system-audio or screen recording. Clipboard insertion temporarily retains the
   previous clipboard in memory for restoration.
 - Deepgram nova-3, mono 16 kHz PCM, smart formatting and model-improvement opt-out.
@@ -172,7 +173,7 @@ A settings file from before Parakeet keeps Whisper as its local engine until you
 choose Parakeet.
 
 **Local streaming** (Nemotron 3.5 through the bundled `fotw-speechd` helper)
-shows words in the indicator while Control is held and types the final text
+shows words in the indicator while Space is held and types the final text
 about 50 ms after release. Run `murmur speech install-streaming` once, then
 choose it in the Transcription menu, run `murmur speech streaming`, or say
 "Murmur, use streaming". It falls back to the default local engine (Local Parakeet on a new install)
@@ -198,7 +199,7 @@ speech to cloud. See `docs/local-whisper.md` for deadlines and test evidence.
 
 ### Switch engines by voice
 
-Hold Control and say only a command, starting with "Murmur":
+Hold Space and say only a command, starting with "Murmur":
 
 | Say | Next dictation uses |
 |---|---|
@@ -249,9 +250,9 @@ server. Run `murmur run` from a graphical terminal. For application-menu access,
 install `packaging/murmur.desktop` into `~/.local/share/applications/` with
 `murmur` on the desktop session's `PATH`.
 
-Choose a speech provider with `murmur speech`. Click **Start**, wait for
-**Recording**, then click **Stop**. Click **Cancel** or press **Esc** in Murmur
-to discard an active recording or processing attempt. Review the result, click
+Choose a speech provider with `murmur speech`. Hold **Space** in the Murmur window,
+wait for **Recording**, then speak and release **Space** to finish. Click **Cancel**
+or press **Esc** in Murmur to discard an active recording or processing attempt. Review the result, click
 **Copy transcript**, and paste into your destination. Linux uses manual copy
 and paste. The window's status updates leave focus where you put it.
 

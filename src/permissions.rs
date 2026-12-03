@@ -24,7 +24,7 @@ impl Grant {
         match self {
             Self::Microphone => "Murmur can't hear you",
             Self::Accessibility => "Murmur can't paste",
-            Self::InputMonitoring => "hold Control won't start",
+            Self::InputMonitoring => "hold Space won't start",
         }
     }
     pub fn settings_url(self) -> String {
