@@ -147,6 +147,9 @@ pub struct SummarizeSettings {
     /// Explicit destination. `None` preserves legacy library behavior.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub policy: Option<fotw_web::SummaryPolicy>,
+    /// Selected pinned model for Local-only, retained across destination changes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_model: Option<String>,
     /// The user turned the CLI engine on.
     pub cli_enabled: bool,
     /// The user was shown, and accepted, that transcripts leave the machine
@@ -237,8 +240,13 @@ impl SummarizeSettings {
     }
 }
 
+pub(crate) const LOCAL_SETUP_REQUIRED: &str = "Local summary setup is required. Install a catalog model with `fotwd engine download-local MODEL` and select it with `fotwd engine local --model MODEL`.";
+
 /// A resolved engine, ready to build adapters from.
 pub enum Engine {
+    /// An app-owned runtime bound to an installed, pinned catalog model.
+    #[cfg(target_os = "macos")]
+    Local(Box<LocalEngine>),
     /// The Anthropic HTTP API, BYO key.
     Anthropic {
         /// The key, read once from the credential store.
@@ -262,10 +270,29 @@ pub enum Engine {
     },
 }
 
+/// Catalog-derived configuration bound to the policy revision that selected it.
+#[cfg(target_os = "macos")]
+pub struct LocalEngine {
+    config: crate::local_summary::RuntimeConfig,
+    settings_version: fotw_store::SettingVersion,
+}
+
+#[cfg(target_os = "macos")]
+impl LocalEngine {
+    pub(crate) fn config(&self) -> &crate::local_summary::RuntimeConfig {
+        &self.config
+    }
+}
+
 impl std::fmt::Debug for Engine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Never the key. §10's never-log rule does not stop at log files.
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Local(local) => f
+                .debug_tuple("Engine::Local")
+                .field(&local.config.model_id)
+                .finish(),
             Self::Anthropic { .. } => f.write_str("Engine::Anthropic(<redacted>)"),
             Self::ClaudeCli { binary, .. } => {
                 f.debug_tuple("Engine::ClaudeCli").field(binary).finish()
@@ -276,8 +303,21 @@ impl std::fmt::Debug for Engine {
 }
 
 impl Engine {
+    pub(crate) fn is_local(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            matches!(self, Self::Local(_))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
     pub(crate) fn settings_version(&self) -> Option<&fotw_store::SettingVersion> {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Local(local) => Some(&local.settings_version),
             Self::Anthropic {
                 settings_version, ..
             }
@@ -297,6 +337,8 @@ impl Engine {
     #[must_use]
     pub fn binary(&self) -> Option<&std::path::Path> {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Local(_) => None,
             Self::Anthropic { .. } => None,
             Self::ClaudeCli { binary, .. } | Self::Codex { binary, .. } => Some(binary),
         }
@@ -332,6 +374,8 @@ impl EngineResolution {
     #[must_use]
     pub fn label(&self) -> String {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Engine(Engine::Local(local)) => format!("local:{}", local.config.model_id),
             Self::Engine(Engine::Anthropic { .. }) => "anthropic-api".to_owned(),
             Self::Engine(Engine::ClaudeCli { binary, .. }) => {
                 format!("claude-cli {}", binary.display())
@@ -360,6 +404,15 @@ pub fn resolve_engine_detailed(store: &dyn KeyStore, db: &Db) -> EngineResolutio
         return EngineResolution::NoneConfigured;
     };
     let settings = SummarizeSettings::from_snapshot(db, version.value());
+    #[cfg(target_os = "macos")]
+    if settings.policy == Some(fotw_web::SummaryPolicy::LocalOnly) {
+        return local_config(db, &settings).map_or(EngineResolution::NoneConfigured, |config| {
+            EngineResolution::Engine(Engine::Local(Box::new(LocalEngine {
+                config,
+                settings_version: version,
+            })))
+        });
+    }
     if settings.allows_api_key()
         && let Ok(key) = store.get(SecretKey::ApiKey(Provider::Anthropic))
     {
@@ -396,6 +449,23 @@ pub fn resolve_engine_detailed(store: &dyn KeyStore, db: &Db) -> EngineResolutio
             settings_version: Some(version),
         },
     })
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn local_config(
+    db: &Db,
+    settings: &SummarizeSettings,
+) -> Option<crate::local_summary::RuntimeConfig> {
+    let model = settings.local_model.as_deref()?;
+    crate::local_summary::selection::installed(db.path()?.parent()?, model)
+}
+
+/// Check whether the selected pinned package is present. Full integrity and
+/// runtime isolation are checked again at launch.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn local_package_present(db: &Db, settings: &SummarizeSettings) -> bool {
+    local_config(db, settings).is_some()
 }
 
 /// [`resolve_engine_detailed`], for the callers that only need the engine.
@@ -915,6 +985,7 @@ mod tests {
     fn enable(db: &mut Db, kind: CliKind, binary: &str) {
         let settings = SummarizeSettings {
             policy: None,
+            local_model: None,
             cli_enabled: true,
             acknowledged_egress: true,
             cli_kind: kind,
@@ -987,6 +1058,7 @@ mod tests {
         let mut db = db();
         let settings = SummarizeSettings {
             policy: None,
+            local_model: None,
             cli_enabled: true,
             acknowledged_egress: false, // enabled, but not acknowledged
             cli_kind: CliKind::Codex,

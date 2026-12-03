@@ -7,6 +7,7 @@ use fotwd::engine::{Engine, resolve_engine};
 struct ObservedStore {
     inner: InMemoryKeyStore,
     reads: AtomicUsize,
+    refuse_reads: bool,
 }
 
 impl ObservedStore {
@@ -21,6 +22,7 @@ impl ObservedStore {
         Self {
             inner,
             reads: AtomicUsize::new(0),
+            refuse_reads: false,
         }
     }
 }
@@ -31,6 +33,10 @@ impl KeyStore for ObservedStore {
     }
     fn get(&self, key: SecretKey) -> Result<SecretString, SecretsError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
+        assert!(
+            !self.refuse_reads,
+            "summary path consulted hosted credentials"
+        );
         self.inner.get(key)
     }
     fn delete(&self, key: SecretKey) -> Result<(), SecretsError> {
@@ -38,6 +44,10 @@ impl KeyStore for ObservedStore {
     }
     fn contains(&self, key: SecretKey) -> Result<bool, SecretsError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
+        assert!(
+            !self.refuse_reads,
+            "summary path consulted hosted credentials"
+        );
         self.inner.contains(key)
     }
 }
@@ -217,6 +227,153 @@ fn removing_fresh_defaults_or_damaging_the_bootstrap_marker_cannot_restore_impli
         }
         let store = ObservedStore::configured();
         assert!(resolve_engine(&store, &db).is_none());
+        assert_eq!(store.reads.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
+fn local_only_reports_the_selected_model_even_before_its_package_is_installed() {
+    use fotw_web::{SummarizeControl, SummarizeSettingsDoc, SummaryPolicy};
+    let store = Box::leak(Box::new(ObservedStore::configured()));
+    let mut db = configured_db("local_only");
+    db.put_setting(
+        "summarize",
+        r#"{"policy":"local_only","local_model":"qwen3-06b-q8-0","cli_enabled":true,"acknowledged_egress":true,"binary":"/bin/echo"}"#,
+    )
+    .unwrap();
+    let controller = fotwd::engine_control::EngineControl::new(db, store);
+    let status = serde_json::to_value(controller.status()).unwrap();
+    assert_eq!(status["engine"], "local-setup-required");
+    assert_eq!(status["local_model"], "qwen3-06b-q8-0");
+    for policy in [SummaryPolicy::Off, SummaryPolicy::LocalOnly] {
+        controller
+            .set_settings(SummarizeSettingsDoc {
+                policy: Some(policy),
+                ..SummarizeSettingsDoc::default()
+            })
+            .unwrap();
+    }
+    assert_eq!(
+        controller.status().local_model.as_deref(),
+        Some("qwen3-06b-q8-0")
+    );
+    assert_eq!(store.reads.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn offline_choices_block_hosted_dispatch_across_meeting_entry_points() {
+    use fotw_summarize::{template::TemplateSet, testing::MockTransport};
+    use fotw_web::documents::{DocumentAction, DocumentControl, DocumentRequest};
+    use fotwd::{documents, enrich, summarize};
+    use std::{os::unix::fs::PermissionsExt, sync::Arc};
+
+    let mut store = ObservedStore::configured();
+    // Fail before returning any credential to a real transport if routing regresses.
+    store.refuse_reads = true;
+    let store: &'static ObservedStore = Box::leak(Box::new(store));
+    let directory = tempfile::tempdir().unwrap();
+    let binary = directory.path().join("fixture-engine");
+    let marker = binary.with_extension("spawned");
+    std::fs::write(&binary, "#!/bin/sh\ntouch \"$0.spawned\"\nexit 1\n").unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let templates = TemplateSet::builtin();
+    let template = templates.get("general").unwrap();
+
+    for policy in ["local_only", "off"] {
+        let mut db = configured_db(policy);
+        db.put_setting(
+            "summarize",
+            &serde_json::json!({
+                "policy": policy,
+                "cli_enabled": true,
+                "acknowledged_egress": true,
+                "cli_kind": "codex",
+                "binary": binary,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let id = db
+            .meetings()
+            .create(fotw_store::NewMeeting::new("fixture", "UTC"))
+            .unwrap();
+        let transcript = db
+            .meetings()
+            .create_transcript(&id, "fixture", "fixture", true)
+            .unwrap();
+        db.meetings()
+            .append_segments(
+                &transcript,
+                &[fotw_store::NewSegment::new(
+                    0,
+                    0,
+                    1200,
+                    "Synthetic budget review.",
+                )],
+            )
+            .unwrap();
+        db.meetings().set_state(&id, "ready").unwrap();
+
+        assert!(
+            summarize::summarize_meeting_manually(&mut db, store, &id, template)
+                .await
+                .is_err()
+        );
+        assert!(
+            enrich::enrich_meeting_with(&mut db, store, &id)
+                .await
+                .summary_version
+                .is_none()
+        );
+        assert_eq!(enrich::backfill_once(&mut db, store, 5).await.attempted, 0);
+        assert!(
+            !enrich::retitle_meetings(&mut db, store, std::slice::from_ref(&id))
+                .await
+                .is_empty()
+        );
+
+        let hosted = Engine::Anthropic {
+            key: SecretString::new("sk-ant-test"),
+            settings_version: None,
+        };
+        let transport = Arc::new(MockTransport::new());
+        assert!(
+            summarize::title_meeting_with(&mut db, &hosted, &id, Arc::clone(&transport))
+                .await
+                .is_err()
+        );
+        assert!(
+            summarize::summarize_meeting_with(
+                &mut db,
+                &hosted,
+                &id,
+                template,
+                Arc::clone(&transport)
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(transport.call_count(), 0);
+
+        let hosted_cli = Engine::Codex {
+            binary: binary.clone(),
+            settings_version: None,
+        };
+        assert!(
+            documents::prepare_automatic(&mut db, &hosted_cli, &id)
+                .await
+                .is_err()
+        );
+        assert!(db.meetings().current_summary(&id).unwrap().is_none());
+        assert!(db.sharing_document(&id).unwrap().is_none());
+
+        let documents = documents::Documents::new(db, store);
+        let request = DocumentRequest {
+            action: DocumentAction::Generate,
+            ..DocumentRequest::default()
+        };
+        assert!(documents.run(id, request).await.is_err());
+        assert!(!marker.exists(), "{policy} spawned a hosted CLI");
         assert_eq!(store.reads.load(Ordering::SeqCst), 0);
     }
 }

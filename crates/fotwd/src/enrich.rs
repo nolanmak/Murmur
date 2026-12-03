@@ -300,6 +300,9 @@ pub async fn enrich_meeting_with(
         || current.starts_with(FALLBACK_PREFIX)
         || current == receipt.minted_title;
 
+    let local_only = crate::engine::SummarizeSettings::read(db).policy
+        == Some(fotw_web::SummaryPolicy::LocalOnly);
+
     // The summary, when there is anything to summarise. Its markdown is
     // versioned and append-only (§8.9); the action items ride inside it,
     // extracted and evidence-validated by the pipeline's Call B.
@@ -310,8 +313,14 @@ pub async fn enrich_meeting_with(
     if !segments.is_empty() {
         let (status, detail) = match resolve_engine_detailed(store, db) {
             EngineResolution::NoneConfigured => {
-                report.problems.push(NO_ENGINE.to_owned());
-                ("no_engine", None)
+                if local_only {
+                    let message = crate::engine::LOCAL_SETUP_REQUIRED.to_owned();
+                    report.problems.push(message.clone());
+                    ("no_engine", Some(message))
+                } else {
+                    report.problems.push(NO_ENGINE.to_owned());
+                    ("no_engine", None)
+                }
             }
             EngineResolution::Unresolvable { configured } => {
                 report.problems.push(unresolvable(&configured));
@@ -381,7 +390,7 @@ pub async fn enrich_meeting_with(
     // all, an engine that would not resolve here, an engine that ran and
     // answered with something that is not a title.
     if report.title.is_none() {
-        if replaceable {
+        if replaceable && !(local_only && !current.is_empty() && current == previous_title) {
             if let (Some(fallback), Some(version)) =
                 (fallback_title(&segments), fallback_version.as_ref())
             {
@@ -911,7 +920,14 @@ pub async fn retitle_meetings(db: &mut Db, store: &dyn KeyStore, ids: &[String])
         return problems;
     }
     let Some(engine) = resolve_engine(store, db) else {
-        problems.push(NO_ENGINE.to_owned());
+        let reason = if crate::engine::SummarizeSettings::read(db).policy
+            == Some(fotw_web::SummaryPolicy::LocalOnly)
+        {
+            crate::engine::LOCAL_SETUP_REQUIRED
+        } else {
+            NO_ENGINE
+        };
+        problems.push(reason.to_owned());
         return problems;
     };
     for meeting_id in ids {

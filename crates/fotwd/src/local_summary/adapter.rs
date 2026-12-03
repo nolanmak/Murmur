@@ -11,8 +11,7 @@ use super::{
     process::{self, LoadCancellation, Process, RuntimeConfig},
 };
 
-/// One owned model process. This low-level adapter is not registered as a
-/// product engine until catalog admission, setup and capture scheduling exist.
+/// One owned model process.
 /// Dropping an in-flight call terminates this runtime; callers must await
 /// `shutdown` before releasing its service lease or replacing the model.
 pub struct LocalAdapter {
@@ -162,6 +161,31 @@ impl LlmAdapter for LocalAdapter {
         request: &'a LlmRequest,
     ) -> fotw_summarize::transport::BoxFuture<'a, Result<LlmResponse, SummarizeError>> {
         Box::pin(self.generate(request))
+    }
+}
+
+pub(crate) struct SharedAdapter(pub Arc<LocalAdapter>);
+
+impl LlmAdapter for SharedAdapter {
+    fn capabilities(&self) -> Capabilities {
+        self.0.as_ref().capabilities()
+    }
+
+    fn model_id(&self) -> &str {
+        self.0.as_ref().model_id()
+    }
+
+    fn complete<'a>(
+        &'a self,
+        request: &'a LlmRequest,
+    ) -> fotw_summarize::transport::BoxFuture<'a, Result<LlmResponse, SummarizeError>> {
+        Box::pin(async move {
+            use fotw_summarize::local_model::memory_budget;
+            let profile = super::probe::probe(&self.0.config.ownership_directory);
+            memory_budget(profile.memory, None)
+                .map_err(|error| SummarizeError::Transport(error.to_string()))?;
+            self.0.as_ref().complete(request).await
+        })
     }
 }
 

@@ -259,7 +259,9 @@ impl Drop for Process {
     }
 }
 
-const PROFILE: &str = "(version 1)(allow default)(deny network*)(allow network-inbound (local unix-socket (path-literal (param \"FOTW_SOCKET\"))))";
+// Block bootstrap lookups as well as direct sockets so the runtime cannot
+// delegate DNS or networking to a Mach service outside its process tree.
+const PROFILE: &str = "(version 1)(allow default)(deny network*)(deny mach-lookup)(allow network-inbound (local unix-socket (path-literal (param \"FOTW_SOCKET\"))))";
 
 pub(super) fn validate(config: &RuntimeConfig) -> Result<(), String> {
     if config.model_id.is_empty()

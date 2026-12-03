@@ -43,6 +43,7 @@ test('turning summaries off posts an explicit destination even when a hosted key
   assert.equal(posted.policy,'off');
   assert.equal(posted.acknowledged_egress,false);
   assert.match(h.node('status').textContent,/off/i);
+  assert.match(h.node('status').textContent,/already sent cannot be recalled/i);
 });
 
 test('local-only save cannot carry stale hosted enablement or consent',async()=>{
@@ -55,6 +56,7 @@ test('local-only save cannot carry stale hosted enablement or consent',async()=>
   assert.equal(posted.cli_enabled,false);
   assert.equal(posted.acknowledged_egress,false);
   assert.match(h.node('status').textContent,/setup required/i);
+  assert.match(h.node('status').textContent,/already sent cannot be recalled/i);
 });
 
 test('hosted status does not say it can override every destination',()=>{

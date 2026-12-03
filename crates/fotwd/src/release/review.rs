@@ -75,7 +75,9 @@ pub async fn run(
         .prose_model()
         .ok_or(PrepareError::ModelFailed)?;
     let transport = Arc::new(crate::transport::AllowlistedTransport::new());
-    let adapters = crate::summarize::engine_adapters(engine, &transport, model, model, DEADLINE);
+    let adapters = crate::summarize::engine_adapters(engine, &transport, model, model, DEADLINE)
+        .await
+        .map_err(|_| PrepareError::ModelFailed)?;
     run_with(
         adapters.prose.as_ref(),
         &adapters.model,
