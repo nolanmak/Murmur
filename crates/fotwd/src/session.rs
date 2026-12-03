@@ -541,6 +541,17 @@ impl LegChannel {
     }
 }
 
+fn system_start_error(error: TapError) -> String {
+    let message = format!("Could not start the system tap: {error}");
+    if error
+        .cleanup_state()
+        .is_some_and(|state| !state.resources_released())
+    {
+        return format!("{message}. Restart the app.");
+    }
+    message
+}
+
 fn archive_converter(format: StreamFormat, archive: TrackFormat) -> Result<CaptureArchive, String> {
     CaptureArchive::new(
         format.sample_rate_hz,
@@ -1982,26 +1993,35 @@ async fn run_unsupervised(
     let (sys_prod, sys_cons) = AudioRing::with_capacity_frames(RING_SAMPLES);
     let (mic_prod, mic_cons) = AudioRing::with_capacity_frames(RING_SAMPLES);
 
-    // Microphone first: macOS 26.3 can block the mic's AudioDeviceStart while a
-    // process-tap aggregate is already running (see run_supervised).
-    let mic_format = mic
-        .as_mut()
-        .and_then(|t| t.start(mic_counters.sink(mic_prod)).ok());
+    let setup_stop = stop_signal.clone();
+    let sys_sink = sys_counters.sink(sys_prod);
+    let mic_sink = mic_counters.sink(mic_prod);
+    let setup_root = root.to_path_buf();
+    let (mut system, mut mic, sys_format, mic_format, wal) =
+        tokio::task::spawn_blocking(move || {
+            // Start physical input before creating the process-tap aggregate.
+            let cancelled = || setup_stop.is_stopped();
+            let mic_format = mic
+                .as_mut()
+                .and_then(|tap| tap.start_cancellable(mic_sink, &cancelled).ok());
+            let sys_format = system
+                .start_cancellable(sys_sink, &cancelled)
+                .map_err(system_start_error)?;
+            // A format per leg, because the two taps are two devices: the system tap
+            // is 48 kHz stereo and the mic is usually mono. Recording the system's
+            // count for both is #80 — the encoder then reads the mono mic WAL as
+            // stereo and archives it at half its real length, at 2× speed.
+            let wal = SessionWal::create_with_formats(
+                &setup_root,
+                TrackFormat::new(sys_format.sample_rate_hz, sys_format.channels),
+                mic_format.map(|f| TrackFormat::new(f.sample_rate_hz, f.channels)),
+            )
+            .map_err(|e| format!("could not create the session: {e}"))?;
+            Ok::<_, String>((system, mic, sys_format, mic_format, wal))
+        })
+        .await
+        .map_err(|e| format!("capture setup worker failed: {e}"))??;
 
-    let sys_format = system
-        .start(sys_counters.sink(sys_prod))
-        .map_err(|e| format!("could not start the system tap: {e}"))?;
-
-    // A format per leg, because the two taps are two devices: the system tap
-    // is 48 kHz stereo and the mic is usually mono. Recording the system's
-    // count for both is #80 — the encoder then reads the mono mic WAL as
-    // stereo and archives it at half its real length, at 2× speed.
-    let wal = SessionWal::create_with_formats(
-        root,
-        TrackFormat::new(sys_format.sample_rate_hz, sys_format.channels),
-        mic_format.map(|f| TrackFormat::new(f.sample_rate_hz, f.channels)),
-    )
-    .map_err(|e| format!("could not create the session: {e}"))?;
     let dir = wal.dir().to_path_buf();
     let started_at_ms = wal.manifest().started_at_ms;
 
@@ -2352,15 +2372,6 @@ pub async fn run_supervised(
     let sys_activity = Arc::new(ActivityCounters::new());
     let mic_activity = Arc::new(ActivityCounters::new());
 
-    // Start physical input before the system-audio process tap. macOS 26.3 can
-    // block the microphone's AudioDeviceStart indefinitely while a process-tap
-    // aggregate is already running: coreaudiod parks the mic's IO context in
-    // BlockStartOnTapStart waiting for a tap that never starts. Bringing the
-    // mic up first avoids it. (Ported from 0606865, "Start microphone before
-    // system tap to avoid macOS capture hang".)
-    // The mic leg: its own device, ring, supervisor and counters, and optional
-    // — a machine with no working input records the far end alone, exactly as
-    // the prebuilt path allows a `None` mic.
     let mut mic_supervisor = {
         let plat = Arc::clone(&plat);
         let slot = mic_slot.clone();
@@ -2376,22 +2387,7 @@ pub async fn run_supervised(
             move || slot.sink(Arc::clone(&activity), counters.clone(), 1),
         )
     };
-    let mic_format = mic_supervisor.start_recovering().ok();
-    if mic_format.is_none() {
-        mic_cons = mic_slot.0.discard_initial_attempt();
-    }
-    let discarded_mic_buffers = if mic_format.is_none() {
-        mic_counters.snapshot()
-    } else {
-        LegBuffers::default()
-    };
-    let _mic_watch = plat.watch_devices(mic_supervisor.signal()).ok();
-
-    // The system leg's supervisor owns the tap and reopens it on a stall. Its
-    // sink draws the parked producer from the slot and reports to both counter
-    // sets. Channels are guessed stereo here — the sink is built before
-    // `start()` reports the real format — and used only to scale the watchdog's
-    // frame total, which nothing branches on.
+    // Use stereo to scale the watchdog frame count until start reports the format.
     let mut sys_supervisor = {
         let plat = Arc::clone(&plat);
         let slot = sys_slot.clone();
@@ -2408,31 +2404,73 @@ pub async fn run_supervised(
             move || slot.sink(Arc::clone(&activity), counters.clone(), 2),
         )
     };
-    let sys_format = sys_supervisor
-        .start()
-        .map_err(|e| format!("could not start the system tap: {e}"))?;
-    // CAP-06: the guard must outlive the recording — dropping it silently
-    // unregisters the device-change listener the watchdog leans on to notice a
-    // default-device switch. A backend with no watcher still runs the stall
-    // watchdog, so a failure here is not fatal.
-    let _system_watch = plat.watch_devices(sys_supervisor.signal()).ok();
 
-    // This is an archive policy, not a claim about an unavailable device's
-    // native format. Recovery installs conversion from its authoritative format.
-    let mic_archive =
-        mic_format.unwrap_or(StreamFormat::new(16_000, 1, fotw_audio::SampleFormat::F32));
+    let setup_stop = stop_signal.clone();
+    let setup_root = root.to_path_buf();
+    let setup_platform = Arc::clone(&plat);
+    let setup_mic_slot = mic_slot.clone();
+    let setup_mic_counters = mic_counters.clone();
+    let (
+        sys_supervisor,
+        mic_supervisor,
+        sys_format,
+        mic_format,
+        mic_cons,
+        discarded_mic_buffers,
+        mic_archive,
+        mic_converter,
+        sys_converter,
+        wal,
+        _system_watch,
+        _mic_watch,
+    ) = tokio::task::spawn_blocking(move || {
+        if setup_stop.is_stopped() {
+            return Err("recording cancelled before capture setup".to_owned());
+        }
+        // Start physical input first. On macOS 26.3 an unstarted process-tap
+        // aggregate can wedge microphone starts in BlockStartOnTapStart (#268).
+        let mic_format = mic_supervisor.start_recovering().ok();
+        let discarded_mic_buffers = if mic_format.is_none() {
+            mic_cons = setup_mic_slot.0.discard_initial_attempt();
+            setup_mic_counters.snapshot()
+        } else {
+            LegBuffers::default()
+        };
+        let mic_watch = setup_platform.watch_devices(mic_supervisor.signal()).ok();
+        let sys_format = sys_supervisor
+            .start_cancellable(&|| setup_stop.is_stopped())
+            .map_err(system_start_error)?;
+        // CAP-06: keep the listener alive through recording for device changes.
+        let system_watch = setup_platform.watch_devices(sys_supervisor.signal()).ok();
 
-    // A format per leg — the mic is its own device and usually mono where the
-    // system tap is stereo; recording the system's shape for both is #80.
-    let wal = SessionWal::create_with_formats(
-        root,
-        TrackFormat::new(sys_format.sample_rate_hz, sys_format.channels),
-        Some(TrackFormat::new(
-            mic_archive.sample_rate_hz,
-            mic_archive.channels,
-        )),
-    )
-    .map_err(|e| format!("could not create the session: {e}"))?;
+        // An unavailable mic gets a default archive format. Recovery installs
+        // conversion once its actual format is known.
+        let mic_archive =
+            mic_format.unwrap_or(StreamFormat::new(16_000, 1, fotw_audio::SampleFormat::F32));
+        let sys_track = TrackFormat::new(sys_format.sample_rate_hz, sys_format.channels);
+        let mic_track = TrackFormat::new(mic_archive.sample_rate_hz, mic_archive.channels);
+        let wal = SessionWal::create_with_formats(&setup_root, sys_track, Some(mic_track))
+            .map_err(|e| format!("could not create the session: {e}"))?;
+        let mic_converter = archive_converter(mic_archive, mic_track)?;
+        let sys_converter = archive_converter(sys_format, sys_track)?;
+        Ok::<_, String>((
+            sys_supervisor,
+            mic_supervisor,
+            sys_format,
+            mic_format,
+            mic_cons,
+            discarded_mic_buffers,
+            mic_archive,
+            mic_converter,
+            sys_converter,
+            wal,
+            system_watch,
+            mic_watch,
+        ))
+    })
+    .await
+    .map_err(|e| format!("capture setup worker failed: {e}"))??;
+
     let dir = wal.dir().to_path_buf();
     let started_at_ms = wal.manifest().started_at_ms;
     // The session epoch on the same host clock every tap stamps from, so a gap's
@@ -2501,10 +2539,6 @@ pub async fn run_supervised(
         fotw_web::recorder::CaptureSource::Mic,
         mic_supervisor.recovery_status(),
     );
-    let mic_converter = archive_converter(
-        mic_archive,
-        TrackFormat::new(mic_archive.sample_rate_hz, mic_archive.channels),
-    )?;
     let supervision = Supervision {
         plat: Arc::clone(&plat),
         epoch_ns,
@@ -2512,10 +2546,7 @@ pub async fn run_supervised(
             generation: 1,
             native_samples: 0,
             slot: sys_slot,
-            converter: archive_converter(
-                sys_format,
-                TrackFormat::new(sys_format.sample_rate_hz, sys_format.channels),
-            )?,
+            converter: sys_converter,
             retired_drops: 0,
             archive_warnings: Vec::new(),
             startup_padded_until: None,

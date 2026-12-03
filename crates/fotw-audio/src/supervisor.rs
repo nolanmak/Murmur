@@ -732,8 +732,12 @@ impl CaptureSupervisor {
         self.callback_admission.load(Ordering::Acquire) == CALLBACK_CLOSED
     }
 
-    fn start_observed(&mut self, tap: &mut dyn AudioTap) -> Result<StreamFormat, TapError> {
-        let result = tap.start(self.observing_sink());
+    fn start_observed(
+        &mut self,
+        tap: &mut dyn AudioTap,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<StreamFormat, TapError> {
+        let result = tap.start_cancellable(self.observing_sink(), cancelled);
         if let Err(error) = &result {
             self.retire_callbacks();
             self.remember_cleanup(error);
@@ -785,8 +789,19 @@ impl CaptureSupervisor {
 
     /// Open and start the tap.
     pub fn start(&mut self) -> Result<StreamFormat, TapError> {
+        self.start_cancellable(&|| false)
+    }
+
+    /// Open and start the tap with a cancellation predicate for native setup.
+    pub fn start_cancellable(
+        &mut self,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<StreamFormat, TapError> {
         if let Some(error) = self.cleanup_error() {
             return Err(error);
+        }
+        if cancelled() {
+            return Err(TapError::platform("capture setup cancelled"));
         }
         if !matches!(self.state, State::Idle) {
             return Err(TapError::AlreadyRunning);
@@ -798,7 +813,7 @@ impl CaptureSupervisor {
                 return Err(error);
             }
         };
-        let format = self.start_observed(&mut *tap)?;
+        let format = self.start_observed(&mut *tap, cancelled)?;
         let now = self.clock.now_ns();
         self.tap = Some(tap);
         self.format = Some(format);
@@ -1332,7 +1347,7 @@ impl CaptureSupervisor {
         self.last_attempt_ns = Some(now);
 
         let started = (self.open)().and_then(|mut tap| {
-            let format = self.start_observed(&mut *tap)?;
+            let format = self.start_observed(&mut *tap, &|| false)?;
             Ok((tap, format))
         });
 
