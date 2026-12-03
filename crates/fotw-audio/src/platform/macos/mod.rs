@@ -105,7 +105,8 @@ impl AudioPlatform for MacOsPlatform {
             // captures everything.
             app_scoped: false,
             exclude_scope: true,
-            emits_silence_when_idle: true,
+            // Core Audio process taps may stop calling the IOProc while idle.
+            emits_silence_when_idle: false,
             needs_consent_for_system: true,
         }
     }
