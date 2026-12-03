@@ -37,9 +37,6 @@ there is no signed/notarized public release yet.
 ```sh
 git clone https://github.com/nolanmak/Murmur.git
 cd Murmur
-cp .env.example .env
-# Edit .env and set DEEPGRAM_API_KEY before starting the app.
-
 cargo test --locked --workspace
 cargo clippy --locked --all-targets -- -D warnings
 ./scripts/build-app.sh
@@ -80,10 +77,17 @@ Same provider and Keychain namespace as FlyOnTheWall, read-only. Resolution orde
    bundle, then `.env` in the working directory.
 3. FlyOnTheWall's Keychain entry: service `com.flyonthewall.fotw`, account `apikey:deepgram`.
 
-Use `.env.example` as the schema for your local `.env`. If your file is elsewhere,
-specify its path with `FOTW_ENV_FILE`; contents are parsed as data, never executed.
-Secrets are never bundled or committed. Finder launches can read `.env` beside
-`Murmur.app`. Keychain may request permission for the app's signing identity.
+If you need a new local configuration, use `.env.example` as the schema. Set
+`FOTW_ENV_FILE` to the path of an existing file to use it explicitly. Murmur
+validates the entire explicit file even when the process key takes precedence.
+A missing, unreadable, or malformed explicit file stops Deepgram credential
+lookup with a diagnostic that withholds the file contents. Murmur parses the
+file as data without changing the process environment.
+
+No source FlyOnTheWall `.env` was identified for this checkout. Setup leaves
+the local file absent until you provide one. Finder launches can read a file
+beside `Murmur.app`. Keep credentials outside the app bundle and Git. Keychain
+may request permission for the app's signing identity.
 
 Murmur retains its original internal bundle identifier, `com.shipsystems.texttospeech`,
 for macOS permission continuity. Existing `TTS_SIGN_IDENTITY` configuration remains

@@ -4,44 +4,46 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
 };
+const DEEPGRAM_KEY: &str = "DEEPGRAM_API_KEY";
+const KEYCHAIN_READ_ERROR: &str = "Keychain read failed. Unlock it and allow this app if prompted.";
+
 #[derive(Debug)]
 pub struct Credentials {
     pub key: SecretString,
     pub source: &'static str,
 }
+/// Validate a supplied dotenv path before applying credential precedence.
 pub fn resolve(
     vars: &HashMap<String, String>,
     path: Option<&Path>,
     fallback: impl FnOnce() -> Result<Option<String>, String>,
 ) -> Result<Credentials, String> {
-    let process = vars
-        .get("DEEPGRAM_API_KEY")
-        .filter(|s| !s.trim().is_empty());
-    if let Some(key) = process {
+    let mut file_key = None;
+    if let Some(path) = path {
+        const FILE_READ_ERROR: &str = "Cannot read the configured .env file";
+        for entry in dotenvy::from_path_iter(path).map_err(|_| FILE_READ_ERROR)? {
+            let (name, value) = entry.map_err(|err| match err {
+                dotenvy::Error::Io(_) => FILE_READ_ERROR,
+                _ => "Invalid .env syntax; values withheld",
+            })?;
+            if name == DEEPGRAM_KEY {
+                file_key = Some(value);
+            }
+        }
+    }
+    if let Some(key) = vars.get(DEEPGRAM_KEY).filter(|s| !s.trim().is_empty()) {
         return Ok(Credentials {
             key: SecretString::new(key.clone()),
             source: "environment",
         });
     }
-    if let Some(path) = path {
-        let mut entries = HashMap::new();
-        for entry in dotenvy::from_path_iter(path)
-            .map_err(|_| "Cannot read the configured .env file".to_string())?
-        {
-            let (k, v) = entry.map_err(|_| "Invalid .env syntax; values withheld".to_string())?;
-            entries.insert(k, v);
-        }
-        if let Some(key) = entries
-            .remove("DEEPGRAM_API_KEY")
-            .filter(|s| !s.trim().is_empty())
-        {
-            return Ok(Credentials {
-                key: SecretString::new(key),
-                source: "dotenv",
-            });
-        }
+    if let Some(key) = file_key.filter(|s| !s.trim().is_empty()) {
+        return Ok(Credentials {
+            key: SecretString::new(key),
+            source: "dotenv",
+        });
     }
-    match fallback()? {
+    match fallback().map_err(|_| KEYCHAIN_READ_ERROR)? {
         Some(key) if !key.trim().is_empty() => Ok(Credentials {
             key: SecretString::new(key),
             source: "FlyOnTheWall Keychain",
@@ -58,28 +60,36 @@ pub fn bundle_env(executable: &Path) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 pub fn load() -> Result<Credentials, String> {
-    let vars: HashMap<String, String> = std::env::vars().collect();
-    let path = vars
-        .get("FOTW_ENV_FILE")
-        .filter(|s| !s.trim().is_empty())
+    let process_key = std::env::var(DEEPGRAM_KEY)
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let path = std::env::var_os("FOTW_ENV_FILE")
+        .filter(|s| !s.to_string_lossy().trim().is_empty())
         .map(PathBuf::from)
         .or_else(|| {
+            // Only discover implicit files when the process has no key.
+            if process_key.is_some() {
+                return None;
+            }
             std::env::current_exe()
                 .ok()
                 .and_then(|exe| bundle_env(&exe))
-        })
-        .or_else(|| {
-            let local = PathBuf::from(".env");
-            local.exists().then_some(local)
+                .or_else(|| {
+                    let local = PathBuf::from(".env");
+                    local.exists().then_some(local)
+                })
         });
+    let vars = process_key
+        .into_iter()
+        .map(|key| (DEEPGRAM_KEY.to_owned(), key))
+        .collect();
     resolve(&vars, path.as_deref(), || {
-        let store = OsKeyStore::new().map_err(|_| "Cannot access macOS Keychain".to_string())?;
-        store
-            .get(SecretKey::ApiKey(Provider::Deepgram))
-            .map(|s| Some(s.expose().to_owned()))
-            .map_err(|_| {
-                "Keychain read failed. Unlock it and allow this app if prompted.".to_string()
-            })
+        let store = OsKeyStore::new().map_err(|_| KEYCHAIN_READ_ERROR.to_owned())?;
+        match store.get(SecretKey::ApiKey(Provider::Deepgram)) {
+            Ok(key) => Ok(Some(key.expose().to_owned())),
+            Err(err) if err.is_not_found() => Ok(None),
+            Err(_) => Err(KEYCHAIN_READ_ERROR.into()),
+        }
     })
 }
 
