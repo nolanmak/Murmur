@@ -175,8 +175,8 @@ choose Parakeet.
 shows words in the indicator while Control is held and types the final text
 about 50 ms after release. Run `murmur speech install-streaming` once, then
 choose it in the Transcription menu, run `murmur speech streaming`, or say
-"Murmur, use streaming". It falls back to the default local engine (Local Parakeet on a new install)
-when it isn't ready, and never uses the cloud. See [local streaming](docs/local-streaming.md).
+"Murmur, use streaming". If streaming is unavailable, choose another engine
+before starting a new dictation. See [local streaming](docs/local-streaming.md).
 
 ### Wi-Fi resilience
 
@@ -240,7 +240,8 @@ remain English-only from Murmur's point of view. See [language behavior](docs/vo
 ### Linux desktop controls
 
 See the [Linux support matrix](docs/linux-support.md) for capability checks and
-native validation status.
+native validation status. The [provider and desktop conformance notes](docs/backend-conformance.md)
+list the offline fixtures and outstanding release checks.
 
 On a Linux graphical desktop, install Python 3 with PyGObject and the GTK 3
 typelib, plus the PulseAudio utilities (`pactl` and `parec`). Capture uses the
