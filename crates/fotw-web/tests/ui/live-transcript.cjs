@@ -17,7 +17,7 @@ function harness(notes) {
     addEventListener(k,f){this.listeners[k]=f;} setAttribute(k,v){this[k]=v;}
   }
   const root=new Element('body');
-  const nodes=new Map(['list','detail','status','record','live','elapsed','consent','consent-label','recording','recording-limit','return-live','capture-health','speech-health'].map(id=>{let n=root.appendChild(new Element('div'));n.id=id;return [id,n];}));
+  const nodes=new Map(['list','search','detail','status','record','live','elapsed','consent','consent-label','recording','recording-limit','return-live','capture-health','speech-health'].map(id=>{let n=root.appendChild(new Element('div'));n.id=id;return [id,n];}));
   const all=(n=root)=>[n,...n.children.flatMap(all)];
   const document={createElement:t=>new Element(t),getElementById:id=>all().find(n=>n.id===id)||null};
   const ctx=vm.createContext({FOTWNotes:notes,document,Date,Intl,Set,Map,URLSearchParams,window:{location:{search:''}},localStorage:{getItem:()=>null},setInterval:()=>1,clearInterval(){},setTimeout(){},XMLSerializer:class {serializeToString(n){return n.textContent;}}});
@@ -578,4 +578,49 @@ test('showing live while already live still cancels a pending saved-meeting load
   finish({ meeting: { id: 'saved-1' }, segments: [] });
   await loading;
   assert.equal(h.ctx.liveIsShowing(), true);
+});
+
+test('an in-flight library refresh cannot replace results for a new search', async () => {
+  const h = harness();
+  const search = h.nodes.get('search');
+  search.value = '';
+  let respond;
+  h.ctx.api = () => new Promise(resolve => { respond = resolve; });
+  const loading = h.ctx.loadMeetings();
+  search.value = 'agenda';
+  h.ctx.renderHits([{ meeting_id: 'A', meeting_title: 'Planning', source: 'notes', snippet: 'agenda' }]);
+  respond({ meetings: [] });
+  await loading;
+  assert.match(h.nodes.get('list').textContent, /Planning/);
+});
+
+test('an unavailable library reports the error in the library pane', async () => {
+  const h = harness();
+  h.nodes.get('search').value = '';
+  h.ctx.api = async () => { throw Error('unavailable'); };
+  await h.ctx.loadMeetings();
+  assert.match(h.nodes.get('list').textContent, /Could not load the library/);
+});
+
+test('a failed saved meeting load leaves a way back to the active recording', async () => {
+  const h = harness();
+  start(h);
+  h.ctx.api = async () => { throw Error('unavailable'); };
+  await h.ctx.openMeeting('A');
+  assert.match(h.nodes.get('detail').textContent, /Could not open that meeting/);
+  assert.equal(h.nodes.get('return-live').hidden, false);
+  assert.equal(h.nodes.get('return-live').textContent, 'Return to recording');
+  h.ctx.renderRecording({ state: 'finishing', session_id: 'B' });
+  assert.equal(h.nodes.get('return-live').textContent, 'Return to recording');
+  h.ctx.showLive();
+  assert.equal(h.ctx.liveIsShowing(), true);
+});
+
+test('a background library load leaves an active search alone', async () => {
+  const h = harness();
+  h.nodes.get('search').value = 'agenda';
+  let requests = 0;
+  h.ctx.api = async () => { requests++; return { meetings: [] }; };
+  await h.ctx.loadMeetings();
+  assert.equal(requests, 0);
 });

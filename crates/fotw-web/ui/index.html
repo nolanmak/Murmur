@@ -10,15 +10,7 @@
   </head>
   <body>
     <header>
-      <h1>FlyOnTheWall</h1>
-      <input
-        id="search"
-        aria-label="Search meetings, notes, and transcripts"
-        type="search"
-        placeholder="Search meetings, notes, transcripts"
-        autocomplete="off"
-        spellcheck="false"
-      />
+      <h1><img src="/assets/favicon.svg" alt="" width="24" height="24" />FlyOnTheWall</h1>
       <label id="consent-label" class="consent" hidden>
         <input id="consent" type="checkbox" />
         everyone consented
@@ -26,7 +18,7 @@
       <button id="record" type="button" hidden>Start</button>
       <button id="note-drafts" type="button" hidden>Unfinished notes</button>
       <button id="return-live" type="button" hidden>Return to recording</button>
-      <span id="recording" class="recording" hidden>recording</span>
+      <span id="recording" class="recording" role="status" hidden>Recording</span>
       <span id="elapsed" class="elapsed" hidden>0:00</span>
       <span id="live" class="live" role="status" hidden>Updates connecting…</span>
     </header>
@@ -36,9 +28,25 @@
     <section id="capture-health" class="capture-health" aria-label="Audio capture health" hidden></section>
     <section id="speech-health" class="speech-health" aria-label="Current recording transcription" hidden></section>
     </details>
+    <p id="status" role="status"></p>
     <main>
-      <nav id="list" aria-label="Meetings"></nav>
-      <section id="detail" aria-label="Meeting details" aria-live="polite"></section>
+      <aside class="library" aria-labelledby="library-heading">
+        <div class="library-header">
+          <h2 id="library-heading">Meetings</h2>
+          <input
+            id="search"
+            aria-label="Search meetings, notes, and transcripts"
+            type="search"
+            placeholder="Search meetings, notes, transcripts"
+            autocomplete="off"
+            spellcheck="false"
+          />
+        </div>
+        <nav id="list" aria-label="Meeting library"></nav>
+      </aside>
+      <section id="detail" aria-label="Meeting details">
+        <p class="empty">Select a meeting to read its summary, transcript, and notes.</p>
+      </section>
     </main>
     <div id="release-outbox-mount"></div>
     <details id="settings-panel" class="settings-panel">
@@ -191,7 +199,6 @@
       <p id="sum-status" class="gh-note"></p>
     </details>
     </details>
-    <p id="status" role="status"></p>
     <script src="/assets/github.js"></script>
     <script src="/assets/documents.js"></script>
     <script src="/assets/notes.js"></script>
