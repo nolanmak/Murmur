@@ -29,6 +29,9 @@ use crate::{SttError, SttErrorClass};
 /// whisper.cpp declines input under 100 ms and is unreliable on much under a
 /// second, so shorter chunks are padded with silence to this.
 const MIN_SAMPLES: usize = SAMPLE_RATE as usize;
+const SAMPLES_PER_MS: usize = SAMPLE_RATE as usize / 1000;
+const WINDOW_MS: usize = 30_000;
+const DECODE_WINDOW_SAMPLES: usize = WINDOW_MS * SAMPLES_PER_MS;
 
 /// whisper.cpp's own default: a window whose no-speech probability is above
 /// this *and* whose decode was unconfident is treated as silence.
@@ -322,12 +325,30 @@ impl Recognizer for WhisperRecognizer {
 }
 
 impl WhisperRecognizer {
-    /// Decode one chunk. `speech` is the gate's speech regions, when gated.
+    /// A long batch uses the same bounded inference calls as live chunks.
+    /// whisper.cpp normalizes the mel spectrogram across each call's entire
+    /// input and can carry text between its internal windows.
     fn decode(
         &mut self,
         pcm: &[f32],
         speech: Option<&[std::ops::Range<usize>]>,
     ) -> Result<Vec<Recognized>, SttError> {
+        let mut recognized = Vec::new();
+        for (index, window) in pcm.chunks(DECODE_WINDOW_SAMPLES).enumerate() {
+            self.decode_window(window, (index * WINDOW_MS) as u64, speech, &mut recognized)?;
+        }
+        Ok(recognized)
+    }
+
+    /// Append one window's segments. The gate's ranges use the original PCM
+    /// coordinates, so rebase segment timestamps before consulting them.
+    fn decode_window(
+        &mut self,
+        pcm: &[f32],
+        offset_ms: u64,
+        speech: Option<&[std::ops::Range<usize>]>,
+        recognized: &mut Vec<Recognized>,
+    ) -> Result<(), SttError> {
         let mut padded = Vec::new();
         let audio = if pcm.len() < MIN_SAMPLES {
             padded.extend_from_slice(pcm);
@@ -362,7 +383,7 @@ impl WhisperRecognizer {
             .with_detail(error.to_string())
         })?;
 
-        let mut recognized = Vec::new();
+        let duration_ms = (pcm.len() / SAMPLES_PER_MS) as u64;
         for segment in self.state.as_iter() {
             let text = segment.to_str_lossy().map_err(|error| {
                 SttError::new(
@@ -372,8 +393,9 @@ impl WhisperRecognizer {
                 )
                 .with_detail(error.to_string())
             })?;
-            let start_ms = centiseconds_to_ms(segment.start_timestamp());
-            let end_ms = centiseconds_to_ms(segment.end_timestamp());
+            let start_ms =
+                offset_ms + centiseconds_to_ms(segment.start_timestamp()).min(duration_ms);
+            let end_ms = offset_ms + centiseconds_to_ms(segment.end_timestamp()).min(duration_ms);
             // Stock phrases and bare labels over audio the model doubted was
             // speech — unless the gate heard speech there: silenced stretches
             // raise the doubt of every segment in the window.
@@ -387,7 +409,7 @@ impl WhisperRecognizer {
                 text: text.trim().to_owned(),
             });
         }
-        Ok(recognized)
+        Ok(())
     }
 }
 

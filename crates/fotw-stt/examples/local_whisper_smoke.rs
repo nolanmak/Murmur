@@ -125,6 +125,46 @@ mod tests {
         assert_eq!(pcm.last(), Some(&0.25));
     }
 
+    /// Use AMI ES2004c Headset-2 (CC BY 4.0), cropped to 120–720 s and
+    /// converted to mono 16 kHz f32le, as in the original dropout report.
+    #[cfg(all(target_os = "macos", feature = "local-whisper"))]
+    #[test]
+    #[ignore = "requires FOTW_WHISPER_ENGLISH_MODEL and FOTW_WHISPER_AMI_PCM; no downloads"]
+    fn ami_batch_preserves_transcription_from_later_chunks() {
+        use fotw_stt::{WhisperEngine, local::RecognizerFactory};
+
+        let model = std::env::var_os("FOTW_WHISPER_ENGLISH_MODEL")
+            .expect("supply the local base.en GGML model");
+        let fixture = std::env::var_os("FOTW_WHISPER_AMI_PCM")
+            .expect("supply the cropped AMI fixture as mono 16 kHz f32le");
+        let pcm = read_pcm(std::fs::File::open(fixture).unwrap()).unwrap();
+        assert_eq!(pcm.len(), 600 * 16_000);
+
+        let engine = WhisperEngine::new(std::path::PathBuf::from(model), Some("en".into()));
+        let batch = engine.create().unwrap().transcribe(&pcm).unwrap();
+        let mut live = engine.create().unwrap();
+        let mut chunked = Vec::new();
+        for (index, window) in pcm.chunks(30 * 16_000).enumerate() {
+            let offset_ms = index as u64 * 30_000;
+            chunked.extend(
+                live.transcribe(window)
+                    .unwrap()
+                    .into_iter()
+                    .map(|mut segment| {
+                        segment.start_ms += offset_ms;
+                        segment.end_ms += offset_ms;
+                        segment
+                    }),
+            );
+        }
+
+        assert!(
+            batch.iter().any(|segment| segment.start_ms >= 300_000),
+            "the second half of the meeting produced no segments"
+        );
+        assert_eq!(batch, chunked);
+    }
+
     #[test]
     fn over_thirty_minutes_is_refused_with_a_bounded_read() {
         struct Counted<'a> {
