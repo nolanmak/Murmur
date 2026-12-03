@@ -181,6 +181,8 @@ jobs:
           cargo test -p fotwd --test live_aec_session --features experimental-aec
       - name: Test paired speech evaluation without models or providers
         run: python3 -m unittest discover -s tools/speech-eval/tests
+      - name: Test local summary qualification without models or providers
+        run: python3 -m unittest discover -s tools/summary-eval/tests
       - name: Check bounded Whisper evaluation input without models
         run: cargo test --locked -p fotw-stt --example local_whisper_smoke
       - name: Check Parakeet protocol without runtime or model dependencies
