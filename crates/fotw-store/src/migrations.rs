@@ -1,9 +1,10 @@
 //! Forward-only schema migrations, and the refusal that protects a library
-//! from an older binary.
+//! from an older binary. Compatible DDL amendments follow
+//! [the schema migration policy](../../../docs/SCHEMA_MIGRATIONS.md).
 
 use std::path::{Path, PathBuf};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 use rusqlite_migration::{M, Migrations};
 
 use crate::error::{Result, StoreError};
@@ -170,7 +171,8 @@ pub(crate) fn user_version(conn: &Connection) -> Result<usize> {
 }
 
 /// Bring `conn` up to [`LATEST_SCHEMA_VERSION`], refusing to touch anything
-/// newer and taking a backup first when there is something to lose.
+/// newer and backing up existing data before numbered migrations. Also apply
+/// compatible amendments at the current version.
 ///
 /// # Why the refusal is not optional
 ///
@@ -204,7 +206,7 @@ pub(crate) fn migrate(
     }
 
     if found == LATEST_SCHEMA_VERSION {
-        return Ok(());
+        return amend_meetings_fts_update(conn);
     }
 
     // Back up whenever there is anything to lose. Keying off `found > 0` would
@@ -231,6 +233,31 @@ pub(crate) fn migrate(
     let migrated = migration_set(new_library).to_latest(conn);
     conn.pragma_update(None, "foreign_keys", true)?;
     migrated?;
+    amend_meetings_fts_update(conn)
+}
+
+/// Skip reindexing when neither the indexed title nor its document id changes.
+fn amend_meetings_fts_update(conn: &mut Connection) -> Result<()> {
+    const TRIGGER_DDL: &str = include_str!("schema/amendments/meetings_fts_update.sql");
+    const INSTALLED: &str = "SELECT EXISTS(
+        SELECT 1 FROM sqlite_schema
+        WHERE type = 'trigger' AND name = 'meetings_fts_au' AND sql = ?1
+    )";
+
+    // SQLite stores the definition without the terminating semicolon.
+    let definition = TRIGGER_DDL.trim_end().trim_end_matches(';');
+    let installed =
+        |conn: &Connection| conn.query_row(INSTALLED, [definition], |row| row.get::<_, bool>(0));
+    if installed(conn)? {
+        return Ok(());
+    }
+
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !installed(&tx)? {
+        tx.execute_batch("DROP TRIGGER meetings_fts_au")?;
+        tx.execute_batch(TRIGGER_DDL)?;
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -303,6 +330,43 @@ mod tests {
     use rusqlite::Connection;
 
     use super::{OWNERSHIP_REBUILT_TABLES, migration_set};
+
+    #[test]
+    fn shipped_v16_gets_the_compatible_trigger_amendment_once() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migration_set(true).to_version(&mut conn, 16).unwrap();
+        conn.execute(
+            "INSERT INTO meetings (rowid, id, title, started_at_ms, tz, state, created_at, updated_at, origin_device_id)
+             VALUES (42, 'm1', 'planning', 0, 'UTC', 'ready', 0, 0, 'local')",
+            [],
+        )
+        .unwrap();
+        let schema_cookie = |conn: &Connection| {
+            conn.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        let before = schema_cookie(&conn);
+
+        super::migrate(&mut conn, None, None).unwrap();
+        assert_eq!(super::user_version(&conn).unwrap(), 16);
+        let amended = schema_cookie(&conn);
+        assert!(amended > before);
+
+        super::migrate(&mut conn, None, None).unwrap();
+        assert_eq!(schema_cookie(&conn), amended);
+
+        // A shipped v16 writer can still update the same indexed row.
+        conn.execute("UPDATE meetings SET title = 'roadmap' WHERE rowid = 42", [])
+            .unwrap();
+        let matched: i64 = conn
+            .query_row(
+                "SELECT rowid FROM meetings_fts WHERE meetings_fts MATCH 'roadmap'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(matched, 42);
+    }
 
     /// Every trigger, index and column on the tables 0013 rebuilds.
     fn shape(conn: &Connection) -> BTreeSet<String> {
