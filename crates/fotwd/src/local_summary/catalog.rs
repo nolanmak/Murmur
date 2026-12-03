@@ -1,9 +1,9 @@
 //! Bundled artifact inventory for explicit local-summary provisioning.
 //!
-//! Artifact availability is not task-quality qualification. These records do
-//! not create recommendation evidence or a Verified-on-this-Mac badge.
+//! The optional qualification rows carry the release review's evidence for
+//! exact configurations. Current host fit is evaluated separately.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 /// Pinned bytes in a model or runtime package.
@@ -38,6 +38,9 @@ pub struct CatalogModel {
     pub license: String,
     /// First GGUF followed by all remaining shards.
     pub files: Vec<CatalogFile>,
+    /// Curated passing configurations. An artifact can ship without evidence.
+    #[serde(default)]
+    pub(super) qualification: Vec<Qualification>,
 }
 impl CatalogModel {
     /// Exact total package download size. Validated on catalog load.
@@ -56,10 +59,7 @@ impl CatalogModel {
             .collect();
         entries.sort();
         let encoded = serde_json::to_vec(&entries).expect("file identities serialize");
-        Sha256::digest(encoded)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        digest(&encoded)
     }
     /// Public immutable source URL. Validated source components contain no
     /// credentials/query/fragment or path traversal.
@@ -69,6 +69,97 @@ impl CatalogModel {
             self.repository, self.revision, file.source_path
         )
     }
+}
+
+/// A curated projection of a passing frozen qualification report. Only the
+/// bundled catalog is trusted to assert that the full report passed review.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Qualification {
+    pub id: String,
+    pub model_sha256: String,
+    pub runtime_sha256: String,
+    pub report_sha256: String,
+    pub configuration_sha256: String,
+    pub model_entrypoint: String,
+    pub report_revision: String,
+    pub score_basis_points: u16,
+    pub languages: Vec<String>,
+    pub redistribution: String,
+    pub context_tokens: usize,
+    pub output_tokens: usize,
+    pub threads: u32,
+    pub minimum_macos: String,
+    pub physical_bytes: u64,
+    pub peak_private_bytes: u64,
+    pub peak_shared_bytes: u64,
+    pub estimated_peak_bytes: u64,
+    pub estimated_completion_ms: u64,
+    #[serde(default)]
+    pub benchmark: Option<Benchmark>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Benchmark {
+    pub hardware_model: String,
+    pub macos_version: String,
+    pub completion_ms: u64,
+}
+
+impl Qualification {
+    pub fn digest(&self) -> String {
+        digest(&serde_json::to_vec(self).expect("qualification serializes"))
+    }
+
+    fn valid(&self, model: &CatalogModel, model_digest: &str, runtime: &CatalogRuntime) -> bool {
+        identifier(&self.id)
+            && self.model_sha256 == model_digest
+            && self.model_entrypoint == model.files[0].name
+            && self.runtime_sha256 == runtime.archive_sha256
+            && hex(&self.report_sha256, 64)
+            && hex(&self.configuration_sha256, 64)
+            && identifier(&self.report_revision)
+            && (1..=10_000).contains(&self.score_basis_points)
+            && !self.languages.is_empty()
+            && self.languages.iter().all(|language| identifier(language))
+            && text(&self.redistribution, 2048)
+            && self.context_tokens >= 512
+            && self.output_tokens > 0
+            && self.output_tokens.saturating_add(8) < self.context_tokens
+            && self.threads > 0
+            && super::probe::supported_version(&self.minimum_macos)
+            && self.physical_bytes > 0
+            && self.peak_private_bytes > 0
+            && self.peak_private_bytes <= reference_private_limit(self.physical_bytes)
+            && self
+                .peak_private_bytes
+                .checked_add(self.peak_shared_bytes)
+                .is_some_and(|total| {
+                    total <= self.estimated_peak_bytes && total <= self.physical_bytes
+                })
+            && self.estimated_completion_ms > 0
+            && self.benchmark.as_ref().is_none_or(|benchmark| {
+                text(&benchmark.hardware_model, 64)
+                    && super::probe::supported_version(&benchmark.macos_version)
+                    && benchmark.completion_ms > 0
+            })
+    }
+}
+
+// Release evidence gates for physical reference measurements only.
+fn reference_private_limit(physical_bytes: u64) -> u64 {
+    use fotw_summarize::local_model::GIB;
+
+    const LIMITS: [(u64, u64); 3] = [
+        (8 * GIB, 5 * GIB / 2),
+        (16 * GIB, 5 * GIB),
+        (24 * GIB, 8 * GIB),
+    ];
+    LIMITS
+        .into_iter()
+        .find_map(|(physical, limit)| (physical_bytes == physical).then_some(limit))
+        .unwrap_or(physical_bytes)
 }
 
 /// Pinned optional llama.cpp release, not an installed user daemon.
@@ -255,6 +346,7 @@ fn parse(bytes: &str) -> Result<Catalog, String> {
         return Err("Runtime unpack allowance omits staging bytes".into());
     }
     let mut ids = std::collections::HashSet::new();
+    let mut configurations = std::collections::HashSet::new();
     for model in &data.models {
         if !identifier(&model.id)
             || !ids.insert(model.id.to_ascii_lowercase())
@@ -270,6 +362,16 @@ fn parse(bytes: &str) -> Result<Catalog, String> {
             return Err("Invalid pinned local model".into());
         }
         validate_files(model.files.iter(), true)?;
+        if !model.qualification.is_empty() {
+            let model_digest = model.package_sha256();
+            for profile in &model.qualification {
+                if !configurations.insert(profile.id.to_ascii_lowercase())
+                    || !profile.valid(model, &model_digest, runtime)
+                {
+                    return Err("Invalid local model qualification".into());
+                }
+            }
+        }
     }
     Ok(Catalog { data })
 }
@@ -290,6 +392,13 @@ fn identifier(value: &str) -> bool {
 fn filename(value: &str) -> bool {
     component(value, 255)
 }
+fn digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 fn hex(value: &str, len: usize) -> bool {
     value.len() == len
         && value
@@ -325,10 +434,14 @@ pub(super) fn test_catalog(json: &str) -> Result<Catalog, String> {
 }
 
 #[cfg(test)]
+#[path = "qualification_checks.rs"]
+mod qualification_checks;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{Value, json};
-    fn fixture() -> Value {
+    pub(super) fn fixture() -> Value {
         json!({"format_version":1,"revision":"test-1",
         "runtime":{"protocol":"llama_cpp_http_v1","source_revision":"a".repeat(40),"tag":"b11946",
             "archive_name":"llama-b11946-bin-macos-arm64.tar.gz","archive_bytes":100,"archive_sha256":"b".repeat(64),
@@ -339,7 +452,7 @@ mod tests {
                 {"name":"model-00001-of-00002.gguf","source_path":"Q4_K_M/model-00001-of-00002.gguf","bytes":100_u64<<30,"sha256":"1".repeat(64)},
                 {"name":"model-00002-of-00002.gguf","source_path":"Q4_K_M/model-00002-of-00002.gguf","bytes":60_u64<<30,"sha256":"2".repeat(64)}]}]})
     }
-    fn load(value: &Value) -> Result<Catalog, String> {
+    pub(super) fn load(value: &Value) -> Result<Catalog, String> {
         parse(&value.to_string())
     }
     #[test]
