@@ -59,8 +59,8 @@ not a shell process, so macOS assigns permissions to this app.
    grants one at a time. The idle pill and menu status name the missing grants.
    **Set up permissions** opens the pane for the first missing grant.
 2. After granting Input Monitoring, choose **Reopen Murmur** if hold-Control
-   still does not work. Local dictation, automatic RustDesk dictation and remote
-   review all require Microphone and Accessibility before recording.
+   still does not work. Local dictation and RustDesk remote review require
+   Microphone and Accessibility before recording.
 3. Keep Wispr Flow on Fn. This app does not bind Fn.
    Hold **Control for 350 ms** to begin dictation; a quick tap remains a normal Control key.
    Modified Control shortcuts pass through normally.

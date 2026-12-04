@@ -21,10 +21,14 @@ pub enum Error {
     Changed,
     WriteFailed,
     InvalidText,
+    DestinationChanged,
 }
 impl Error {
     pub fn message(self) -> &'static str {
         match self {
+            Self::DestinationChanged => {
+                "RustDesk focus changed · select the intended window and review again"
+            }
             Self::Busy => "Remote copy blocked · restore previous clipboard, then review again",
             Self::Unsupported => {
                 "Clipboard unsupported for remote copy · copy a single plain-text item, then review again"
@@ -87,6 +91,17 @@ impl Lease {
         id: Attempt,
         text: &str,
     ) -> Result<(), Error> {
+        self.share_if(clipboard, id, text, || true)
+    }
+
+    /// Check the destination after reading clipboard formats, just before writing.
+    pub fn share_if(
+        &mut self,
+        clipboard: &mut impl Clipboard,
+        id: Attempt,
+        text: &str,
+        destination_is_current: impl FnOnce() -> bool,
+    ) -> Result<(), Error> {
         if !crate::remote::valid_text(text) {
             return Err(Error::InvalidText);
         }
@@ -100,6 +115,9 @@ impl Lease {
             if saved.owned != snapshot.revision {
                 self.saved = None;
             }
+        }
+        if !destination_is_current() {
+            return Err(Error::DestinationChanged);
         }
         match clipboard.replace(snapshot.revision, text) {
             Ok(owned) => {

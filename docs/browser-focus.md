@@ -8,8 +8,7 @@ refuses capture with “No text field found · click into a text field and try a
 
 The chosen field remains the original insertion target. Completion cannot choose
 a field that only appeared after recording. Existing target/window/generation
-checks still own delivery. Remote review and automatic RustDesk targeting retain
-their separate routes.
+checks still own delivery. RustDesk remote review uses a separate route.
 
 Pure regressions first demonstrated recording with unresolved focus and accepting
 an editable result after slow probes had exhausted the budget. Injected-clock

@@ -1,4 +1,5 @@
 use murmur::{remote::Attempt, remote_clipboard::*};
+use std::{cell::Cell, rc::Rc};
 #[test]
 fn copy_failures_have_distinct_bounded_actionable_messages() {
     let errors = [
@@ -8,6 +9,7 @@ fn copy_failures_have_distinct_bounded_actionable_messages() {
         Error::Changed,
         Error::WriteFailed,
         Error::InvalidText,
+        Error::DestinationChanged,
     ];
     let messages: std::collections::HashSet<_> = errors.iter().map(|e| e.message()).collect();
     assert_eq!(messages.len(), errors.len());
@@ -26,6 +28,7 @@ struct Fake {
     partial: bool,
     unavailable: bool,
     writes: usize,
+    lose_focus_on_snapshot: Option<Rc<Cell<bool>>>,
 }
 fn formats() -> Vec<Format> {
     vec![
@@ -50,6 +53,9 @@ fn payload(c: &Fake) -> &[u8] {
 }
 impl Clipboard for Fake {
     fn snapshot(&mut self) -> Result<Snapshot, Error> {
+        if let Some(focus) = &self.lose_focus_on_snapshot {
+            focus.set(false);
+        }
         if self.unsupported {
             return Err(Error::Unsupported);
         }
@@ -386,4 +392,19 @@ fn rejected_retry_keeps_the_restore_target_of_a_partial_copy() {
         Ok(Recovery::Restored)
     );
     assert_eq!(payload(&c), b"original");
+}
+
+#[test]
+fn focus_lost_during_snapshot_blocks_copy_and_leaves_clipboard_intact() {
+    let focused = Rc::new(Cell::new(true));
+    let mut clipboard = original();
+    clipboard.lose_focus_on_snapshot = Some(focused.clone());
+    let mut lease = Lease::default();
+    assert_eq!(
+        lease.share_if(&mut clipboard, Attempt(1), "fixture", || focused.get()),
+        Err(Error::DestinationChanged)
+    );
+    assert_eq!(clipboard.writes, 0);
+    assert_eq!(payload(&clipboard), b"original");
+    assert!(!lease.pending());
 }

@@ -1,11 +1,27 @@
 use murmur::remote_review::*;
 
 #[test]
-fn focused_rustdesk_records_without_a_manual_mode_toggle() {
-    assert!(recording_destination(false, true));
-    assert!(!recording_destination(false, false));
-    assert!(recording_destination(true, false));
+fn rustdesk_focus_does_not_opt_in_to_remote_recording() {
+    assert_eq!(
+        recording_destination(false, true),
+        RecordingDestination::BlockedRustDesk
+    );
+    assert_eq!(
+        recording_destination(false, false),
+        RecordingDestination::Local
+    );
 }
+
+#[test]
+fn explicit_remote_mode_holds_the_transcript_for_review_regardless_of_focus() {
+    for rustdesk_focused in [false, true] {
+        assert_eq!(
+            recording_destination(true, rustdesk_focused),
+            RecordingDestination::Review
+        );
+    }
+}
+
 fn window() -> Option<Window> {
     Some(Window {
         process: 42,

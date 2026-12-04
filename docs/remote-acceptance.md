@@ -18,14 +18,14 @@ This audit records incomplete work; it is not a release sign-off.
 
 | Requirement | Evidence and remaining gap |
 | --- | --- |
-| Opt-in; preserve local behavior when off | Mode defaults off; native menu toggle tested. Local insertion code still executes only in local mode. Local native regression matrix after this change remains open. |
+| Opt-in; preserve local behavior when off | Mode defaults off; native menu toggle tested. RustDesk focus alone blocks recording when mode is off. Capture in remote mode uses menu Start/Stop and completion holds the transcript for review. Local native regression matrix after this change remains open. |
 | Local capture/provider credentials; reviewed final text only | Existing capture/streaming tests pass. Remote mode retains the completed transcript for explicit review. No remote provider/service was added. Full voice-to-remote-field test missing. |
 | Review transcript and selected destination before sharing | Real dialog preview visually checked with synthetic text. Positive native selected-window review did not complete through automation. |
 | Require active, identified, unambiguous session | Not achieved by the automatic path. Manual fallback observes a local window and requires user confirmation; it cannot verify connection or isolation. |
 | Explicit paste profiles | macOS/Linux/Linux-terminal profiles have controller tests and menu instructions. Manual fallback does not dispatch a shortcut. |
 | Hotkey not forwarded; no Enter/submit | No remote shortcut or Enter is dispatched by the fallback. It uses menu Start/Stop; physical Control events remain unsuppressed. Automatic hotkey requirement remains open. |
 | Accurate status at every stage | Controller tests distinguish preparing, waiting, requested, sent, inserted, failed, cancelled. UI reports manual copy only; automatic lifecycle is not wired. |
-| Revalidate session/generation/window before share and dispatch | Controller tests cover changed tokens. Manual path revalidates retained AX window/title. Native session/reconnect identity and automatic dispatch are unresolved. |
+| Revalidate session/generation/window before share and dispatch | Controller tests cover changed tokens. Manual path revalidates retained AX window/title after confirmation and after reading the clipboard snapshot. Native session/reconnect identity and automatic dispatch are unresolved. |
 | Remote widget/password limitations and explicit confirmation | Limitation shown in review and docs. Confirmation is enforced in review tests. No remote widget detection claimed. |
 | Stale/double callback safety and explicit retry | Controller, review, and clipboard tests pass. No real asynchronous transport exists yet. |
 | Configurable bounded sync/dispatch and cancellation | Controller deadline boundary tests pass. Native promised clipboard reads are not cancellable; automatic adapter deadlines are unimplemented. |
