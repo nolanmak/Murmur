@@ -209,6 +209,7 @@ async fn main() -> Result<(), String> {
                     provider: "anthropic".into(),
                     model: "claude-opus-5".into(),
                     prompt_hash: "seed".into(),
+                    map_reduced: None,
                     body_md: format!(
                         "## {title}\n\nSeeded summary. Regenerate against a real key to \
                          replace this — summaries are versioned, so this row stays as \

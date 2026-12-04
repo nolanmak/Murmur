@@ -540,6 +540,8 @@ row_type!(
         provider: String,
         model: String,
         prompt_hash: String,
+        #[serde(default)]
+        map_reduced: Option<bool>,
         body_md: String,
         coverage: Option<f64>,
         input_tokens: Option<i64>,

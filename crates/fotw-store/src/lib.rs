@@ -54,8 +54,8 @@ mod shares;
 mod speech;
 
 pub use crate::archive::{
-    ArchiveOptions, ArchiveReport, Conflict, ImportReport, LIBRARY_SCHEMA, LibraryManifest,
-    PLAINTEXT_WARNING, Progress, Projection, archived_tables,
+    ArchiveOptions, ArchiveReport, Conflict, ImportReport, LEGACY_SWEEP_KEY, LIBRARY_SCHEMA,
+    LibraryManifest, PLAINTEXT_WARNING, Progress, Projection, archived_tables,
 };
 pub use crate::db::Db;
 pub use crate::delete::DeleteOutcome;

@@ -1163,6 +1163,40 @@ async fn adoption_spends_nothing_and_retitling_spends_one_call_per_meeting() {
     );
 }
 
+#[test]
+fn importing_a_legacy_title_reopens_the_sweep() {
+    let mut source = db();
+    let meeting = legacy_meeting(&mut source, LEGACY_TITLE);
+    let mut dest = db();
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("archive");
+
+    fotwd::enrich::adopt_legacy_titles_once(&mut dest).unwrap();
+    // A marker copied from another library is not proof of a local sweep.
+    let key = fotwd::enrich::LEGACY_SWEEP_KEY;
+    let marker = dest.get_setting(key).unwrap().unwrap();
+    source.put_setting(key, &marker).unwrap();
+    source
+        .export_library(
+            &archive,
+            &fotw_store::ArchiveOptions::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+
+    let report = dest.import_library(&archive).unwrap();
+    assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
+    let found = fotwd::enrich::adopt_legacy_titles_once(&mut dest).unwrap();
+    assert_eq!(found.adopted, vec![meeting.clone()]);
+    assert_eq!(
+        fotwd::enrich::read_receipts(&dest)[&meeting].minted_title,
+        LEGACY_TITLE
+    );
+
+    dest.import_library(&archive).unwrap();
+    assert!(fotwd::enrich::adopt_legacy_titles_once(&mut dest).is_none());
+}
+
 /// The shape most of the real legacy population is actually in, and the one a
 /// literal reading of "meetings with no receipt entry" would miss.
 ///

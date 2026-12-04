@@ -305,6 +305,8 @@ pub struct NewSummary {
     pub model: String,
     /// sha256 of the fully rendered prompt, for reproducibility (§8.3).
     pub prompt_hash: String,
+    /// Whether generation used map-reduce, if recorded.
+    pub map_reduced: Option<bool>,
     /// The summary body.
     pub body_md: String,
     /// The identifier of the template used, if known.
@@ -335,6 +337,7 @@ impl NewSummary {
             provider: provider.into(),
             model: model.into(),
             prompt_hash: prompt_hash.into(),
+            map_reduced: None,
             body_md: body_md.into(),
             template_id: None,
             transcript_id: None,
@@ -379,6 +382,8 @@ pub struct Summary {
     pub model: String,
     /// sha256 of the rendered prompt.
     pub prompt_hash: String,
+    /// Whether generation used map-reduce, if recorded.
+    pub map_reduced: Option<bool>,
     /// The summary body.
     pub body_md: String,
     /// Citation coverage from §8.6.
@@ -393,7 +398,7 @@ pub struct Summary {
 
 impl Summary {
     pub(crate) const COLUMNS: &'static str = "id, meeting_id, version, template_id, transcript_id, provider, model, \
-         prompt_hash, body_md, coverage, is_current, created_at, origin_device_id";
+         prompt_hash, body_md, coverage, is_current, created_at, origin_device_id, map_reduced";
 
     pub(crate) fn from_row(row: &Row<'_>) -> Result<Self> {
         Ok(Self {
@@ -405,6 +410,7 @@ impl Summary {
             provider: row.get(5)?,
             model: row.get(6)?,
             prompt_hash: row.get(7)?,
+            map_reduced: row.get(13)?,
             body_md: row.get(8)?,
             coverage: row.get(9)?,
             is_current: row.get::<_, i64>(10)? != 0,

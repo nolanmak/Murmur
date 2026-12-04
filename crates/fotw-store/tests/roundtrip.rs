@@ -482,6 +482,36 @@ fn a_library_survives_export_and_import_into_a_fresh_one() {
 }
 
 #[test]
+fn summary_map_reduce_provenance_survives_correction_and_archive() {
+    let (f, mut source) = fixture();
+    source
+        .conn()
+        .execute(
+            "UPDATE summaries SET map_reduced = 1 WHERE meeting_id = 'mtg-1' AND is_current = 1",
+            [],
+        )
+        .unwrap();
+    source
+        .meetings()
+        .correct_current_summary("mtg-1", |body| format!("{body} corrected"))
+        .unwrap();
+    source
+        .export_library(&f.archive, &ArchiveOptions::default(), &mut |_| {})
+        .unwrap();
+
+    let mut dest = open_at(&f.fresh.join("db.sqlite3"));
+    dest.import_library(&f.archive).unwrap();
+    let flags: Vec<_> = dest
+        .meetings()
+        .summary_versions("mtg-1")
+        .unwrap()
+        .into_iter()
+        .map(|summary| summary.map_reduced)
+        .collect();
+    assert_eq!(flags, [Some(true), Some(true), None, None]);
+}
+
+#[test]
 fn an_interrupted_unknown_clock_survives_a_library_archive_without_becoming_a_frozen_end() {
     let (f, mut source) = fixture();
     let id = source
