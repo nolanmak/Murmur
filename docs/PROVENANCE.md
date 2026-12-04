@@ -1,7 +1,7 @@
 # Shared FlyOnTheWall components
 
 Source: https://github.com/nolanmak/FlyOnTheWall
-Pinned revision: `c99f4bc118ac2976a0b5fabf06ae270e2b63ea59`
+Pinned revision: `b77e2b5c5ec8bc698117d457ae89aa88f3b4ba0c`
 License: Apache-2.0; root LICENSE and NOTICE retained.
 
 Murmur resolves five crates from that immutable Git revision, with matching

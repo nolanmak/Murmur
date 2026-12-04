@@ -7,6 +7,9 @@ Start from a GitHub issue with measurable acceptance criteria.
 3. Refactor without weakening assertions; run the relevant regression tests.
 4. Run `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`,
    and `cargo test --locked --workspace` before a PR.
+   Run `python3 scripts/check-repo.py` and
+   `python3 -m unittest discover -s scripts -p 'test_repo_contract.py'`
+   with Python 3.11 or later for repository foundation changes.
    Dependency updates also run `cargo deny check advisories` (install
    `cargo-deny`); CI audits this repository's own lockfile independently of
    the shared-core producer.
@@ -19,8 +22,8 @@ snapshot-only tests or tests that simply repeat implementation details.
 
 Keep native code in src/platform; no unsafe code in the application core. Preserve
 upstream attribution when adapting vendor sources. Never commit .env, audio,
-transcripts, signing material or build artifacts. This repository is public;
-use synthetic examples and keep personal data out of code, issues, and evidence.
+transcripts, signing material or build artifacts. Use synthetic examples and
+keep personal data out of code, issues, and evidence.
 
 For Linux indicator changes, run `python3 tests/linux_indicator_layout.py`
 from a graphical session at 1× and 2× (`GDK_SCALE=1` and `GDK_SCALE=2`).
