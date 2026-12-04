@@ -576,6 +576,11 @@ impl Pill {
     }
     fn render(&mut self, look: Look, now: u64) {
         if look != self.look {
+            if look != Look::Live
+                && let Some(label) = look.activity_label()
+            {
+                self.set_text(label);
+            }
             self.look = look;
             self.paint();
             self.content = false;
@@ -607,7 +612,9 @@ impl Pill {
             Look::Listening => self.bars.iter().for_each(|bar| bar.setHidden(false)),
             Look::Starting | Look::Processing => {
                 let pitch = indicator::DOT_SIZE + indicator::DOT_GAP;
-                let left = (width - indicator::DOTS as f64 * pitch + indicator::DOT_GAP) / 2.0;
+                let left = (indicator::ACTIVITY_INSET - indicator::DOTS as f64 * pitch
+                    + indicator::DOT_GAP)
+                    / 2.0;
                 for (i, dot) in self.dots.iter().enumerate() {
                     let x = left + i as f64 * pitch;
                     dot.setFrame(NSRect::new(
@@ -618,26 +625,33 @@ impl Pill {
                     dot.setHidden(false);
                 }
             }
-            Look::Warning | Look::Notice | Look::Live => {
-                // The label cell insets its text by 2pt on each side.
-                let inset = indicator::NOTICE_PADDING - 2.0;
-                let line = self.label.intrinsicContentSize().height.ceil();
-                self.label.setFrame(NSRect::new(
-                    NSPoint::new(inset, ((height - line) / 2.0).round()),
-                    NSSize::new(width - 2.0 * inset, line),
-                ));
-                self.label.setHidden(false);
-            }
             _ => {}
+        }
+        if self.look.activity_label().is_some() || matches!(self.look, Look::Warning | Look::Notice)
+        {
+            // The label cell insets its text by 2pt on each side.
+            let right = indicator::NOTICE_PADDING - 2.0;
+            let left = match self.look {
+                Look::Starting | Look::Listening | Look::Processing => indicator::ACTIVITY_INSET,
+                _ => right,
+            };
+            let line = self.label.intrinsicContentSize().height.ceil();
+            self.label.setFrame(NSRect::new(
+                NSPoint::new(left, ((height - line) / 2.0).round()),
+                NSSize::new(width - left - right, line),
+            ));
+            self.label.setHidden(false);
         }
     }
     fn animate(&self, now: u64) {
-        let (width, height) = (self.frame.size.width, self.frame.size.height);
+        let height = self.frame.size.height;
         match self.look {
             Look::Listening => {
                 let pitch = indicator::BAR_WIDTH + indicator::BAR_GAP;
-                let left =
-                    (width - indicator::BARS as f64 * pitch + indicator::BAR_GAP).round() / 2.0;
+                let left = (indicator::ACTIVITY_INSET - indicator::BARS as f64 * pitch
+                    + indicator::BAR_GAP)
+                    .round()
+                    / 2.0;
                 for (i, bar) in self.bars.iter().enumerate() {
                     let bar_height = indicator::bar_height(i, now);
                     bar.setFrame(NSRect::new(
@@ -1259,6 +1273,10 @@ impl Shell {
     fn cancel(&mut self) {
         self.microphone_readiness.cancel();
         self.review.cancel();
+        self.indicator.disarm();
+        if let Some(tap) = &self.tap {
+            tap._context.space.borrow_mut().suspend();
+        }
         self.control.store(2, Ordering::Release);
         if self.core.cancel() {
             self.focus = None;
@@ -2163,11 +2181,12 @@ impl Shell {
                 self.indicator
                     .look_live(now, self.core.phase, receiving, self.warning.is_some());
             if look == Look::Live {
+                let preview = indicator::recording_preview(&text);
                 if self.pill.look == Look::Live {
-                    self.pill.set_live_text(&indicator::live_text(&text));
+                    self.pill.set_live_text(&preview);
                 } else {
                     // Entering Live: the next render lays the label out.
-                    self.pill.set_text(&indicator::live_text(&text));
+                    self.pill.set_text(&preview);
                 }
             }
         }

@@ -63,7 +63,11 @@ not a shell process, so macOS assigns permissions to this app.
    review all require Microphone and Accessibility before recording.
 3. Keep Wispr Flow on Fn. This app does not bind Fn.
    Hold **Control for 350 ms** to begin dictation; a quick tap remains a normal Control key.
-   Modified Control shortcuts pass through normally.
+   Space itself types normally. Space-based system shortcuts, such as a configured
+   Control–Space chord, can cancel a pending Control hold or end an active
+   dictation without inserting text. The system still receives the shortcut.
+   If a shortcut conflicts, release Control before dictating or use **Start
+   dictation** in the Control menu. Murmur leaves macOS shortcuts as configured.
 4. Click a supported editable field, hold Control and speak, then release. Esc cancels
    during capture or processing. Pressing another key cancels dictation.
 5. If insertion is blocked, use **Copy Last Transcript (replaces clipboard)**
