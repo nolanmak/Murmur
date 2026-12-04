@@ -11,3 +11,14 @@ packaging/build/
 
 __pycache__/
 *.pyc
+
+# Keep signing material outside the checkout.
+*.[pP]12
+*.[pP][eE][mM]
+*.[pP][fF][xX]
+*.[pP]8
+*.[kK][eE][yY]
+*.keychain
+*.keychain-db
+*.mobileprovision
+*.provisionprofile
