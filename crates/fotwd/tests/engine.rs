@@ -187,6 +187,25 @@ impl FakeHome {
         self.dir.path()
     }
 
+    fn probe(
+        &self,
+        configured: &str,
+        path_var: Option<&std::ffi::OsStr>,
+    ) -> Option<std::path::PathBuf> {
+        let global_dirs = [
+            "homebrew/bin",
+            "usr/local/bin",
+            "Codex.app/Contents/Resources",
+        ]
+        .map(|dir| self.path().join(dir));
+        probe(
+            configured,
+            path_var,
+            Some(self.path()),
+            global_dirs.each_ref().map(std::path::PathBuf::as_path),
+        )
+    }
+
     /// Plant an executable at `rel` under this home and return its full path.
     fn install(&self, rel: &str) -> std::path::PathBuf {
         let path = self.dir.path().join(rel);
@@ -210,11 +229,7 @@ fn a_bare_name_resolves_where_the_installer_actually_put_it() {
     let home = FakeHome::new();
     let installed = home.install(".local/bin/claude");
 
-    let found = probe(
-        "claude",
-        Some(std::ffi::OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin")),
-        Some(home.path()),
-    );
+    let found = home.probe("claude", Some(home.path().join("path/bin").as_os_str()));
     assert_eq!(found.as_deref(), Some(installed.as_path()));
 }
 
@@ -232,7 +247,7 @@ fn every_install_spot_the_daemon_cannot_see_on_path_is_probed() {
         let home = FakeHome::new();
         let installed = home.install(spot);
         assert_eq!(
-            probe("claude", Some(std::ffi::OsStr::new("")), Some(home.path())).as_deref(),
+            home.probe("claude", None).as_deref(),
             Some(installed.as_path()),
             "{spot} must be probed"
         );
@@ -249,7 +264,7 @@ fn the_newest_nvm_node_wins_rather_than_whatever_read_dir_returned() {
     let newest = home.install(".nvm/versions/node/v22.3.0/bin/claude");
 
     assert_eq!(
-        probe("claude", Some(std::ffi::OsStr::new("")), Some(home.path())).as_deref(),
+        home.probe("claude", None).as_deref(),
         Some(newest.as_path())
     );
 }
@@ -262,11 +277,7 @@ fn path_still_wins_over_the_probed_directories() {
     home.install(".local/bin/claude");
     let chosen = home.install("elsewhere/claude");
 
-    let found = probe(
-        "claude",
-        Some(home.path().join("elsewhere").as_os_str()),
-        Some(home.path()),
-    );
+    let found = home.probe("claude", Some(home.path().join("elsewhere").as_os_str()));
     assert_eq!(found.as_deref(), Some(chosen.as_path()));
 }
 
@@ -280,10 +291,9 @@ fn a_stale_absolute_path_falls_back_to_its_basename() {
     let home = FakeHome::new();
     let installed = home.install(".local/bin/claude");
 
-    let found = probe(
-        "/opt/homebrew/bin-that-was-removed/claude",
+    let found = home.probe(
+        &home.path().join("removed/bin/claude").to_string_lossy(),
         Some(std::ffi::OsStr::new("")),
-        Some(home.path()),
     );
     assert_eq!(found.as_deref(), Some(installed.as_path()));
 }
@@ -296,11 +306,7 @@ fn a_configured_path_that_exists_is_used_verbatim() {
     let chosen = home.install("custom/claude");
     home.install(".local/bin/claude");
 
-    let found = probe(
-        &chosen.to_string_lossy(),
-        Some(std::ffi::OsStr::new("")),
-        Some(home.path()),
-    );
+    let found = home.probe(&chosen.to_string_lossy(), Some(std::ffi::OsStr::new("")));
     assert_eq!(found.as_deref(), Some(chosen.as_path()));
 }
 
@@ -331,10 +337,23 @@ fn the_default_binary_is_the_bare_name_so_the_row_cannot_go_stale() {
 }
 
 #[test]
+fn a_global_install_is_found_after_the_user_local_install() {
+    let home = FakeHome::new();
+    let homebrew = home.install("homebrew/bin/claude");
+    let path = Some(std::ffi::OsStr::new(""));
+
+    assert_eq!(home.probe("claude", path), Some(homebrew));
+
+    let local = home.install(".local/bin/claude");
+    assert_eq!(home.probe("claude", path), Some(local));
+}
+
+#[test]
 fn a_binary_that_exists_nowhere_resolves_to_nothing() {
     let home = FakeHome::new();
-    assert!(probe("claude", Some(std::ffi::OsStr::new("")), Some(home.path())).is_none());
-    assert!(probe("", Some(std::ffi::OsStr::new("")), Some(home.path())).is_none());
+    let path = Some(std::ffi::OsStr::new(""));
+    assert!(home.probe("claude", path).is_none());
+    assert!(home.probe("", path).is_none());
 }
 
 // ------------------------------------------ the test-egress guard — #83
@@ -356,10 +375,9 @@ fn a_dead_claude_path_resolves_to_a_real_installed_claude() {
     let home = FakeHome::new();
     let installed = home.install(".local/bin/claude");
 
-    let found = probe(
-        "/no/such/place/claude",
+    let found = home.probe(
+        &home.path().join("removed/bin/claude").to_string_lossy(),
         Some(std::ffi::OsStr::new("")),
-        Some(home.path()),
     );
     assert_eq!(
         found.as_deref(),
