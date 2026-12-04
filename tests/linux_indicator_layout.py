@@ -16,7 +16,7 @@ LONG_ERROR = ("Microphone unavailable. Allow microphone access in Sound Settings
               "Then reconnect the input device and retry. ") * 10 + "x" * 240
 SYNTHETIC = "Synthetic transcript for the Murmur desktop indicator."
 STATES = (
-    ("Idle", "Use Start to dictate.", "", True, False, False),
+    ("Idle", "Hold Space in this window to dictate.", "", True, False, False),
     ("Starting microphone…", "", "", False, False, True),
     ("Recording", "", "", False, True, True),
     ("Processing…", "", "", False, False, True),

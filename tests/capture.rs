@@ -484,6 +484,9 @@ enum CaptureFault {
     Silent,
     Discontinuity,
     NonFinite,
+    Overflow,
+    DeviceLost,
+    DurationLimit,
     FormatChanged,
     FormatChangedDuringStart,
     StalledAtRelease,
@@ -491,12 +494,14 @@ enum CaptureFault {
     RouteAfterStop,
     RouteAtSuccessfulStop,
 }
+type FixtureSink = Arc<std::sync::Mutex<Option<Box<dyn FrameSink>>>>;
+
 struct FaultTap {
     id: TapId,
     fault: CaptureFault,
     control: Arc<AtomicU8>,
     stopped: Arc<AtomicUsize>,
-    sink: Option<Box<dyn FrameSink>>,
+    sink: FixtureSink,
     changes: Arc<fotw_audio::device_change::DeviceChangeSignal>,
     event: Option<fotw_audio::device_change::DeviceChangeKind>,
 }
@@ -517,7 +522,12 @@ impl AudioTap for FaultTap {
         if matches!(self.fault, CaptureFault::FormatChanged) {
             sink.on_error(TapError::StreamFormatChanged);
         }
-        let mut pcm = vec![0.25; 4800];
+        let samples = if matches!(self.fault, CaptureFault::Overflow) {
+            192_001
+        } else {
+            4800
+        };
+        let mut pcm = vec![0.25; samples];
         if matches!(self.fault, CaptureFault::Silent) {
             pcm.fill(0.0);
         }
@@ -532,18 +542,24 @@ impl AudioTap for FaultTap {
             FrameFlags::empty()
         };
         sink.on_frames(&pcm, CaptureTimestamp::new(0, 0), flags);
-        self.sink = Some(sink);
+        if matches!(self.fault, CaptureFault::DeviceLost) {
+            sink.on_error(TapError::DeviceInvalidated(self.id.clone()));
+        }
+        *self.sink.lock().unwrap() = Some(sink);
         if let Some(event) = self.event {
             self.changes.raise(event);
         }
-        if !matches!(self.fault, CaptureFault::StalledAtRelease) {
+        if !matches!(
+            self.fault,
+            CaptureFault::StalledAtRelease | CaptureFault::DurationLimit
+        ) {
             self.control.store(1, Ordering::Release);
         }
         Ok(self.format())
     }
     fn stop(&mut self) -> Result<(), TapError> {
         self.stopped.fetch_add(1, Ordering::SeqCst);
-        if let Some(mut sink) = self.sink.take()
+        if let Some(mut sink) = self.sink.lock().unwrap().take()
             && matches!(self.fault, CaptureFault::DuringStop)
         {
             sink.on_error(TapError::DeviceInvalidated(self.id.clone()));
@@ -576,9 +592,12 @@ async fn event_capture(
     let server_changes = changes.clone();
     let control = Arc::new(AtomicU8::new(0));
     let server_control = control.clone();
+    let sink: FixtureSink = Default::default();
+    let server_sink = sink.clone();
     let server = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
         let mut ws = accept_async(socket).await.unwrap();
+        let mut advanced = false;
         while let Some(Ok(msg)) = ws.next().await {
             if matches!(fault, CaptureFault::StalledAtRelease)
                 && matches!(msg, Message::Binary(_))
@@ -590,6 +609,20 @@ async fn event_capture(
                 tokio::time::pause();
                 server_control.store(1, Ordering::Release);
                 let _ = tokio::time::advance(Duration::from_millis(3100)).now_or_never();
+                tokio::time::resume();
+            }
+            if matches!(fault, CaptureFault::DurationLimit)
+                && matches!(msg, Message::Binary(_))
+                && !advanced
+            {
+                advanced = true;
+                server_sink.lock().unwrap().as_mut().unwrap().on_frames(
+                    &[0.25; 480],
+                    CaptureTimestamp::new(0, 0),
+                    FrameFlags::empty(),
+                );
+                tokio::time::pause();
+                let _ = tokio::time::advance(Duration::from_secs(120)).now_or_never();
                 tokio::time::resume();
             }
             if let Message::Text(t) = msg
@@ -612,12 +645,17 @@ async fn event_capture(
         fault,
         control: control.clone(),
         stopped: stopped.clone(),
-        sink: None,
+        sink,
         changes: changes.clone(),
         event,
     };
+    let fixture_timeout = if matches!(fault, CaptureFault::DurationLimit) {
+        Duration::from_secs(128)
+    } else {
+        Duration::from_secs(8)
+    };
     let result = tokio::time::timeout(
-        Duration::from_secs(8),
+        fixture_timeout,
         murmur::capture::run_provider_with_events(
             Box::new(tap),
             murmur::capture::CaptureProvider::Deepgram {
@@ -645,6 +683,44 @@ async fn event_capture(
     );
     result.expect("capture failure must not hang")
 }
+#[tokio::test]
+async fn callback_faults_discard_partial_speech_and_stop_capture_without_a_provider() {
+    use murmur::capture::{InputPreparation, MicrophoneStartup, PreparedInput};
+
+    for (fault, expected) in [
+        (CaptureFault::Overflow, "buffer overflow"),
+        (CaptureFault::DeviceLost, "Microphone disconnected"),
+    ] {
+        let startup = MicrophoneStartup::default();
+        let control = Arc::new(AtomicU8::new(0));
+        let stopped = Arc::new(AtomicUsize::new(0));
+        let tap = FaultTap {
+            id: TapId::mic("fault-fixture"),
+            fault,
+            control: control.clone(),
+            stopped: stopped.clone(),
+            sink: Default::default(),
+            changes: fotw_audio::device_change::DeviceChangeSignal::new(),
+            event: None,
+        };
+        let input = InputPreparation::new(move || Ok(PreparedInput::new(Box::new(tap))));
+        let error = prepared_fixture(input, control, startup.clone())
+            .await
+            .unwrap_err();
+        assert!(error.contains(expected), "{error}");
+        wait_for_input_idle(&startup).await;
+        assert_eq!(stopped.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn duration_limit_stops_capture_and_finalizes_without_key_release() {
+    assert_eq!(
+        fault_capture(CaptureFault::DurationLimit).await.as_deref(),
+        Ok("Fixture speech.")
+    );
+}
+
 #[tokio::test]
 async fn capture_fault_discontinuity_rejects_partial_speech_and_next_attempt_works() {
     assert!(
@@ -690,7 +766,7 @@ async fn native_format_change_during_start_names_the_fault_and_releases_the_micr
         fault: CaptureFault::FormatChangedDuringStart,
         control: control.clone(),
         stopped: stopped.clone(),
-        sink: None,
+        sink: Default::default(),
         changes: fotw_audio::device_change::DeviceChangeSignal::new(),
         event: None,
     };

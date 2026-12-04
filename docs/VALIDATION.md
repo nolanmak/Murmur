@@ -109,10 +109,10 @@ transcription. Reset one permission at a time with
 2. Compare the idle pill and Control menu. Both should name each missing grant.
    Select **Set up permissions** and verify the pane for the highest-priority
    missing grant opens.
-3. With Microphone or Accessibility missing, attempt hold-Control and **Start
-   dictation** in a local editor. Repeat with a focused RustDesk window and with
-   remote review mode enabled. Verify Murmur opens the relevant pane without
-   starting microphone capture or transcription.
+3. With Microphone or Accessibility missing, try holding Space in a local
+   editor. Repeat with a focused RustDesk window and with remote review mode
+   enabled. Verify Murmur leaves the microphone inactive and the permission
+   status identifies the missing grant.
 4. Grant access while Murmur is open. Verify the warning updates on the next
    three-second poll once macOS reports the grant. For Input Monitoring, use
    **Reopen Murmur** if macOS requires a fresh process to deliver shortcut events.

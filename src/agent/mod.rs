@@ -1,6 +1,6 @@
 //! Agentflow's features on Murmur's speech stack: spoken replies
 //! (`murmur speak`), the `murmur mcp` tools agents call, and the note that
-//! asks an agent to answer a Control+Option dictation aloud.
+//! asks an agent to answer a Option+Space dictation aloud.
 pub mod audiobook;
 pub mod cli;
 pub mod doc_text;
@@ -24,7 +24,7 @@ impl Agent {
     }
 }
 
-/// Added to a Control+Option dictation so the agent it is typed into
+/// Added to a Option+Space dictation so the agent it is typed into
 /// answers aloud with `murmur mcp`'s speak tool. One line: multi-line text
 /// would be held for review instead of pasted.
 pub const SPEAK_NOTE: &str = "(Answer aloud with the speak tool.)";
