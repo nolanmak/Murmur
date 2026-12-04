@@ -421,6 +421,12 @@ row_type!(
         /// an engine's own stderr.
         #[serde(default)]
         enrich_detail: Option<String>,
+        /// Final capture health. Older meeting@1 documents have no report.
+        #[serde(default)]
+        capture_status: Option<String>,
+        /// Per-leg capture degradation and shutdown warnings.
+        #[serde(default)]
+        capture_detail: Option<String>,
     }
 );
 
@@ -1190,6 +1196,14 @@ impl MeetingDoc {
             out.push('\n');
         }
 
+        if let Some(detail) = &m.capture_detail {
+            out.push_str("## Capture diagnostics\n\n");
+            for warning in detail.lines() {
+                out.push_str(&format!("- {}\n", export_metadata(warning, true)));
+            }
+            out.push('\n');
+        }
+
         out.push_str(&self.speech_history_text(true));
         out.push_str(&self.versions_text(true));
         if !self.segments.is_empty() {
@@ -1215,6 +1229,11 @@ impl MeetingDoc {
             },
             iso_date(m.started_at_ms)
         ));
+        if let Some(detail) = &m.capture_detail {
+            out.push_str("Capture diagnostics\n\n");
+            out.push_str(detail);
+            out.push_str("\n\n");
+        }
         out.push_str(&self.speech_history_text(false));
         out.push_str(&self.versions_text(false));
         out.push_str(&self.transcript_lines(""));

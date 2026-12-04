@@ -388,6 +388,7 @@ fn seeded_meeting(db: &mut Db, dir: &std::path::Path) -> String {
         mic_buffers: None,
         system_dropped_samples: 0,
         mic_dropped_samples: 0,
+        capture_warnings: None,
         segments: vec![
             seg(
                 0,

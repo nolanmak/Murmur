@@ -178,6 +178,7 @@ async fn main() -> Result<(), String> {
             mic_buffers: None,
             system_dropped_samples: 0,
             mic_dropped_samples: 0,
+            capture_warnings: None,
             segments,
             stt_errors: Vec::new(),
             capture_lease: Default::default(),

@@ -15,7 +15,7 @@ use crate::key::DbKey;
 ///
 /// Bump this in the same commit that appends to [`migration_set`]; the two
 /// drifting apart is what [`crate::Db::open`]'s refusal is guarding against.
-pub const LATEST_SCHEMA_VERSION: usize = 17;
+pub const LATEST_SCHEMA_VERSION: usize = 18;
 
 /// Every migration, oldest first. Append only — a released migration is
 /// immutable, because editing one changes the schema of databases that already
@@ -84,6 +84,7 @@ fn migration_set(new_library: bool) -> Migrations<'static> {
         .comment("summary template provenance from file slugs"),
         M::up(include_str!("schema/0017_summary_map_reduce.sql"))
             .comment("summary map-reduce provenance"),
+        M::up(include_str!("schema/0018_capture_report.sql")).comment("capture report on meetings"),
     ])
 }
 
@@ -497,7 +498,7 @@ mod tests {
         );
 
         migrations.to_latest(&mut conn).unwrap();
-        assert_eq!(super::LATEST_SCHEMA_VERSION, 17);
+        assert_eq!(super::LATEST_SCHEMA_VERSION, 18);
 
         let (title, start, end): (String, Option<i64>, Option<i64>) = conn
             .query_row(

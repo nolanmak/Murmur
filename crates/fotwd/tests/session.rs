@@ -245,6 +245,17 @@ async fn a_dead_mic_is_reported_separately_from_a_working_system_leg() {
         "a dead mic is a degraded meeting and someone should know: {:?}",
         outcome.stt_errors
     );
+    let mut db =
+        fotw_store::Db::open_in_memory(&fotw_store::DbKey::from_bytes([0xab; 32])).unwrap();
+    let meeting = fotwd::persist::persist_live_session(&mut db, &outcome, "Dead mic", || None)
+        .unwrap()
+        .unwrap();
+    let row = db.meetings().get(&meeting).unwrap();
+    assert_eq!(row.capture_status.as_deref(), Some("degraded"));
+    let detail = row.capture_detail.unwrap();
+    assert!(detail.contains("capture (mic):"));
+    assert!(detail.contains("digitally silent"));
+    assert!(!detail.contains("capture (system):"));
 }
 
 /// The other direction: a note to self, with nothing playing.
@@ -597,7 +608,17 @@ async fn ring_loss_is_reported_on_the_leg_that_lost_it() {
                 "{case}: expected an entry starting {prefix:?}, got {entry:?}"
             );
         }
+        let capture_warnings = outcome.capture_warnings.as_ref().unwrap();
+        assert_eq!(
+            capture_warnings
+                .iter()
+                .filter(|entry| entry.contains("dropped at a full ring"))
+                .collect::<Vec<_>>(),
+            losses,
+            "{case}: the saved report carries the same per-leg losses"
+        );
         if case == "neither" {
+            assert!(capture_warnings.is_empty());
             assert!(
                 outcome.stt_errors.is_empty(),
                 "a healthy recording reports no degradation: {:?}",

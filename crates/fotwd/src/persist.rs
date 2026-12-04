@@ -114,7 +114,16 @@ fn persist_linked_meeting(
     live: bool,
 ) -> StoreResult<String> {
     let title = link.map_or(fallback_title, |l| l.title.as_str());
-    let linked = |meeting: &mut NewMeeting| {
+    let populate_metadata = |meeting: &mut NewMeeting| {
+        if let Some(warnings) = &outcome.capture_warnings {
+            let status = if warnings.is_empty() {
+                "ok"
+            } else {
+                "degraded"
+            };
+            meeting.capture_status = Some(status.into());
+            meeting.capture_detail = (!warnings.is_empty()).then(|| warnings.join("\n"));
+        }
         if let Some(l) = link {
             meeting.calendar_uid = Some(l.uid.clone());
             meeting.calendar_source = Some(l.source.clone());
@@ -153,7 +162,7 @@ fn persist_linked_meeting(
             })?;
         let mut meeting = NewMeeting::new(device_id(), timezone());
         meeting.title = title.into();
-        linked(&mut meeting);
+        populate_metadata(&mut meeting);
         meeting.started_at_ms = i64::try_from(outcome.started_at_ms).map_err(|_| {
             fotw_store::StoreError::InvalidArgument("capture clock exceeds storage range".into())
         })?;
@@ -214,7 +223,7 @@ fn persist_linked_meeting(
         };
     let mut m = NewMeeting::new(device_id(), timezone());
     m.title = title.to_owned();
-    linked(&mut m);
+    populate_metadata(&mut m);
     // The real capture start, not now: they differ by the length of the
     // meeting, and using now would make every recording show zero duration.
     if outcome.started_at_ms > 0 || capture_end.is_some() {
@@ -625,6 +634,7 @@ fn outcome_shallow(o: &SessionOutcome) -> SessionOutcome {
         system_samples: o.system_samples,
         mic_samples: o.mic_samples,
         stt_errors: o.stt_errors.clone(),
+        capture_warnings: o.capture_warnings.clone(),
         system_buffers: o.system_buffers,
         mic_buffers: o.mic_buffers,
         system_dropped_samples: o.system_dropped_samples,
@@ -738,6 +748,7 @@ mod tests {
             mic_buffers: None,
             system_dropped_samples: 0,
             mic_dropped_samples: 0,
+            capture_warnings: None,
             segments: Vec::new(),
             capture_lease: Default::default(),
         };

@@ -450,6 +450,15 @@ pub(crate) fn finalize_in_transaction(
             tx.execute("UPDATE meetings SET ended_at_ms=?2,duration_ms=?3,state='ready',updated_at=?4,lamport=lamport+1 WHERE id=?1",
                 params![link.meeting,ended_at_ms,elapsed,crate::now_ms()])?;
         }
+        // A final report can accompany an interrupted capture's promotion or
+        // a retry. Recovery without a report must preserve the saved diagnosis.
+        if let Some(status) = meeting.capture_status {
+            tx.execute(
+                "UPDATE meetings SET capture_status=?2,capture_detail=?3,updated_at=?4,lamport=lamport+1
+                 WHERE id=?1 AND capture_status IS NULL",
+                params![link.meeting, status, meeting.capture_detail, crate::now_ms()],
+            )?;
+        }
         return Ok(link.meeting);
     }
     meeting.state = "ready".into();

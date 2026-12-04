@@ -63,13 +63,19 @@ pub struct Meeting {
     /// and that child was just fed an untrusted transcript — so it reaches the
     /// DOM through `textContent` and never `innerHTML` (ING-11).
     pub enrich_detail: Option<String>,
+    /// Final capture health: `ok`, `degraded`, or `None` when no report was recorded.
+    #[serde(default)]
+    pub capture_status: Option<String>,
+    /// Capture warnings, one per line, with affected legs named where applicable.
+    #[serde(default)]
+    pub capture_detail: Option<String>,
 }
 
 impl Meeting {
     pub(crate) const COLUMNS: &'static str = "id, title, started_at_ms, ended_at_ms, duration_ms, \
          tz, folder_id, template_id, state, language, disclosed, retain_audio, \
          retain_audio_days, created_at, updated_at, lamport, origin_device_id, \
-         enrich_status, enrich_detail";
+         enrich_status, enrich_detail, capture_status, capture_detail";
 
     pub(crate) fn from_row(row: &Row<'_>) -> Result<Self> {
         Ok(Self {
@@ -92,6 +98,8 @@ impl Meeting {
             origin_device_id: row.get(16)?,
             enrich_status: row.get(17)?,
             enrich_detail: row.get(18)?,
+            capture_status: row.get(19)?,
+            capture_detail: row.get(20)?,
         })
     }
 }
@@ -129,6 +137,10 @@ pub struct NewMeeting {
     pub language: Option<String>,
     /// Whether participants were told (§11).
     pub disclosed: bool,
+    /// Capture status when the recording supplied a final report.
+    pub capture_status: Option<String>,
+    /// Capture warnings from that report.
+    pub capture_detail: Option<String>,
 }
 
 impl NewMeeting {
@@ -148,6 +160,8 @@ impl NewMeeting {
             app_hint: None,
             language: None,
             disclosed: false,
+            capture_status: None,
+            capture_detail: None,
         }
     }
 

@@ -467,6 +467,13 @@ fn the_fixture_covers_every_table_in_the_schema() {
 #[test]
 fn a_library_survives_export_and_import_into_a_fresh_one() {
     let (f, source) = fixture();
+    source
+        .conn()
+        .execute(
+            "UPDATE meetings SET capture_status = 'degraded', capture_detail = ?1 WHERE id = 'mtg-1'",
+            ["capture (mic): no audio\ncapture (system): 42 samples dropped"],
+        )
+        .unwrap();
 
     let report = source
         .export_library(&f.archive, &ArchiveOptions::default(), &mut |_| {})
@@ -770,6 +777,16 @@ fn a_single_meeting_document_round_trips_through_json() {
     let json = doc.to_json_pretty();
     let back = fotw_store::MeetingDoc::from_json(&json).unwrap();
     assert_eq!(doc, back, "meeting@1 is not a faithful serialization");
+
+    let mut legacy: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let meeting = legacy["meeting"].as_object_mut().unwrap();
+    meeting.remove("capture_status");
+    meeting.remove("capture_detail");
+    let back = fotw_store::MeetingDoc::from_json(&legacy.to_string()).unwrap();
+    assert_eq!(
+        doc, back,
+        "older meeting@1 documents have no capture report"
+    );
 }
 
 #[test]

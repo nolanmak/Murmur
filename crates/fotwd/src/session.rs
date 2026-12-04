@@ -207,9 +207,12 @@ pub struct SessionOutcome {
     /// what the caller configured, not by this field.
     ///
     /// Named for the provider because that is all it used to carry. Ring drops
-    /// joined it in #79 rather than getting a channel of their own: this is the
-    /// only degradation channel with a reader on the other end.
+    /// joined it in #79 for live status and logging. Capture warnings are also
+    /// retained separately for the saved meeting's report.
     pub stt_errors: Vec<String>,
+    /// Final capture warnings, independent of transcription provider errors.
+    /// `Some(empty)` is a healthy capture; `None` means no report was observed.
+    pub capture_warnings: Option<Vec<String>>,
     /// What the system tap delivered. Required, so always present: a session
     /// whose system tap refuses to start never gets this far.
     pub system_buffers: LegBuffers,
@@ -290,6 +293,37 @@ pub struct LegBuffers {
     pub silent: u64,
     /// Buffers the tap delivered to its sink.
     pub total: u64,
+}
+
+// Silence can be legitimate. Report the observation by leg and name the
+// possible causes so the saved meeting can explain missing audio.
+fn capture_buffer_warnings(
+    system_buffers: LegBuffers,
+    mic_buffers: Option<LegBuffers>,
+    no_audio: &str,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for (leg, buffers) in [("system", Some(system_buffers)), ("mic", mic_buffers)] {
+        let Some(buffers) = buffers else { continue };
+        match buffers.audio() {
+            LegAudio::Audible => {}
+            LegAudio::Nothing => warnings.push(format!("capture ({leg}): {no_audio}")),
+            LegAudio::Silent => warnings.push(format!(
+                "capture ({leg}): every one of {} buffers was digitally silent \
+                 — {}",
+                buffers.total,
+                if leg == "mic" {
+                    "a muted, denied or dead microphone, so this meeting has \
+                     none of the near end"
+                } else {
+                    "either nothing was playing, or system-audio capture was \
+                     denied (macOS answers a denial with silence, not an error)"
+                }
+            )),
+        }
+    }
+
+    warnings
 }
 
 impl LegBuffers {
@@ -2202,55 +2236,18 @@ async fn run_unsupervised(
     let system_buffers = sys_counters.snapshot();
     let mic_buffers = mic_format.is_some().then(|| mic_counters.snapshot());
 
-    // A leg that captured nothing audible is a degraded meeting, so it goes
-    // where degradation goes: the one channel with a reader on the other end
-    // (#79). Per leg and named, because the remedies are different — a silent
-    // system leg is a screen-recording grant, a silent mic leg is a muted or
-    // dead microphone — and because `captured_audio()` deliberately no longer
-    // fails on one silent leg. Without these lines a denied system grant on a
-    // machine with a working mic would pass in complete silence, which is the
-    // failure this project exists to make impossible.
-    for (leg, buffers) in [("system", Some(system_buffers)), ("mic", mic_buffers)] {
-        let Some(buffers) = buffers else { continue };
-        match buffers.audio() {
-            LegAudio::Audible => {}
-            LegAudio::Nothing => control.errors.record(format!(
-                "capture ({leg}): the tap started and then delivered no audio \
-                 at all — the device stalled rather than went quiet"
-            )),
-            LegAudio::Silent => control.errors.record(format!(
-                "capture ({leg}): every one of {} buffers was digitally silent \
-                 — {}",
-                buffers.total,
-                if leg == "mic" {
-                    "a muted, denied or dead microphone, so this meeting has \
-                     none of the near end"
-                } else {
-                    "either nothing was playing, or system-audio capture was \
-                     denied (macOS answers a denial with silence, not an error)"
-                }
-            )),
-        }
-    }
-
-    // Audio the pump was too slow to collect is audio that exists nowhere: the
-    // ring sits upstream of the WAL, so a drop is not a degraded transcript,
-    // it is a hole in the recording. It rides the same channel as a provider
-    // failure because that is the only one a human ever sees — the field below
-    // has never been read by anything (#79).
-    for warning in archive_warnings {
-        control.errors.record(warning);
-    }
-    // Ring drops and an abandoned drain tail (#85), one entry per affected leg
-    // and cause, named so the remedy is looked for on the right device (#93).
-    for warning in ring_losses.warnings(deadlines.drain) {
-        control.errors.record(warning);
-    }
+    let mut capture_warnings = capture_buffer_warnings(
+        system_buffers,
+        mic_buffers,
+        "the tap started and then delivered no audio at all — the device stalled rather than went quiet",
+    );
+    capture_warnings.extend(archive_warnings);
+    capture_warnings.extend(ring_losses.warnings(deadlines.drain));
 
     // Last, so it is what `SttErrors::latest()` shows: it is the only entry
     // here with a remedy the user can carry out, and the device is still open.
     if !taps_closed {
-        control.errors.record(format!(
+        capture_warnings.push(format!(
             "capture: the audio device did not close within {:?} and has been \
              left open. This is usually a Core Audio HAL that still believes a \
              dead client holds the device; it blocks rather than failing, and \
@@ -2259,6 +2256,10 @@ async fn run_unsupervised(
              audio) before recording again.",
             deadlines.close
         ));
+    }
+
+    for warning in &capture_warnings {
+        control.errors.record(warning.clone());
     }
 
     for stream in [sys_stt, mic_stt].into_iter().flatten() {
@@ -2292,6 +2293,7 @@ async fn run_unsupervised(
         // Drained after the collector has finished, so a failure that arrived
         // during the provider's final flush is still carried out.
         stt_errors: control.errors.drain(),
+        capture_warnings: Some(capture_warnings),
     })
 }
 
@@ -2655,40 +2657,22 @@ pub async fn run_supervised(
             .saturating_sub(discarded_mic_buffers.silent),
     });
 
-    for (leg, buffers) in [("system", Some(system_buffers)), ("mic", mic_buffers)] {
-        let Some(buffers) = buffers else { continue };
-        match buffers.audio() {
-            LegAudio::Audible => {}
-            LegAudio::Nothing => control.errors.record(format!(
-                "capture ({leg}): the source delivered no audio — the device \
-                 may be unavailable or stalled"
-            )),
-            LegAudio::Silent => control.errors.record(format!(
-                "capture ({leg}): every one of {} buffers was digitally silent \
-                 — {}",
-                buffers.total,
-                if leg == "mic" {
-                    "a muted, denied or dead microphone, so this meeting has \
-                     none of the near end"
-                } else {
-                    "either nothing was playing, or system-audio capture was \
-                     denied (macOS answers a denial with silence, not an error)"
-                }
-            )),
-        }
-    }
-
-    for warning in archive_warnings {
-        control.errors.record(warning);
-    }
-    for warning in ring_losses.warnings(deadlines.drain) {
-        control.errors.record(warning);
-    }
+    let mut capture_warnings = capture_buffer_warnings(
+        system_buffers,
+        mic_buffers,
+        "the source delivered no audio — the device may be unavailable or stalled",
+    );
+    capture_warnings.extend(archive_warnings);
+    capture_warnings.extend(ring_losses.warnings(deadlines.drain));
 
     // Named but never fired on this path — the pump closes the taps itself, so
     // there is no close-deadline to miss. Kept in the same shape as
     // `run_with_control` so the outcome-building tail reads identically.
     let _ = taps_closed;
+
+    for warning in &capture_warnings {
+        control.errors.record(warning.clone());
+    }
 
     for stream in [sys_stt, mic_stt].into_iter().flatten() {
         stream.finish().await;
@@ -2716,6 +2700,7 @@ pub async fn run_supervised(
         segments,
         capture_lease: CaptureLease::new(capture_lease),
         stt_errors: control.errors.drain(),
+        capture_warnings: Some(capture_warnings),
     })
 }
 
