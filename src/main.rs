@@ -1,11 +1,7 @@
 use murmur::vocabulary::ProfileFile as _;
 fn main() {
     let command = std::env::args().nth(1).unwrap_or_else(|| "run".into());
-    let desktop_help = if cfg!(target_os = "linux") {
-        "run     Open the Murmur dictation window (Start, Stop, Cancel, Copy transcript)"
-    } else {
-        "run     Launch the macOS menu-bar app (use the .app bundle)"
-    };
+    let desktop_help = murmur::platform::DESKTOP_HELP;
     let desktop_controls = if cfg!(target_os = "macos") {
         "\n\nHold Control to dictate; release to insert; Esc cancels.\nRun scripts/build-app.sh and launch the resulting .app for capture."
     } else {
@@ -37,20 +33,7 @@ fn main() {
         "review-preview" => murmur::platform::macos::preview_remote_review(),
         #[cfg(target_os = "linux")]
         "x11-insert" => x11_insert(),
-        "run" => {
-            #[cfg(target_os = "macos")]
-            {
-                murmur::platform::macos::run()
-            }
-            #[cfg(target_os = "linux")]
-            {
-                murmur::platform::linux::run()
-            }
-            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-            {
-                Err("Desktop dictation requires macOS or Linux".to_string())
-            }
-        }
+        "run" => murmur::platform::run(),
         _ => Err("Unknown command; use --help".to_string()),
     };
     if let Err(error) = result {
@@ -239,10 +222,7 @@ fn doctor() -> Result<(), String> {
     if privacy.offline_all {
         println!("Offline-all: local speech only, cleanup disabled; cloud credentials not read.");
         if settings.provider == murmur::speech::Provider::LocalStreaming {
-            println!(
-                "Dictation uses Local streaming (Nemotron 3.5), falling back to {}.",
-                local.label()
-            );
+            println!("Dictation uses Local streaming (Nemotron 3.5).");
         }
         return Ok(());
     }
@@ -274,8 +254,7 @@ fn doctor() -> Result<(), String> {
         }
         murmur::speech::Provider::LocalStreaming => {
             println!(
-                "Local streaming (Nemotron 3.5 through fotw-speechd), falling back to {}. No cloud credentials required. Install the model with `murmur speech install-streaming`.",
-                local.label()
+                "Local streaming (Nemotron 3.5 through fotw-speechd). No cloud credentials required. Install the model with `murmur speech install-streaming`."
             );
             Ok(())
         }

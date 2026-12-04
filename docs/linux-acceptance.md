@@ -1,9 +1,10 @@
 # Linux desktop release acceptance
 
 Linux desktop support remains open under [#15](https://github.com/nolanmak/Murmur/issues/15).
-The executable's `run` command currently returns
-`Desktop dictation currently requires macOS 14.4+` on Linux. The native
-scenarios depend on #17–#22.
+The executable's `run` command opens the manual dictation window on Linux
+when its graphical prerequisites are available. Global shortcuts and
+automatic insertion remain outside that window's supported capabilities.
+The native scenarios depend on #17–#22.
 
 | Acceptance criterion | Evidence and status |
 | --- | --- |

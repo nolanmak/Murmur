@@ -1034,9 +1034,7 @@ impl Shell {
     }
     /// Load and warm Parakeet in the background when the next dictation may
     /// use it, so the first utterance pays no model load or Core ML compile.
-    /// With streaming chosen only the streaming engine is warmed (#100): its
-    /// batch fallback loads on demand, so both 0.6B models are not resident
-    /// together just in case.
+    /// With streaming chosen only the streaming engine is warmed (#100).
     fn warm_local_engine(&self) {
         let Some(settings) = self.speech.settings() else {
             return;
