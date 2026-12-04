@@ -35,6 +35,10 @@ Streaming 0.6B (multilingual, NVIDIA, OpenMDW-1.1) in FlyOnTheWall's
   helper, or a language the model has no prompt for): the default local engine
   (Local Parakeet on a new install, Local Whisper for older settings) takes the
   utterance, and the completion says "Streaming not ready; used Local Parakeet".
+  Streaming requires the exact saved language code in the model's advertised
+  prompt list. For example, advertising `de` alone leaves `de-CH` unsupported.
+  The batch engine must pass its own preflight with the same saved code before
+  the microphone opens.
 - **Failure mid-utterance**: every captured sample is kept. On release, the
   default local engine transcribes it in the same attempt, and the completion
   says "Streaming failed; retried on Local Parakeet". If that is unavailable too,
@@ -94,7 +98,17 @@ shared with other builds (load average 3.8–10.5), so these are upper bounds.
 Release → text ends when the pipeline returns the text to type. The native
 paste is not included.
 
+For a manual language check in a signed app, select German (`de`) with a
+streaming model that advertises it and dictate into an owned text field.
+Then select German (Switzerland), `de-CH`, with the same model and an English-only
+batch engine. Verify that the saved language stays selected, the app reports
+the preflight failure before recording, and the text field stays unchanged.
+The automated fixture exercises the preflight path without a native mic.
+
 The ordinary suite stays model-free:
 - `tests/local_streaming.rs` uses a scripted fake engine.
+  The regional-language regression initially accepted `de-CH` on the provider
+  switch probe and reached microphone preparation with only `de` advertised.
+  Both paths now reject the unsupported streaming prompt.
 - `tests/streaming_speechd.rs` runs the real client against FlyOnTheWall's
   `fake-dictation` helper engine.

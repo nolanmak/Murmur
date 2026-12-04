@@ -791,6 +791,15 @@ async fn the_switch_probe_runs_in_the_saved_language() {
         .switch_probe("en")
         .await
         .expect("English is supported");
+    endpoint
+        .switch_probe("de")
+        .await
+        .expect("German is supported");
+    let regional = endpoint.switch_probe("de-CH").await;
+    assert!(
+        regional.as_ref().is_err_and(|e| e.contains("de-CH")),
+        "a base-language prompt does not establish regional support: {regional:?}"
+    );
     let refused = endpoint.switch_probe("fr").await;
     assert!(
         refused
@@ -813,6 +822,33 @@ async fn the_switch_probe_runs_in_the_saved_language() {
         ),
         other => panic!("the switch must be refused: {other:?}"),
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn streaming_refuses_an_unadvertised_regional_language_before_microphone_preparation() {
+    let backend = FakeBackend::new(Script::Speak {
+        final_text: "unused".into(),
+    });
+    let profile = murmur::vocabulary::Profile {
+        language: "de-CH".into(),
+        ..Default::default()
+    };
+    let result = murmur::capture::run_provider_with_preparation(
+        InputPreparation::new(|| panic!("unsupported language reached microphone preparation")),
+        streaming(&service(&backend), None),
+        Arc::default(),
+        Arc::default(),
+        Progress::default(),
+        MicrophoneStartup::default(),
+        fotw_audio::device_change::DeviceChangeSignal::new(),
+        profile,
+    )
+    .await;
+    assert_eq!(
+        result.unwrap_err(),
+        "Local streaming does not transcribe the selected language (de-CH). Nothing was recorded"
+    );
+    assert_eq!(backend.log().opened, 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

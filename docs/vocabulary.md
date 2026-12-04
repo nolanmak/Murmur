@@ -65,9 +65,12 @@ Parakeet: N vocabulary corrections available" (or "Local Whisper: …").
 Deterministic snippets still apply to the winning local transcript afterwards.
 See FlyOnTheWall `docs/VOCABULARY.md` for the exact rules.
 
-On the #118 synthetic technical-term clips with whisper large-v3-turbo, local
-term recall rose from 10/14 to 13/14 with those terms as hints, and WER fell
-from 15.4% to 11.1%; 42 LibriSpeech clips were unchanged. Split words join
+The [recorded #118 comparison](https://github.com/nolanmak/FlyOnTheWall/issues/118)
+used real Whisper large-v3-turbo output on synthetic technical-term clips.
+Term recall was 10/14 at baseline and 13/14 with local vocabulary corrections
+enabled from the hint list. WER was 15.4% and 11.1%, respectively. A separate
+set of 42 LibriSpeech clips was unchanged. These results apply to those
+fixtures. A broader human term-recall study remains open. Split words join
 only when at least one is uncommon, so "Fly on the Wall" stays prose unless a
 `fly on the wall` correction is added. A 200-entry profile
 adds well under 1 ms per utterance at p95 (nolanmak/FlyOnTheWall#256).
@@ -102,7 +105,15 @@ CONTRIBUTING.md:
 cargo test --locked --test vocabulary --test streaming --test fallback --test capture
 ```
 
-All test audio/text and credentials are synthetic.
+All test audio/text and credentials are synthetic. The fixtures map to the
+acceptance criteria as follows:
+
+| Criterion | Regression coverage |
+|---|---|
+| Nova-3 keyterm encoding and retry, separate from local vocabulary corrections | `tests/streaming.rs`, `tests/fallback.rs` |
+| Exact cues, Unicode, overlapping names and untouched prose/code | `tests/vocabulary.rs`, `tests/shared_speech.rs` |
+| Persisted language, snapshot and pre-capture provider checks | `tests/language_menu.rs`, `tests/capture.rs`, `tests/local_streaming.rs` |
+| Versioned, bounded profile and preservation on failed validation or save | `tests/vocabulary.rs`, `tests/vocabulary_editor.rs` |
 
 This is partial delivery of #9. Explicit language selection and client-side
 preflight/binding and the managed language adapter are implemented below.
