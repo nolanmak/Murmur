@@ -579,3 +579,16 @@ test('showing live while already live still cancels a pending saved-meeting load
   await loading;
   assert.equal(h.ctx.liveIsShowing(), true);
 });
+
+test('saved capture diagnostics name the affected leg and render as text',()=>{
+ const h=harness();h.ctx.actionsRow=()=>null;h.ctx.mountGithubSync=()=>{};h.ctx.mountSharingDocument=()=>{};
+ const detail={meeting:{id:'old',title:'Synthetic',started_at_ms:1000},segments:[]};
+ h.ctx.renderDetail(detail);
+ assert.doesNotMatch(h.nodes.get('detail').textContent,/Capture diagnostics/);
+ h.ctx.renderDetail({...detail,capture_status:'degraded',capture_detail:'capture (mic): the device stalled\ncapture (system): 42 samples dropped <img src=x>'});
+ const pane=h.nodes.get('detail');
+ assert.match(pane.textContent,/Capture diagnostics/);
+ assert.match(pane.textContent,/capture \(mic\): the device stalled/);
+ assert.match(pane.textContent,/capture \(system\): 42 samples dropped <img src=x>/);
+ assert.equal(h.all(pane).some(n=>n.tagName==='img'),false);
+});

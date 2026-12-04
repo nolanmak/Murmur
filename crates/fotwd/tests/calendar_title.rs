@@ -212,6 +212,7 @@ fn outcome(dir: &std::path::Path) -> SessionOutcome {
         }),
         system_dropped_samples: 0,
         mic_dropped_samples: 0,
+        capture_warnings: None,
         segments: vec![TranscriptSegment {
             id: "seg-0".into(),
             session_id: "test-session".into(),

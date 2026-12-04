@@ -932,8 +932,8 @@ pub(crate) fn insert_meeting(conn: &rusqlite::Connection, m: NewMeeting) -> Resu
                  id, title, started_at_ms, tz, folder_id, template_id,
                  calendar_uid, calendar_source, meeting_url, app_hint,
                  state, language, disclosed,
-                 created_at, updated_at, lamport, origin_device_id
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, 0, ?15)",
+                 created_at, updated_at, lamport, origin_device_id, capture_status, capture_detail
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, 0, ?15, ?16, ?17)",
         params![
             id,
             m.title,
@@ -950,6 +950,8 @@ pub(crate) fn insert_meeting(conn: &rusqlite::Connection, m: NewMeeting) -> Resu
             i64::from(m.disclosed),
             now,
             m.origin_device_id,
+            m.capture_status,
+            m.capture_detail,
         ],
     )?;
     Ok(id)

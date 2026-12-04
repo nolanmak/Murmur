@@ -530,6 +530,17 @@ function renderDetail(detail) {
     }
   }
 
+  if (detail.capture_status === "degraded" && detail.capture_detail) {
+    const section = document.createElement("section");
+    section.appendChild(text("h3", "Capture diagnostics"));
+    const warnings = document.createElement("ul");
+    for (const warning of detail.capture_detail.split("\n")) {
+      warnings.appendChild(text("li", warning));
+    }
+    section.appendChild(warnings);
+    el.detail.appendChild(section);
+  }
+
   const transcript = document.createElement("section");
   transcript.className = "transcript";
   transcript.appendChild(text("h3", "Transcript"));
