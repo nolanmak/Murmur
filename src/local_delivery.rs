@@ -1,12 +1,12 @@
 //! Local insertion outcomes. Messages contain no clipboard or transcript data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    PasteSent,
+    SelectionWritten,
 }
 impl Outcome {
     pub fn message(self) -> &'static str {
         match self {
-            Self::PasteSent => "Paste sent · verify text in target",
+            Self::SelectionWritten => "Text write accepted · verify text in target",
         }
     }
 }
@@ -17,33 +17,26 @@ pub enum Failure {
     TargetChanged,
     SecureTarget,
     UnsupportedTarget,
-    UnsupportedClipboard,
-    ClipboardChanged,
-    ClipboardWriteFailed,
-    PendingRestore,
-    PasteDispatchFailed,
+    AccessibilityUnavailable,
+    UnsupportedText,
+    SelectionWriteFailed,
 }
 impl Failure {
     pub fn message(self) -> &'static str {
         match self {
             Self::NoFocusedField => "No text field found · click into a text field and try again",
             Self::SecureTarget => "Choose a supported text field. Password fields are blocked",
-            _ => self.recovery_message(false),
+            Self::AccessibilityUnavailable => {
+                "Enable Accessibility in System Settings, then relaunch"
+            }
+            _ => self.recovery_message(),
         }
     }
 
-    pub fn recovery_message(self, pending_restore: bool) -> &'static str {
+    pub fn recovery_message(self) -> &'static str {
         macro_rules! recovery {
             ($reason:literal) => {
-                if pending_restore {
-                    concat!(
-                        "Transcript ready · ",
-                        $reason,
-                        ". Restore previous clipboard first"
-                    )
-                } else {
-                    concat!("Transcript ready · ", $reason, ". Use Copy Last Transcript")
-                }
+                concat!("Transcript ready · ", $reason, ". Use Copy Last Transcript")
             };
         }
         match self {
@@ -52,13 +45,9 @@ impl Failure {
             Self::TargetChanged => recovery!("focus changed"),
             Self::SecureTarget => recovery!("password field blocked"),
             Self::UnsupportedTarget => recovery!("field unsupported"),
-            Self::UnsupportedClipboard => recovery!("clipboard format unsupported"),
-            Self::ClipboardChanged => recovery!("clipboard changed"),
-            Self::ClipboardWriteFailed => recovery!("clipboard write failed"),
-            Self::PendingRestore => {
-                "Transcript ready · Restore previous clipboard before copying or pasting"
-            }
-            Self::PasteDispatchFailed => recovery!("paste not sent"),
+            Self::AccessibilityUnavailable => recovery!("Accessibility permission missing"),
+            Self::UnsupportedText => recovery!("text requires manual paste"),
+            Self::SelectionWriteFailed => recovery!("text write failed"),
         }
     }
 }

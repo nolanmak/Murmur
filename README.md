@@ -67,9 +67,7 @@ not a shell process, so macOS assigns permissions to this app.
 4. Click a supported editable field, hold Control and speak, then release. Esc cancels
    during capture or processing. Pressing another key cancels dictation.
 5. If insertion is blocked, use **Copy Last Transcript (replaces clipboard)**
-   from the Control menu and paste manually. After a terminal or browser paste
-   request, wait for the text to appear, then choose **Restore clipboard from
-   local paste…**. A newer copy is kept.
+   from the Control menu and paste manually.
 
 ## Credentials
 
@@ -97,17 +95,16 @@ cargo run -- doctor  # shows credential source, never the value
 ## Behavior and limits
 
 - Microphone capture starts through Control or the Start dictation menu. No
-  system-audio or screen recording. Clipboard insertion temporarily retains the
-  previous clipboard in memory for restoration.
+  system-audio or screen recording.
 - Deepgram nova-3, mono 16 kHz PCM, smart formatting and model-improvement opt-out.
   Audio goes directly to Deepgram under your key while dictating; its API charges apply.
 - 120-second session limit; bounded audio queue, capture watchdog and network deadlines.
 - Audio/transcripts stay in memory. Nothing is written to a history database or log.
-  Manual Copy Last Transcript changes the clipboard only when selected. Local
-  insertion also uses a temporary clipboard item until explicit restore.
-- Focus, field identity, secure-field status and editability are checked before local insertion.
-  Local insertion uses a native paste shortcut for recognized text inputs in any app.
-  Multiline/control-character output requires manual copying; no Enter key is synthesized.
+  Automatic local insertion leaves the clipboard untouched. **Copy Last Transcript**
+  explicitly replaces its contents.
+- Murmur rechecks the retained app and field before writing the transcript through
+  Accessibility. The field must expose writable selected text. Multiline or control
+  characters require manual copying. Automatic insertion sends no keystrokes.
 - Changing apps or fields blocks automatic insertion. Cancelling invalidates late results.
 - Optional Deepgram-to-local fallback is explicit; Local Whisper never falls back to cloud. LLM cleanup is separately opt-in; Offline-all selects local speech and disables cleanup. No screen context, analytics or vendor relay.
 - The microphone adapter uses the default device. Device faults cancel the current
@@ -121,7 +118,7 @@ cargo run -- doctor  # shows credential source, never the value
 See [architecture](docs/ARCHITECTURE.md), [provenance](docs/PROVENANCE.md),
 [QA](docs/QA.md) and [contributing](CONTRIBUTING.md).
 
-Local macOS paste behavior and recovery are documented in [local paste](docs/local-paste.md).
+See the [local insertion checks and pending app matrix](docs/local-paste.md).
 
 ## Contributing and support
 

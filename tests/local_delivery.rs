@@ -6,11 +6,8 @@ fn every_delivery_failure_has_an_actionable_bounded_message() {
         Failure::TargetChanged,
         Failure::SecureTarget,
         Failure::UnsupportedTarget,
-        Failure::UnsupportedClipboard,
-        Failure::ClipboardChanged,
-        Failure::ClipboardWriteFailed,
-        Failure::PendingRestore,
-        Failure::PasteDispatchFailed,
+        Failure::UnsupportedText,
+        Failure::SelectionWriteFailed,
     ] {
         let message = failure.message();
         assert!(message.len() < 110);
@@ -18,17 +15,10 @@ fn every_delivery_failure_has_an_actionable_bounded_message() {
         assert!(!message.contains("Text inserted"));
     }
     assert_eq!(
-        Outcome::PasteSent.message(),
-        "Paste sent · verify text in target"
+        Outcome::SelectionWritten.message(),
+        "Text write accepted · verify text in target"
     );
 }
-#[test]
-fn clipboard_failures_distinguish_unsupported_changed_and_pending() {
-    assert!(Failure::UnsupportedClipboard.message().contains("format"));
-    assert!(Failure::ClipboardChanged.message().contains("changed"));
-    assert!(Failure::PendingRestore.message().contains("Restore"));
-}
-
 #[test]
 fn manual_copy_failure_is_not_reported_as_success_and_pending_restore_blocks_it() {
     use murmur::local_delivery::{CopyBoard, CopyFailure, copy_transcript};
@@ -83,31 +73,29 @@ fn missing_original_target_explains_why_paste_was_skipped() {
 }
 
 #[test]
-fn delivery_recovery_accounts_for_transcript_availability_and_clipboard_restore() {
+fn blocked_insertion_offers_explicit_copy_for_a_completed_transcript() {
     for (failure, reason) in [
         (Failure::MissingTarget, "no original target"),
         (Failure::TargetChanged, "focus changed"),
         (Failure::SecureTarget, "password field"),
         (Failure::UnsupportedTarget, "field unsupported"),
-        (Failure::ClipboardChanged, "clipboard changed"),
-        (Failure::ClipboardWriteFailed, "clipboard write failed"),
-        (Failure::PasteDispatchFailed, "paste not sent"),
         (
-            Failure::UnsupportedClipboard,
-            "clipboard format unsupported",
+            Failure::AccessibilityUnavailable,
+            "Accessibility permission missing",
         ),
+        (Failure::UnsupportedText, "text requires manual paste"),
+        (Failure::SelectionWriteFailed, "text write failed"),
     ] {
-        for pending_restore in [false, true] {
-            let message = failure.recovery_message(pending_restore);
-            assert!(message.starts_with("Transcript ready"));
-            assert!(message.contains(reason));
-            assert!(message.len() < 110);
-            assert_eq!(
-                message.contains("Restore previous clipboard"),
-                pending_restore
-            );
-            assert_eq!(message.contains("Copy Last Transcript"), !pending_restore);
-        }
+        let message = failure.recovery_message();
+        assert!(message.starts_with("Transcript ready"));
+        assert!(message.contains(reason));
+        assert!(message.len() < 110);
+        assert!(message.contains("Copy Last Transcript"));
     }
     assert!(!Failure::SecureTarget.message().contains("Transcript ready"));
+    assert!(
+        !Failure::AccessibilityUnavailable
+            .message()
+            .contains("Transcript ready")
+    );
 }
