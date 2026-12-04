@@ -833,6 +833,61 @@ mod keepalive_tests {
     use tokio_tungstenite::tungstenite::protocol::Role;
 
     #[tokio::test(start_paused = true)]
+    async fn keepalive_is_suppressed_while_audio_is_flowing() {
+        let config = DeepgramStreamConfig::new(
+            "test-key",
+            DeepgramConfig::new("test-session", crate::Source::Mic),
+        )
+        .with_keepalive(Duration::from_millis(80));
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let mut driver = Driver::new(config, events, Box::new(crate::FixedJitter(0.5)));
+        let (commands, mut receiver) = mpsc::unbounded_channel();
+        let (client, server) = tokio::io::duplex(1024);
+        let client = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        let mut server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+        let task = tokio::spawn(async move { driver.pump(client, true, &mut receiver).await });
+
+        // Keep the same 500 ms burst and 10 ms spacing without depending on
+        // how promptly a loaded CI runner schedules the audio producer.
+        let mut keepalive_count = 0;
+        let mut binary_frames = 0;
+        for _ in 0..50 {
+            assert!(
+                commands
+                    .send(Command::Audio(QueuedPcm {
+                        samples: vec![1],
+                        pending: Arc::new(AtomicUsize::new(1)),
+                    }))
+                    .is_ok()
+            );
+            tokio::time::timeout(Duration::from_secs(1), async {
+                loop {
+                    let frame = server.next().await.unwrap().unwrap();
+                    if frame.is_binary() {
+                        binary_frames += 1;
+                        break;
+                    }
+                    if frame == Message::text(KEEPALIVE_FRAME) {
+                        keepalive_count += 1;
+                    }
+                }
+            })
+            .await
+            .expect("the driver sends the queued audio");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        assert_eq!(
+            keepalive_count, 0,
+            "no KeepAlive should be sent while audio keeps arriving"
+        );
+        assert!(binary_frames > 5);
+
+        drop(commands);
+        assert!(matches!(task.await.unwrap(), Outcome::ClientClosed));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn audio_restarts_the_keepalive_deadline() {
         let cadence = Duration::from_secs(4);
         let config = DeepgramStreamConfig::new(
