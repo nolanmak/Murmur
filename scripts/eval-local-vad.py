@@ -12,12 +12,15 @@ a VAD-on runtime with the same model, then compare.
 """
 import argparse
 import hashlib
+import io
 import json
+import math
 from pathlib import Path
 import re
 import secrets
 import time
 import urllib.request
+import wave
 
 
 def request(url, data=None, headers=None, timeout=200):
@@ -38,7 +41,7 @@ def transcribe(url, caps, audio):
     body += f"--{boundary}--\r\n".encode()
     headers = {"Content-Type": "multipart/form-data; boundary=" + boundary,
                "X-Murmur-Instance": caps["instance_id"], "X-Murmur-Model": caps["model_sha256"]}
-    return request(url + "/inference", body, headers)["text"]
+    return request(url + "/inference", body, headers)
 
 
 def inserted(text):
@@ -74,7 +77,11 @@ def main():
     parser.add_argument("--corpus", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--speech-in-snr", type=float, default=10)
+    parser.add_argument("--music-baseline", type=Path, help="VAD-only report to check music gate acceptance")
+    parser.add_argument("--latency-wav", type=Path, help="10-second utterance for 20 gate timing trials")
     args = parser.parse_args()
+    if args.music_baseline and (not args.latency_wav or args.speech_in_snr != 10):
+        parser.error("music acceptance requires --latency-wav and 10 dB mixtures")
     manifest_path = args.corpus / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
     clips = manifest["files"] if isinstance(manifest, dict) else manifest
@@ -88,24 +95,27 @@ def main():
     for clip in selected:
         audio = (args.corpus / clip["path"]).read_bytes()
         started = time.monotonic()
-        text = transcribe(args.url, caps, audio)
+        result = transcribe(args.url, caps, audio)
         rows.append({"path": clip["path"], "category": clip["category"],
                      "duration_s": clip.get("duration_s"), "reference": clip.get("reference", ""),
-                     "text": text, "seconds": round(time.monotonic() - started, 3)})
+                     "tags": clip.get("tags", []), "text": result["text"],
+                     "music_gate": result.get("music_gate"),
+                     "seconds": round(time.monotonic() - started, 3)})
         print(json.dumps(rows[-1]), flush=True)
 
     def words(category):
         return sum(len(inserted(r["text"])) for r in rows if r["category"] == category)
 
-    def alignment(category):
+    def alignment(category, vocal_only=False):
+        subset = [r for r in rows if r["category"] == category
+                  and (not vocal_only or "vocal" in r["tags"])]
         totals, ref_words = [0, 0, 0], 0
-        for r in rows:
-            if r["category"] == category:
-                ref = normalize(r["reference"])
-                ref_words += len(ref)
-                totals = [a + b for a, b in zip(totals, edits(ref, normalize(r["text"])))]
+        for r in subset:
+            ref = normalize(r["reference"])
+            ref_words += len(ref)
+            totals = [a + b for a, b in zip(totals, edits(ref, normalize(r["text"])))]
         s, d, i = totals
-        return {"clips": sum(r["category"] == category for r in rows), "reference_words": ref_words,
+        return {"clips": len(subset), "reference_words": ref_words,
                 "substitutions": s, "deletions": d, "insertions": i,
                 "wer_pct": round(100 * (s + d + i) / max(ref_words, 1), 2),
                 "deletion_pct": round(100 * d / max(ref_words, 1), 2)}
@@ -118,10 +128,52 @@ def main():
                              "inserted_words": words(cat)} for cat in ("music", "noise", "silence")},
         "speech": alignment("speech"),
         "speech_in_music": alignment("speech_in_music"),
+        "speech_in_vocal_music": alignment("speech_in_music", vocal_only=True),
     }
+    for vocal, key in ((True, "music_vocal"), (False, "music_instrumental")):
+        subset = [r for r in rows if r["category"] == "music" and ("vocal" in r["tags"]) == vocal]
+        summary["non_speech"][key] = {
+            "clips": len(subset), "inserted_words": sum(len(inserted(r["text"])) for r in subset),
+        }
+    if args.latency_wav:
+        audio = args.latency_wav.read_bytes()
+        with wave.open(io.BytesIO(audio), "rb") as wav:
+            if (wav.getframerate(), wav.getnframes(), wav.getnchannels(), wav.getsampwidth()) != (16000, 160000, 1, 2):
+                parser.error("--latency-wav must be 10 seconds of mono 16 kHz PCM16")
+        trials = [transcribe(args.url, caps, audio).get("music_gate") for _ in range(20)]
+        timings = sorted(t["milliseconds"] for t in trials if t and t["rejected"] is not None)
+        summary["gate_latency_ms"] = {
+            "trials": len(timings),
+            "p95": timings[math.ceil(0.95 * len(timings)) - 1] if timings else None,
+            "samples": trials,
+        }
+    gates = {}
+    if args.music_baseline:
+        baseline = json.loads(args.music_baseline.read_text())
+        before = baseline["summary"]
+        ns, speech = summary["non_speech"], summary["speech"]
+        mixed, latency = summary["speech_in_vocal_music"], summary["gate_latency_ms"]
+        if not mixed["clips"]:
+            parser.error("tag vocal-background speech_in_music manifest entries with 'vocal'")
+        gates = {
+            "comparable_vad_baseline": before["capabilities_vad"] and summary["capabilities_vad"]
+            and before["model_sha256"] == summary["model_sha256"]
+            and before["manifest_sha256"] == summary["manifest_sha256"]
+            and {r["path"] for r in baseline["clips"]} == {r["path"] for r in rows}
+            and not any(r.get("music_gate") for r in baseline["clips"]),
+            "vocal_music": ns["music_vocal"]["clips"] == 12 and ns["music_vocal"]["inserted_words"] <= 2,
+            "noise_and_instrumental": all(ns[k]["clips"] > 0 and ns[k]["inserted_words"] == 0
+                                          for k in ("noise", "music_instrumental")),
+            "clean_speech": speech["clips"] == before["speech"]["clips"] == 36
+            and speech["reference_words"] > 0 and speech["wer_pct"] <= before["speech"]["wer_pct"] + 0.5,
+            "vocal_music_deletions": mixed["reference_words"] > 0 and mixed["deletion_pct"] <= 5,
+            "gate_latency": latency["trials"] == 20 and latency["p95"] <= 50,
+        }
+        summary["gates"] = gates
     args.out.write_text(json.dumps({"summary": summary, "clips": rows}, indent=1))
     print(json.dumps(summary, indent=1))
+    return 0 if all(gates.values()) else 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

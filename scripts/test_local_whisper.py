@@ -60,6 +60,32 @@ def model_fixture(n_vocab=51864):
                        448, 384, 6, 4, 80, 1) + b"fixture weights"
 
 
+class MusicGateTests(unittest.TestCase):
+    def test_only_music_rejection_skips_the_engine(self):
+        for decision, expected in ((True, ""), (False, "spoken words"), (None, "spoken words")):
+            with self.subTest(decision=decision):
+                gateway = runtime.Gateway.__new__(runtime.Gateway)
+                gateway.music_classifier = Mock(return_value=decision)
+                gateway.transcribe_engine = Mock(return_value={"text": "spoken words"})
+                audio = b"canonical audio"
+                result = gateway.transcribe("en", audio)
+                self.assertEqual(result["text"], expected)
+                self.assertIs(result["music_gate"]["rejected"], decision)
+                gateway.music_classifier.assert_called_once_with(audio)
+                if decision is True:
+                    gateway.transcribe_engine.assert_not_called()
+                else:
+                    gateway.transcribe_engine.assert_called_once_with("en", audio)
+
+    def test_disabled_gate_preserves_the_engine_response(self):
+        gateway = runtime.Gateway.__new__(runtime.Gateway)
+        gateway.music_classifier = None
+        response = {"text": "spoken words"}
+        gateway.transcribe_engine = Mock(return_value=response)
+        self.assertEqual(gateway.transcribe("en", b"canonical audio"), response)
+        gateway.transcribe_engine.assert_called_once_with("en", b"canonical audio")
+
+
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="local whisper test ")

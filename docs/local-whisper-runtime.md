@@ -145,3 +145,30 @@ that understands the `vad` capability field.
 Real-model acceptance runs outside the offline tests with
 `scripts/eval-local-vad.py` against two managed runtimes using the same model,
 one from the previous scripts (VAD off) and one with VAD on.
+
+### Experimental music gate (macOS 12+)
+
+The managed Whisper runtime can use the macOS Sound Analysis classifier before
+Whisper decoding. The gate returns an empty transcript when every analysis
+window has confident music or singing and low speech confidence. Short clips,
+mixed or uncertain input, and analysis failures go to Whisper with Silero VAD.
+The classifier uses the system model and keeps audio in memory.
+
+Build the library with Xcode Command Line Tools, then start the managed runtime
+with the library's path. Stop an existing runtime before switching modes.
+
+```sh
+swiftc -O -emit-library scripts/music-classifier.swift -o /tmp/murmur-music-classifier.dylib
+python3 scripts/local-whisper.py --app murmur start \
+  --music-classifier /tmp/murmur-music-classifier.dylib
+```
+
+Keep the gate opt-in until measured on corpus-v2 and an M3 Air. With the same
+Whisper model and corpus manifest, run `scripts/eval-local-vad.py` first against
+the VAD-only runtime and save the report. Then run it against the gate-enabled
+runtime with `--music-baseline <report.json> --latency-wav <10-second-utterance.wav>`.
+The timing fixture must be mono PCM16 at 16 kHz. If the corpus manifest lacks
+`vocal` tags on 10 dB speech mixtures with vocal music, add them before both
+runs so the evaluator can measure deletions on that subset. The comparison
+returns a failing exit status if an acceptance check fails, and records the
+individual gate timings separately from upload and Whisper inference.

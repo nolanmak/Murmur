@@ -136,13 +136,15 @@ def drop_annotation_lines(text):
 
 
 class Gateway:
-    def __init__(self, port, engine_port, prefix, metadata, model_sha256, is_ready, vad=False):
+    def __init__(self, port, engine_port, prefix, metadata, model_sha256, is_ready, vad=False,
+                 music_classifier=None):
         # vad: the owned engine runs Silero VAD, so no-speech audio yields "".
         self.capabilities = {"protocol_version": 1, "instance_id": secrets.token_hex(32),
                              "model_sha256": model_sha256,
                              "languages": list(LANGUAGES[:metadata["language_count"]]),
                              "vad": vad}
         self.engine_port, self.prefix = engine_port, prefix
+        self.music_classifier = music_classifier
         self.engine_ready = is_ready
         self.failed = threading.Event()
         self.closed = threading.Event()
@@ -232,6 +234,15 @@ class Gateway:
         return not self.closed.is_set() and not self.failed.is_set() and self.engine_ready()
 
     def transcribe(self, language, audio):
+        if self.music_classifier is None:
+            return self.transcribe_engine(language, audio)
+        started = time.monotonic()
+        reject = self.music_classifier(audio)
+        elapsed_ms = (time.monotonic() - started) * 1000
+        result = {"text": ""} if reject is True else self.transcribe_engine(language, audio)
+        return {**result, "music_gate": {"milliseconds": round(elapsed_ms, 3), "rejected": reject}}
+
+    def transcribe_engine(self, language, audio):
         boundary, body = inference_form(language, audio)
         end = time.monotonic() + INFERENCE_SECONDS
         connection = http.client.HTTPConnection("127.0.0.1", self.engine_port, timeout=INFERENCE_SECONDS)
