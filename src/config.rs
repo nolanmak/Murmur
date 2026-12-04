@@ -1,5 +1,5 @@
 //! Read-only credential resolution. Dotenv is parsed, never sourced by a shell.
-use fotw_secrets::{KeyStore, OsKeyStore, Provider, SecretKey, SecretString};
+use fotw_secrets::{KeyStore, OsKeyStore, Provider, SecretKey, SecretString, SecretsError};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -74,13 +74,18 @@ pub fn load() -> Result<Credentials, String> {
         });
     resolve(&vars, path.as_deref(), || {
         let store = OsKeyStore::new().map_err(|_| "Cannot access macOS Keychain".to_string())?;
-        store
-            .get(SecretKey::ApiKey(Provider::Deepgram))
-            .map(|s| Some(s.expose().to_owned()))
-            .map_err(|_| {
-                "Keychain read failed. Unlock it and allow this app if prompted.".to_string()
-            })
+        deepgram_key_result(store.get(SecretKey::ApiKey(Provider::Deepgram)))
     })
+}
+
+fn deepgram_key_result(
+    result: Result<SecretString, SecretsError>,
+) -> Result<Option<String>, String> {
+    match result {
+        Ok(secret) => Ok(Some(secret.expose().to_owned())),
+        Err(SecretsError::NotFound { .. }) => Ok(None),
+        Err(_) => Err("Keychain read failed. Unlock it and allow this app if prompted.".into()),
+    }
 }
 
 /// Resolve an explicitly configured cleanup variable, without any Keychain fallback.
@@ -130,4 +135,29 @@ pub fn load_named(name: &str) -> Result<SecretString, String> {
                 .then(|| PathBuf::from(".env"))
         });
     resolve_named(&vars, file.as_deref(), name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_deepgram_key_and_denied_store_have_distinct_messages() {
+        let key = "apikey:deepgram".to_string();
+        let missing = resolve(&HashMap::new(), None, || {
+            deepgram_key_result(Err(SecretsError::NotFound { key: key.clone() }))
+        })
+        .unwrap_err();
+        let denied = resolve(&HashMap::new(), None, || {
+            deepgram_key_result(Err(SecretsError::AccessDenied {
+                operation: "reading",
+                key,
+                detail: "private store detail".into(),
+            }))
+        })
+        .unwrap_err();
+        assert!(missing.contains("No Deepgram key"));
+        assert!(denied.contains("Unlock"));
+        assert!(!denied.contains("private store detail"));
+    }
 }

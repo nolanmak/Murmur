@@ -6,6 +6,7 @@ use capabilities::{DisplayProbe, Probe, Probes, Session, StartupError, detect};
 
 use crate::capture::{self, InputPreparation, MicrophoneStartup};
 use crate::core::{CompletionEffect, Dictation, Phase};
+use crate::dictation_history::FileHistory;
 use crate::vocabulary::ProfileFile as _;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
@@ -37,6 +38,7 @@ struct Desktop {
     attempt: Option<Attempt>,
     outcome: Option<(&'static str, String)>,
     transcript: String,
+    history: Option<FileHistory>,
     audio_issue: Option<String>,
     clipboard_ready: bool,
 }
@@ -154,7 +156,13 @@ impl Desktop {
         // cancellation has no delivery effect, even if it contains text.
         let attempt = self.attempt.take().expect("completed attempt");
         let _ = attempt.worker.join();
-        match self.dictation.complete(attempt.generation, result) {
+        let effect = self.dictation.complete(attempt.generation, result);
+        if let (Some(history), Some(effect @ CompletionEffect::Transcript(_))) =
+            (&self.history, &effect)
+        {
+            history.record_completion(effect);
+        }
+        match effect {
             Some(CompletionEffect::Transcript(text)) => {
                 self.transcript = text;
                 self.outcome = Some((
@@ -383,6 +391,7 @@ fn run_frontend(command: &mut Command) -> Result<(), String> {
     let mut desktop = Desktop {
         audio_issue,
         clipboard_ready: caps.clipboard.is_ready(),
+        history: FileHistory::open_for_desktop(),
         ..Desktop::default()
     };
     let mut last = String::new();

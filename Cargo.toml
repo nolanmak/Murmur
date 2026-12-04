@@ -33,6 +33,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "ti
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+ulid.workspace = true
 fotw-dsp = { git = "https://github.com/nolanmak/FlyOnTheWall", rev = "b77e2b5c5ec8bc698117d457ae89aa88f3b4ba0c" }
 rtrb = "0.3"
 dotenvy = "0.15"

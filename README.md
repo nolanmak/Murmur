@@ -23,7 +23,7 @@ The [GitHub issues](https://github.com/nolanmak/Murmur/issues) contain acceptanc
 criteria, dependencies and test-first evidence. See [vocabulary editing](docs/vocabulary.md)
 for the native forms and capability limits. [Optional text cleanup](docs/text-cleanup.md)
 now has explicit provider opt-in and Offline-all controls. Real-model cleanup
-quality/latency, optional history, notarized distribution and additional platforms
+quality/latency, notarized distribution and additional platforms
 remain follow-on work. No claim
 of full Wispr Flow parity is made.
 
@@ -67,7 +67,7 @@ not a shell process, so macOS assigns permissions to this app.
 4. Click a supported editable field, hold Control and speak, then release. Esc cancels
    during capture or processing. Pressing another key cancels dictation.
 5. If insertion is blocked, use **Copy Last Transcript (replaces clipboard)**
-   from the Control menu and paste manually. After a terminal or browser paste
+   from the Control menu, confirm the transcript and paste manually. After a terminal or browser paste
    request, wait for the text to appear, then choose **Restore clipboard from
    local paste…**. A newer copy is kept.
 
@@ -102,9 +102,10 @@ cargo run -- doctor  # shows credential source, never the value
 - Deepgram nova-3, mono 16 kHz PCM, smart formatting and model-improvement opt-out.
   Audio goes directly to Deepgram under your key while dictating; its API charges apply.
 - 120-second session limit; bounded audio queue, capture watchdog and network deadlines.
-- Audio/transcripts stay in memory. Nothing is written to a history database or log.
-  Manual Copy Last Transcript changes the clipboard only when selected. Local
-  insertion also uses a temporary clipboard item until explicit restore.
+- Dictation audio stays in memory. Transcript history is off by default and can
+  be enabled explicitly for local recovery. Dictated text is kept out of logs.
+  Copy Last Transcript opens a review where you can confirm clipboard replacement.
+  Local insertion uses a temporary clipboard item. [History and retry controls](docs/dictation-history.md)
 - Focus, field identity, secure-field status and editability are checked before local insertion.
   Local insertion uses a native paste shortcut for recognized text inputs in any app.
   Multiline/control-character output requires manual copying; no Enter key is synthesized.
