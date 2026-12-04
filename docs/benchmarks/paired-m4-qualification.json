@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "issue": 118,
+  "corpus_recipe": "ami-paired-quality-v1",
+  "target": {"chip": "Apple M4", "memory_gib": 16, "load": "normal desktop"},
+  "candidate_ids": ["nova3-raw-baseline", "murmur-whisper-base-en", "parakeet-unified-en-0.6b-int8"],
+  "languages_in_scope": ["en"],
+  "proposed_gates": {
+    "warm_10s_release_to_result_p95_max_ms": 3000,
+    "concurrent_two_track_wall_rtf_exclusive_max": 1,
+    "meeting_backlog_budget_audio_seconds": null,
+    "workload_seconds": 1800,
+    "allow_sustained_memory_pressure_warning": false,
+    "allow_attributable_increasing_swap_outs": false,
+    "require_offline_local_inference": true,
+    "quality_tolerance_by_subset": null
+  },
+  "dictation_durations_seconds": [5, 10, 30, 120],
+  "observations": [],
+  "rejected_candidates": [],
+  "selected_candidate": null,
+  "recommendation": "Keep current defaults pending paired quality and native gate evidence."
+}

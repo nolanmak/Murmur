@@ -9,7 +9,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 import wave
 
@@ -17,6 +17,31 @@ sys.path.insert(0, str(Path(__file__).parents[1]))
 import deepgram_adapter as adapter
 import benchmark
 import runner
+from fault_fixtures import PROVIDER_FAULTS
+
+
+class InjectedProviderFaultTests(unittest.TestCase):
+    def test_faults_close_owned_transport_without_retry_or_transcript(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "owned.wav"
+            with wave.open(str(path), "wb") as audio:
+                audio.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                audio.writeframes(bytes(320))
+            for name, fault in PROVIDER_FAULTS.items():
+                with self.subTest(fault=name):
+                    connection = Mock()
+                    response = connection.getresponse.return_value
+                    response.status = fault.status
+                    if fault.error:
+                        endpoint = response if fault.stage == "read" else connection
+                        getattr(endpoint, fault.stage).side_effect = fault.error("private provider detail")
+                    with patch.object(adapter.http.client, "HTTPSConnection", return_value=connection):
+                        with self.assertRaises(fault.error or ValueError):
+                            adapter.transcribe(path, "nova-3@2026-01-01.12345", [], "owned-test-value")
+                    connection.request.assert_called_once()
+                    connection.close.assert_called_once()
+                    if fault.status == 429:
+                        response.read.assert_not_called()
 
 
 class DeepgramTests(unittest.TestCase):

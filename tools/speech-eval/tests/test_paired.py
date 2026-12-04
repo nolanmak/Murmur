@@ -58,6 +58,25 @@ class PairedTests(unittest.TestCase):
         return runner.run(self.corpus, self.specs, executor=kwargs.pop("executor", self.execute),
                           guard=kwargs.pop("guard", lambda argv: (["test-only-guard"] + argv, "test-only")), **kwargs)
 
+    def test_all_speaker_reference_cannot_be_scored_as_a_single_track(self):
+        corpus = json.loads(self.corpus.read_text())
+        corpus["fixtures"][0].update(track="mic", tags=["all-speaker-reference"])
+        self.corpus.write_text(json.dumps(corpus))
+        with self.assertRaisesRegex(ValueError, "channel reference"):
+            self.run_pair([self.candidate()])
+        self.assertEqual(self.calls, [])
+
+    def test_injected_clock_bounds_a_stalled_trial_and_skips_the_next_candidate(self):
+        ticks = iter((10, 10.25, 11))
+        def timeout(_argv, timeout_seconds, **kwargs):
+            self.assertEqual(timeout_seconds, .75)
+            return {"status": "timeout", "elapsed_ms": 750}
+        report = self.run_pair([self.candidate(), self.candidate("poor")], executor=timeout,
+                               clock=lambda: next(ticks), max_total_seconds=1)
+        self.assertEqual([row["status"] for row in report["rows"]],
+                         ["timeout", "experiment_budget_exhausted"])
+        self.assertIsNone(report["comparison"])
+
     def test_pair_uses_one_snapshot_rotates_order_and_reports_real_scoring_scope(self):
         report = self.run_pair([self.candidate(), self.candidate("poor")], repetitions=2)
         self.assertTrue(report["paired_execution_complete"])

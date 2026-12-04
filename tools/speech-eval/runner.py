@@ -242,13 +242,18 @@ def corpus_coverage(fixtures):
 
 
 def run(corpus_path, candidate_path, repetitions=1, allow_cloud=False, max_total_seconds=3600,
-        executor=protocol.owned_command, guard=offline_guard, credential_reader=os.environ.get):
+        executor=protocol.owned_command, guard=offline_guard, credential_reader=os.environ.get,
+        clock=time.monotonic):
     if type(repetitions) is not int or not 1 <= repetitions <= 10 or type(allow_cloud) is not bool:
         raise ValueError("invalid repetition count or cloud policy")
     protocol.finite(max_total_seconds)
     if not 0 < max_total_seconds <= 86400:
         raise ValueError("invalid total execution budget")
     corpus = protocol.load_corpus(corpus_path)
+    if any(f["track"] != "utterance" and "all-speaker-reference" in f["tags"]
+           for f in corpus["fixtures"]):
+        raise ValueError("paired single-track scoring requires a channel reference; "
+                         "build the AMI replay with --quality-corpus")
     candidates, spec_digest = load_candidates(candidate_path)
     if len(corpus["fixtures"]) * len(candidates) * repetitions > 10000:
         raise ValueError("experiment exceeds 10000 request limit")
@@ -288,7 +293,7 @@ def run(corpus_path, candidate_path, repetitions=1, allow_cloud=False, max_total
                 seals[identity] = seal
         except (OSError, ValueError):
             states[identity] = "asset_unavailable"
-    started = time.monotonic()
+    started = clock()
     rows, compromised = [], None
     with tempfile.TemporaryDirectory(prefix="paired-speech-inputs-") as owned:
         fixtures = snapshot(corpus, Path(owned))
@@ -316,7 +321,7 @@ def run(corpus_path, candidate_path, repetitions=1, allow_cloud=False, max_total
                         compromised = "asset_changed"
                         row["status"] = compromised
                         continue
-                    remaining = max_total_seconds - (time.monotonic() - started)
+                    remaining = max_total_seconds - (clock() - started)
                     if remaining <= 0:
                         row["status"] = "experiment_budget_exhausted"
                         continue
