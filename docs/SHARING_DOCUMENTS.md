@@ -60,6 +60,22 @@ to omit. Those indices are validated before exact source wording is copied. This
 is a reviewable sharing edition, not a guarantee of perfect redaction or an edit
 to the original recording. Omitted spans are explicitly marked. No document is emailed automatically.
 
+## Markdown rendering
+
+Keep the browser DOM renderer (`renderMarkdown` in `crates/fotw-web/ui/app.js`)
+and the Rust HTML export renderer (`markdown_to_html` in
+`crates/fotw-store/src/export.rs`) separate. They share four block constructs
+for summary `body_md`: headings, unordered lists, paragraphs, and blockquotes.
+Browser heading levels and callout styling depend on where the content appears.
+The Rust renderer escapes text and emits HTML that can be pasted without a
+stylesheet.
+
+Keep both `[!WARNING]` and `[!NOTE]` in the allowlists so saved or hand-edited
+Markdown renders consistently. The daemon currently emits only `[!WARNING]`.
+Unknown markers remain quoted text. When changing either allowlist or adding
+another block construct, review both renderers and test the same Markdown input
+in both. Revisit shared parsing rules if the subset grows.
+
 ## GitHub sync
 
 When GitHub export is enabled, a push also writes the current summary to
