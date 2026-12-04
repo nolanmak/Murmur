@@ -1,113 +1,139 @@
-//! Control is dictation; Control+Option is dictation the model should answer
-//! aloud. These pin the existing Control behavior before Option was added.
-use murmur::{control_key::ControlKey, space_hotkey::Key};
+use murmur::{
+    control_key::ControlKey,
+    core::{CompletionEffect, Dictation, RECORDING_LIMIT},
+    space_hotkey::{Command, HOLD_MS, HoldSpace},
+};
 
-const FLAGS_CHANGED: u32 = 12;
+const FLAGS: u32 = 12;
 const KEY_DOWN: u32 = 10;
 const CONTROL: u64 = 1 << 18;
-const SHIFT: u64 = 1 << 17;
-const OPTION: u64 = 1 << 19;
-const COMMAND: u64 = 1 << 20;
-const LEFT_CONTROL: i64 = 59;
-const LEFT_OPTION: i64 = 58;
-const RIGHT_OPTION: i64 = 61;
+const CONTROL_KEY: i64 = 59;
+const ESCAPE: i64 = 53;
 
-fn key(k: Option<Key>) -> &'static str {
-    match k {
-        Some(Key::Down) => "down",
-        Some(Key::Up) => "up",
-        Some(Key::Other) => "other",
-        Some(Key::ModifiedDown) => "modified",
-        Some(Key::Escape) => "escape",
-        Some(Key::Repeat) => "repeat",
-        None => "none",
+#[derive(Clone, Copy)]
+enum Event {
+    Flags(u64),
+    Key(i64),
+    Tick,
+}
+
+use Command::{Cancel, Finish, Start};
+use Event::{Flags, Key, Tick};
+
+fn run(sequence: &[(u64, Event, Option<Command>)], busy: bool) {
+    let mut control = ControlKey::default();
+    let mut hold = HoldSpace::default();
+    for &(time, event, expected) in sequence {
+        let command = match event {
+            Flags(flags) => control
+                .event(FLAGS, CONTROL_KEY, flags, busy)
+                .and_then(|key| hold.key(key, time).command),
+            Key(code) => control
+                .event(KEY_DOWN, code, 0, busy)
+                .and_then(|key| hold.key(key, time).command),
+            Tick => hold.tick(time).command,
+        };
+        assert_eq!(command, expected, "at {time} ms");
     }
 }
 
 #[test]
-fn plain_control_is_unchanged_dictation() {
-    let mut c = ControlKey::default();
-    assert_eq!(
-        key(c.event(FLAGS_CHANGED, LEFT_CONTROL, CONTROL, false)),
-        "down"
-    );
-    assert!(!c.speak());
-    assert_eq!(key(c.event(KEY_DOWN, 0, CONTROL, false)), "other");
-    assert_eq!(key(c.event(KEY_DOWN, 53, CONTROL, false)), "escape");
-    assert_eq!(key(c.event(FLAGS_CHANGED, LEFT_CONTROL, 0, false)), "up");
-    assert!(!c.speak());
-    // Keys while Control is up are not ours.
-    assert_eq!(key(c.event(KEY_DOWN, 0, 0, false)), "none");
-}
-
-#[test]
-fn control_with_shift_command_or_while_busy_passes_through() {
-    let mut c = ControlKey::default();
-    assert_eq!(
-        key(c.event(FLAGS_CHANGED, LEFT_CONTROL, CONTROL | SHIFT, false)),
-        "modified"
-    );
-    c.event(FLAGS_CHANGED, LEFT_CONTROL, 0, false);
-    assert_eq!(
-        key(c.event(FLAGS_CHANGED, LEFT_CONTROL, CONTROL | COMMAND, false)),
-        "modified"
-    );
-    c.event(FLAGS_CHANGED, LEFT_CONTROL, 0, false);
-    assert_eq!(
-        key(c.event(FLAGS_CHANGED, LEFT_CONTROL, CONTROL, true)),
-        "modified"
-    );
-    c.event(FLAGS_CHANGED, LEFT_CONTROL, 0, false);
-    // Shift joining a held Control is a shortcut.
-    c.event(FLAGS_CHANGED, LEFT_CONTROL, CONTROL, false);
-    assert_eq!(
-        key(c.event(FLAGS_CHANGED, 56, CONTROL | SHIFT, false)),
-        "other"
+fn hold_threshold_and_release_are_unaffected_by_repeated_flags() {
+    run(
+        &[
+            (0, Flags(CONTROL), None),
+            (20, Flags(CONTROL), None),
+            (HOLD_MS - 1, Tick, None),
+            (HOLD_MS, Tick, Some(Start)),
+            (HOLD_MS + 1, Flags(CONTROL), None),
+            (HOLD_MS + 2, Tick, None),
+            (HOLD_MS + 3, Flags(0), Some(Finish)),
+            (HOLD_MS + 4, Flags(0), None),
+        ],
+        false,
     );
 }
 
 #[test]
-fn control_with_option_held_first_is_a_speak_dictation() {
-    let mut c = ControlKey::default();
-    assert_eq!(
-        key(c.event(FLAGS_CHANGED, LEFT_CONTROL, CONTROL | OPTION, false)),
-        "down"
-    );
-    assert!(c.speak());
-    assert_eq!(
-        key(c.event(FLAGS_CHANGED, LEFT_CONTROL, OPTION, false)),
-        "up"
-    );
-    assert!(
-        c.speak(),
-        "speak stays set for the dictation that just ended"
-    );
-    // The next plain Control hold is ordinary dictation again.
-    c.event(FLAGS_CHANGED, LEFT_CONTROL, CONTROL, false);
-    assert!(!c.speak());
-}
-
-#[test]
-fn option_joining_a_held_control_makes_it_a_speak_dictation() {
-    for option in [LEFT_OPTION, RIGHT_OPTION] {
-        let mut c = ControlKey::default();
-        c.event(FLAGS_CHANGED, LEFT_CONTROL, CONTROL, false);
-        assert_eq!(
-            key(c.event(FLAGS_CHANGED, option, CONTROL | OPTION, false)),
-            "none"
+fn quick_taps_shortcuts_and_busy_holds_do_not_start() {
+    for event in [Flags(0), Key(0)] {
+        run(
+            &[
+                (0, Flags(CONTROL), None),
+                (50, event, None),
+                (HOLD_MS, Tick, None),
+            ],
+            false,
         );
-        assert!(c.speak());
-        // Releasing Option first keeps it a speak dictation.
-        assert_eq!(key(c.event(FLAGS_CHANGED, option, CONTROL, false)), "none");
-        assert!(c.speak());
-        assert_eq!(key(c.event(FLAGS_CHANGED, LEFT_CONTROL, 0, false)), "up");
+    }
+    run(&[(0, Flags(CONTROL), None), (HOLD_MS, Tick, None)], true);
+    for modifier in [1 << 17, 1 << 19, 1 << 20, 1 << 23] {
+        for initial in [0, CONTROL, modifier] {
+            run(
+                &[
+                    (0, Flags(initial), None),
+                    (5, Flags(CONTROL | modifier), None),
+                    (20, Flags(CONTROL), None),
+                    (HOLD_MS + 5, Tick, None),
+                    (HOLD_MS + 6, Flags(0), None),
+                ],
+                false,
+            );
+        }
+    }
+    run(&[(0, Flags(1 << 23), None), (HOLD_MS, Tick, None)], false);
+}
+
+#[test]
+fn escape_cancels_pending_capture_and_finalization() {
+    for prefix in [
+        vec![(0, Flags(CONTROL), None)],
+        vec![(0, Flags(CONTROL), None), (HOLD_MS, Tick, Some(Start))],
+        vec![
+            (0, Flags(CONTROL), None),
+            (HOLD_MS, Tick, Some(Start)),
+            (HOLD_MS + 1, Flags(0), Some(Finish)),
+            (HOLD_MS + 2, Flags(CONTROL), None),
+        ],
+    ] {
+        let mut sequence = prefix;
+        sequence.extend([
+            (400, Key(ESCAPE), Some(Cancel)),
+            (800, Tick, None),
+            (801, Flags(0), None),
+        ]);
+        run(&sequence, false);
     }
 }
 
 #[test]
-fn control_option_with_a_key_is_still_a_shortcut() {
-    // VoiceOver and app shortcuts (Control+Option+key) stay shortcuts.
-    let mut c = ControlKey::default();
-    c.event(FLAGS_CHANGED, LEFT_CONTROL, CONTROL | OPTION, false);
-    assert_eq!(key(c.event(KEY_DOWN, 4, CONTROL | OPTION, false)), "other");
+fn macos_session_edges_preserve_ownership_and_reject_stale_completions() {
+    let mut recording = Dictation::default();
+    assert!(recording.start_manual());
+    assert_eq!(recording.flags(true, false), None);
+    assert_eq!(recording.flags(false, false), None);
+    assert!(recording.cancel());
+
+    for timed_out in [false, true] {
+        assert_eq!(recording.flags(true, false), Some("start"));
+        let old = recording.generation();
+        // Release can arrive before the native microphone has opened.
+        if timed_out {
+            let before_limit = RECORDING_LIMIT - std::time::Duration::from_millis(1);
+            assert!(!recording.stop_if_overdue(before_limit));
+            assert!(recording.stop_if_overdue(RECORDING_LIMIT));
+            assert!(!recording.stop_if_overdue(RECORDING_LIMIT));
+        } else {
+            assert_eq!(recording.flags(false, false), Some("finish"));
+        }
+        assert_eq!(recording.flags(false, false), None);
+        assert!(recording.cancel());
+        assert_eq!(recording.flags(true, false), Some("start"));
+        assert_eq!(recording.flags(false, false), Some("finish"));
+        assert_eq!(recording.complete(old, Ok("stale".into())), None);
+        assert_eq!(
+            recording.complete(recording.generation(), Ok("current".into())),
+            Some(CompletionEffect::Transcript("current".into()))
+        );
+    }
 }

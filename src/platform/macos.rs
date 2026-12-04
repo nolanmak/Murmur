@@ -285,10 +285,9 @@ fn paste_text(
 
 #[derive(Clone, Copy)]
 enum Input {
-    Flags(bool, bool),
+    Hotkey(crate::space_hotkey::Command),
     HotkeyDown,
     HotkeyAbort,
-    Cancel,
     TapDisabled,
 }
 struct TapContext {
@@ -305,13 +304,7 @@ struct EventTap {
     _context: Box<TapContext>,
 }
 fn send_command(context: &TapContext, command: crate::space_hotkey::Command) {
-    use crate::space_hotkey::Command;
-    let input = match command {
-        Command::Start => Input::Flags(true, false),
-        Command::Finish => Input::Flags(false, false),
-        Command::Cancel => Input::Cancel,
-    };
-    if context.sender.try_send(input).is_err() {
+    if context.sender.try_send(Input::Hotkey(command)).is_err() {
         context.dropped.store(true, Ordering::Release);
     }
 }
@@ -319,12 +312,14 @@ unsafe extern "C" fn callback(_proxy: CF, kind: u32, event: CF, info: *mut c_voi
     use crate::space_hotkey::Key;
     let context = unsafe { &*(info as *const TapContext) };
     if matches!(kind, 0xffff_fffe | 0xffff_ffff) {
+        if let Ok(mut hold) = context.space.try_borrow_mut() {
+            hold.suspend();
+        }
         let _ = context.sender.try_send(Input::TapDisabled);
         return event;
     }
     let flags = unsafe { CGEventGetFlags(event) };
     let code = unsafe { CGEventGetIntegerValueField(event, 9) };
-    // Control is dictation; Control+Option marks it "answer aloud".
     let Ok(mut control) = context.control.try_borrow_mut() else {
         return event;
     };
@@ -723,8 +718,6 @@ struct Shell {
     speech_stage: crate::fallback::Stage,
     remote_mode: bool,
     recording_remote: bool,
-    /// The dictation being finished was Control+Option.
-    recording_speak: bool,
     recording_remote_target: Option<RustDeskWindow>,
     remote_toggle: MenuItem,
     remote_profile: MenuItem,
@@ -1001,7 +994,6 @@ impl Shell {
             speech_stage: Default::default(),
             remote_mode: remote_fixture,
             recording_remote: remote_fixture,
-            recording_speak: false,
             recording_remote_target: None,
             remote_toggle,
             remote_profile,
@@ -1260,7 +1252,11 @@ impl Shell {
         self.microphone_readiness.cancel();
         self.review.cancel();
         self.control.store(2, Ordering::Release);
-        if self.core.cancel() {
+        let interrupted = self.core.cancel();
+        // Cancelled holds emit no Finish when Control is released.
+        self.core.flags(false, false);
+        self.indicator.disarm();
+        if interrupted {
             self.focus = None;
             self.show("Cancelled");
         }
@@ -1532,6 +1528,7 @@ impl Shell {
         self.microphone_readiness.cancel();
         self.control.store(2, Ordering::Release);
         let interrupted = self.core.cancel();
+        self.core.flags(false, false);
         self.review.cancel();
         self.focus = None;
         self.indicator.disarm();
@@ -1725,58 +1722,58 @@ impl Shell {
             self.finish();
         }
         if let Some(tap) = &self.tap {
-            tap._context.busy.set(
-                self.core.phase == Phase::Processing
-                    || (self.core.phase == Phase::Idle
-                        && self.microphone_startup.state()
-                            != crate::capture::MicrophoneState::Idle),
-            );
-            let action = tap
-                ._context
-                .space
-                .borrow_mut()
-                .tick(tap._context.origin.elapsed().as_millis() as u64);
+            let busy = self.core.phase != Phase::Idle
+                || self.microphone_startup.state() != crate::capture::MicrophoneState::Idle;
+            tap._context.busy.set(busy);
+            let mut hold = tap._context.space.borrow_mut();
+            let action = hold.tick(tap._context.origin.elapsed().as_millis() as u64);
             if let Some(command) = action.command {
-                send_command(&tap._context, command);
+                if busy {
+                    hold.suspend();
+                    self.indicator.disarm();
+                } else {
+                    send_command(&tap._context, command);
+                }
             }
         }
 
-        if self
+        use crate::space_hotkey::Command;
+        let overflow = self
             .tap
             .as_ref()
-            .is_some_and(|tap| tap._context.dropped.swap(false, Ordering::AcqRel))
-        {
+            .is_some_and(|tap| tap._context.dropped.swap(false, Ordering::AcqRel));
+        if overflow {
+            if let Some(tap) = &self.tap {
+                tap._context.space.borrow_mut().suspend();
+            }
             self.cancel();
             self.show("Input queue overflow; dictation cancelled");
         }
         while let Ok(event) = self.input.try_recv() {
-            if matches!(event, Input::Flags(false, _) | Input::HotkeyAbort) {
-                self.microphone_readiness.cancel();
+            if overflow && !matches!(event, Input::TapDisabled) {
+                continue;
             }
             match event {
                 Input::HotkeyDown => {
                     let now = self.now();
                     self.indicator.arm(now)
                 }
-                Input::HotkeyAbort => self.indicator.disarm(),
-                Input::Flags(down, other) => match self.core.flags(down, other) {
-                    Some("start") => self.start(),
-                    Some("finish") => {
-                        // Control+Option: the agent should answer aloud.
-                        self.recording_speak = self
-                            .tap
-                            .as_ref()
-                            .is_some_and(|tap| tap._context.control.borrow().speak());
-                        self.finish()
+                Input::HotkeyAbort => {
+                    self.microphone_readiness.cancel();
+                    self.indicator.disarm();
+                }
+                Input::Hotkey(Command::Start) => {
+                    if self.core.flags(true, false).is_some() {
+                        self.start();
                     }
-                    Some("cancel") => {
-                        self.control.store(2, Ordering::Release);
-                        self.focus = None;
-                        self.show("Cancelled Control shortcut")
+                }
+                Input::Hotkey(Command::Finish) => {
+                    self.microphone_readiness.cancel();
+                    if self.core.flags(false, false).is_some() {
+                        self.finish();
                     }
-                    _ => {}
-                },
-                Input::Cancel => self.cancel(),
+                }
+                Input::Hotkey(Command::Cancel) => self.cancel(),
                 Input::TapDisabled => {
                     self.cancel();
                     if let Some(tap) = &self.tap {
@@ -2014,9 +2011,7 @@ impl Shell {
                 _ => {}
             }
         }
-        if self.core.phase == Phase::Recording && self.started.elapsed() >= Duration::from_secs(120)
-        {
-            self.core.stop();
+        if self.core.stop_if_overdue(self.started.elapsed()) {
             self.finish();
         }
         if self.core.phase == Phase::Processing
@@ -2046,11 +2041,6 @@ impl Shell {
                     }
                 }
                 CompletionEffect::Transcript(text) => {
-                    let text = if std::mem::take(&mut self.recording_speak) {
-                        crate::agent::speak_note(&text)
-                    } else {
-                        text
-                    };
                     let cleanup_suffix = match done.cleanup {
                         Some(crate::cleanup::Disposition::Fallback) => {
                             " · raw text; cleanup unavailable"
