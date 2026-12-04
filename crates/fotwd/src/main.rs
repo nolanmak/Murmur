@@ -247,6 +247,7 @@ async fn run_cli(args: Vec<String>) -> ExitCode {
                 args[1..].iter().filter(|a| !a.starts_with("--")).collect();
             let Some(id) = positional.first().map(|s| (*s).clone()) else {
                 eprintln!("usage: fotwd summarize <meeting-id> [dir] [--template <slug>]");
+                eprintln!("Retries summary generation only.");
                 return ExitCode::FAILURE;
             };
             let root = positional

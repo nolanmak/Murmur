@@ -81,6 +81,7 @@ async fn check_policy_change(destination: &'static str, restore: bool) {
                 provider: "fixture".into(),
                 model: "fixture".into(),
                 prompt_hash: "fixture".into(),
+                map_reduced: None,
                 body_md: "Keep the previous valid summary".into(),
                 coverage: None,
                 input_tokens: None,
@@ -150,6 +151,7 @@ impl fotw_summarize::HttpTransport for SteerDuringReply {
                             provider: fotw_store::AGENT_SESSION_PROVIDER.into(),
                             model: "claude-code".into(),
                             prompt_hash: String::new(),
+                            map_reduced: None,
                             body_md: "Steered in Talk".into(),
                             coverage: None,
                             input_tokens: None,
@@ -570,6 +572,7 @@ async fn an_unparseable_extraction_still_stores_a_summary_with_a_warning() {
         .current_summary(&id)
         .unwrap()
         .expect("the summary row was not written");
+    assert_eq!(stored.map_reduced, Some(false));
     assert!(
         stored.body_md.contains("Numbers were above target"),
         "Call A's prose did not reach the store: {}",
@@ -883,6 +886,7 @@ async fn meeting_edits_during_prose_fence_extraction_and_preserve_old_results() 
                     provider: "fixture".into(),
                     model: "fixture".into(),
                     prompt_hash: "fixture".into(),
+                    map_reduced: None,
                     body_md: "Previous valid summary".into(),
                     coverage: None,
                     input_tokens: None,

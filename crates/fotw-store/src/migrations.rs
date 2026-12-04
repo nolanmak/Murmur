@@ -15,7 +15,7 @@ use crate::key::DbKey;
 ///
 /// Bump this in the same commit that appends to [`migration_set`]; the two
 /// drifting apart is what [`crate::Db::open`]'s refusal is guarding against.
-pub const LATEST_SCHEMA_VERSION: usize = 16;
+pub const LATEST_SCHEMA_VERSION: usize = 17;
 
 /// Every migration, oldest first. Append only — a released migration is
 /// immutable, because editing one changes the schema of databases that already
@@ -82,6 +82,8 @@ fn migration_set(new_library: bool) -> Migrations<'static> {
             |tx| check_references(tx, &["summaries", "action_items"]),
         )
         .comment("summary template provenance from file slugs"),
+        M::up(include_str!("schema/0017_summary_map_reduce.sql"))
+            .comment("summary map-reduce provenance"),
     ])
 }
 
@@ -347,12 +349,12 @@ mod tests {
         };
         let before = schema_cookie(&conn);
 
-        super::migrate(&mut conn, None, None).unwrap();
+        super::amend_meetings_fts_update(&mut conn).unwrap();
         assert_eq!(super::user_version(&conn).unwrap(), 16);
         let amended = schema_cookie(&conn);
         assert!(amended > before);
 
-        super::migrate(&mut conn, None, None).unwrap();
+        super::amend_meetings_fts_update(&mut conn).unwrap();
         assert_eq!(schema_cookie(&conn), amended);
 
         // A shipped v16 writer can still update the same indexed row.
@@ -447,17 +449,17 @@ mod tests {
         .unwrap();
 
         super::migrate(&mut conn, None, None).unwrap();
-        let template_id: Option<String> = conn
+        let (template_id, map_reduced): (Option<String>, Option<bool>) = conn
             .query_row(
-                "SELECT s.template_id FROM summaries_fts
+                "SELECT s.template_id, s.map_reduced FROM summaries_fts
                  JOIN summaries s ON s.rowid = summaries_fts.rowid
                  JOIN action_items a ON a.summary_id = s.id
                  WHERE summaries_fts MATCH 'milestone' AND a.id = 'a1'",
                 [],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!(template_id, None);
+        assert_eq!((template_id, map_reduced), (None, None));
 
         conn.execute(
             "UPDATE summaries SET template_id = 'custom-planning' WHERE id = 's1'",
@@ -495,7 +497,7 @@ mod tests {
         );
 
         migrations.to_latest(&mut conn).unwrap();
-        assert_eq!(super::LATEST_SCHEMA_VERSION, 16);
+        assert_eq!(super::LATEST_SCHEMA_VERSION, 17);
 
         let (title, start, end): (String, Option<i64>, Option<i64>) = conn
             .query_row(

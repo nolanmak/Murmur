@@ -790,6 +790,7 @@ impl MeetingRepo<'_> {
                         provider: current.provider,
                         model: current.model,
                         prompt_hash: current.prompt_hash,
+                        map_reduced: current.map_reduced,
                         template_id: current.template_id,
                         transcript_id: current.transcript_id,
                         coverage: current.coverage,
@@ -887,8 +888,8 @@ fn append_summary(conn: &Transaction<'_>, meeting_id: &str, s: NewSummary) -> Re
                  id, meeting_id, version, template_id, transcript_id,
                  provider, model, prompt_hash, body_md, coverage,
                  input_tokens, output_tokens, cost_micros,
-                 is_current, created_at, origin_device_id
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14, ?15)",
+                 is_current, created_at, origin_device_id, map_reduced
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14, ?15, ?16)",
         params![
             id,
             meeting_id,
@@ -905,6 +906,7 @@ fn append_summary(conn: &Transaction<'_>, meeting_id: &str, s: NewSummary) -> Re
             s.cost_micros,
             now,
             s.origin_device_id,
+            s.map_reduced,
         ],
     )?;
 

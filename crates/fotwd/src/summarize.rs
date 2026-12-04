@@ -513,6 +513,7 @@ where
         provider: provider_name.to_owned(),
         model: recorded_model.clone(),
         prompt_hash: outcome.prompt_hash.clone(),
+        map_reduced: Some(outcome.map_reduced),
         body_md: markdown.clone(),
         coverage: Some(coverage),
         input_tokens: Some((outcome.usage_a.input_tokens + outcome.usage_b.input_tokens) as i64),
@@ -825,10 +826,8 @@ fn user_warnings(outcome: &SummaryOutcome) -> Vec<UserWarning> {
             // would fire on every run of a configuration this crate supports,
             // which is exactly the failure the cache miss it shipped alongside
             // was. It is also nothing the user can act on: they cannot make
-            // the meeting shorter after the fact. The fact itself is already
-            // carried as provenance on `SummaryOutcome::map_reduced`, beside
-            // the prompt hash, where a statement about *how* a summary was
-            // made belongs.
+            // the meeting shorter after the fact. The generation path is stored
+            // with the summary alongside the prompt hash.
             Warning::MapReduced { .. } => None,
             // A cost diagnostic. It says Call B paid full input price for a
             // prefix Call A had already cached — money, not meaning, and
