@@ -686,6 +686,49 @@ async fn a_legs_session_anchor_survives_a_reconnect() {
 }
 
 #[tokio::test]
+async fn a_stable_connection_refills_the_attempt_budget() {
+    let mock = MockDeepgram::builder()
+        .connection_modes(vec![
+            MockMode::DisconnectAfter(1),
+            MockMode::DisconnectAfter(2),
+        ])
+        .start()
+        .await;
+    let window = Duration::from_millis(250);
+    let (stream, mut events) = open(
+        config(&mock)
+            .with_keepalive(Duration::from_secs(30))
+            .with_backoff(BackoffPolicy {
+                max_attempts: 1,
+                window_ms: window.as_millis() as u64,
+                ..BackoffPolicy::fast()
+            }),
+    );
+
+    stream.write(&stamped_pcm(0, 20));
+    assert!(wait_until(TIMEOUT, || mock.connection(1).binary_frames == 1).await);
+    tokio::time::sleep(window).await;
+    stream.write(&stamped_pcm(20, 20));
+    assert!(wait_until(TIMEOUT, || mock.connection(2).binary_frames == 1).await);
+
+    stream.close().await.expect("close succeeds");
+    let collected = drain(&mut events).await;
+    assert_eq!(
+        states(&collected)
+            .iter()
+            .filter(|state| **state == StreamState::Reconnecting)
+            .count(),
+        2
+    );
+    assert!(
+        collected
+            .iter()
+            .filter_map(StreamEvent::error)
+            .all(|error| error.retryable)
+    );
+}
+
+#[tokio::test]
 async fn the_stream_gives_up_once_the_attempt_budget_is_spent() {
     // Every connection dies immediately, so the budget is the only thing that
     // ends the loop.
