@@ -1,11 +1,9 @@
 # `fotw-shell` — manual QA checklist
 
-Everything in this file is a property **no test in this repository proves**.
-GitHub's runners have no window server, no menu bar, no TCC database and no
-second application to steal focus from, so the AppKit layer
-(`src/platform/macos/`) has no behavioural coverage at all. What automation
-does cover is listed at the bottom, so the boundary is explicit rather than
-implied.
+Use this checklist to qualify the signed FlyOnTheWall app. Automated shell and
+bridge tests cover state transitions and commands. Owned AppKit fixtures
+exercise the indicator and consent controls in isolation. The signed-app
+checks require LaunchServices, macOS permissions, a browser and a desktop.
 
 Run this per release, on each supported macOS (14.4 / 15 / 26). Record
 pass/fail per cell. A failure in the **CON-02** section is a release blocker:
@@ -13,6 +11,25 @@ those are the cells where the recording indicator is absent or wrong, which is
 the requirement `docs/REQUIREMENTS.md` §11.2 makes P0 for legal reasons.
 
 ---
+
+## Signed-app integration (#124)
+
+Use the signed bundle under review and a disposable test library with a
+consenting test call. Set `APP` to the absolute bundle path. Verify it with
+`codesign --verify --deep --strict "$APP"`. Launch and reopen with
+`open -a "$APP"`. Record the build revision, macOS version, display layout
+and scaling, permission state, and pass/fail evidence for each case. Use
+timestamps and redact meeting content and dashboard handoff URLs.
+
+| Step | Expected | Result |
+|---|---|---|
+| Launch and reopen while idle, then repeat during a test recording. | The original process and menu item remain. Reopen opens the existing daemon's dashboard. The recording keeps its elapsed time and capture sources. Idle launch and model setup leave the microphone closed. | |
+| Try Start separately from the menu, global hotkey and dashboard in an all-party jurisdiction. Try with acknowledgement unchecked, then acknowledge. | All three require consent. Capture begins only after acknowledgement. | |
+| Repeat Start with a required permission denied in the test account's macOS privacy settings. | The failure names the missing permission and capture stays closed. Confirm that macOS attributes the permission prompt to FlyOnTheWall. | |
+| Open an old meeting during recording, then close the dashboard and browser. Stop from the pill and repeat using the menu. | Both controls remain usable. Elapsed time and source status stay visible. Finishing and save/failure reflect the daemon's acknowledgements. | |
+| Exercise reconnect and local fallback during a test recording. | The indicator identifies the affected source and the engine actually in use. Stop remains available during capture. | |
+| Change display scaling, then remove the display showing the pill during recording. Repeat the focus, fullscreen, Spaces and sharing checks below. | The pill fits on a remaining display and Stop stays accessible without activating the app. Record what the remote participant can see. | |
+| Quit during capture and during finishing. | Quit closes Start admission, stops capture and waits for the session to drain. A delayed or failed save remains visible with the appropriate recovery state. | |
 
 ## 0. Run the probe first
 
@@ -113,7 +130,7 @@ invisible or unnoticeable.
 | 2.3 | While recording, open Mission Control. | The pill does not fly away with the windows (`Stationary`). | |
 | 2.4 | Record with an external monitor attached, then close the lid. | The pill reappears on the remaining screen. Note where it lands. | |
 | 2.5 | Record for 65 minutes. | Elapsed reads `1:05:xx`, not `65:xx`, and does not jitter in width. | |
-| 2.6 | Speak, then go silent for 30 s. | The level meter moves with speech and empties in silence. | |
+| 2.6 | Speak, then go silent for 30 s. | When measured level is available, the meter moves with speech and empties in silence. With an unknown level, the pill omits the meter. | |
 | 2.7 | Sleep the Mac mid-recording, wake it. | Elapsed has not gone backwards or reset. | |
 | 2.8 | Sanity: read `menu bar` and `pill` simultaneously. | Both show the same elapsed time. | |
 
@@ -160,7 +177,7 @@ one, so this section is checking the OS side rather than our side.
 |---|---|---|---|
 | 5.1 | Fresh user account, first launch. | **No** Accessibility permission prompt appears, ever. | |
 | 5.2 | Confirm System Settings → Privacy & Security → Accessibility. | FlyOnTheWall is **not** listed. | |
-| 5.3 | Press ⇧⌘R with Zoom focused. | Recording starts. Focus stays in Zoom. | |
+| 5.3 | Press ⇧⌘R with Zoom focused. | The consent prompt appears. Focus stays in Zoom. Complete consent before testing Stop. | |
 | 5.4 | Press ⇧⌘R again. | Recording stops. | |
 | 5.5 | Press and hold ⇧⌘R for two seconds. | Recording toggles **once**, not repeatedly (we act on `Pressed` only, but key repeat is worth confirming). | |
 | 5.6 | Launch while another app already owns ⇧⌘R. | Startup fails with a message naming the chord, rather than starting with a dead hotkey. | |
@@ -226,18 +243,15 @@ returns the desktop behind it. To photograph the panel for a bug report, flip
 | 6b.1 | Join a Zoom call. | The prompt appears once, naming Zoom and the evidence, with Start / Not now / Never for this app. | |
 | 6b.2 | Leave Zoom running and idle for an hour. | **No prompt at any point.** This is the one that decides whether the consent surface keeps its meaning. | |
 | 6b.3 | Dismiss with "Not now", stay in the call. | No second prompt for ten minutes. | |
-| 6b.4 | "Never for this app", then join another call in the same app. | No prompt, ever, until the suppression is cleared in settings. | |
+| 6b.4 | "Never for this app", then join another call in the same app. | No prompt for that app, including after restart. Manual Start remains available. | |
 | 6b.5 | With the home jurisdiction set to an all-party state, press Start without ticking the acknowledgement. | Nothing starts, and the prompt stays up. The state machine enforces it, the panel greys the button out, and §0 checks both — confirm by eye that the checkbox and the warning are legible. | |
 | 6b.6 | Join a call wearing AirPods. | Record what happens. The mic-hot conjunct is expected to be unreliable on Bluetooth (issue #22) and the calendar fallback needs EventKit (MTG-01), so **no prompt is the expected outcome today**. | |
 | 6b.7 | While the prompt is up, type into the meeting app. | Keystrokes keep landing there. Click the prompt's background, then type again — still there. The panel is non-activating and every label is non-selectable, both of which have to hold for this. | |
 | 6b.8 | Arm the prompt with the meeting window full-screened. | The prompt is on top of it (`NSStatusWindowLevel`). | |
 | 6b.9 | Tick the box, then let the call end so the detector clears the prompt. Re-join. | The new prompt's box is **unticked**. An acknowledgement is about one call and the people on it. | |
 
-**Nothing launches this shell yet.** `fotw_shell::run` has no caller in the
-product: `fotwd` has no `shell` subcommand, so the panel is reachable today
-only through `prompt_preview`. Wiring the daemon's `Detector` into
-`ShellHost::poll_detection` is what turns 6b.1–6b.9 into things a user can
-reach.
+Run 6b.1–6b.9 from the signed app. The daemon's read-only detector feeds the
+native consent prompt, and per-app Never persists across launches.
 
 ## 6c. Calendar naming (#295)
 
@@ -294,6 +308,10 @@ For contrast, so nobody re-tests these by hand or assumes the reverse:
   including that a detection reaching the host asks it to do *nothing*.
 - **Menu-bar icon distinctness** — `tests/tray_icon_raster.rs`, on the
   rasteriser rather than on an asset file.
+- **Display placement** — the indicator placement regression failed with
+  one-time positioning and passes with recovery on subsequent frames. The
+  owned `indicator_frames` fixture also displaces its panel before checking
+  the recovered view. Run it in a desktop session.
 - **Four AppKit constants** — `src/platform/macos/pill.rs` unit tests pin the
   non-activating bit, `NSStatusWindowLevel` (not floating), the four collection
   behaviour bits, and `NSWindowSharingType::None`. These prove the *values*,
