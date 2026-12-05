@@ -14,6 +14,7 @@ use std::collections::VecDeque;
 // Existing owner-side reference wait also bounds capacity deferral, even if
 // capture stops supplying new samples before the waiting-sample cap is reached.
 const MAX_OWNER_WAIT_MS: u64 = 200;
+const MAX_RENDER_CHUNK_SAMPLES: usize = 48000;
 
 struct Pending {
     start: u64,
@@ -27,11 +28,6 @@ struct NativeMono {
 }
 impl NativeMono {
     fn push(&mut self, start: u64, input: &[f32]) -> Option<(u64, Vec<f32>)> {
-        if input.len() > 48000 || input.iter().any(|s| !s.is_finite()) {
-            self.partial.clear();
-            self.next = None;
-            return None;
-        }
         if self.next.is_some_and(|next| next != start) {
             self.partial.clear();
         }
@@ -183,12 +179,27 @@ impl Coordinator {
         out: &mut Vec<Output>,
     ) -> Result<(), String> {
         self.advance(now)?;
-        if let Some((start, mono)) = self.mono.push(accepted_start, pcm)
-            && !mono.is_empty()
-            && let Some(native) =
+        if accepted_start.checked_add(pcm.len() as u64).is_none()
+            || pcm.iter().any(|sample| !sample.is_finite())
+        {
+            self.mono.partial.clear();
+            self.mono.next = None;
+            return self.poll(now, out);
+        }
+        // Bound downmix scratch independently of the size of the capture drain.
+        let mut offset = accepted_start;
+        for chunk in pcm.chunks(MAX_RENDER_CHUNK_SAMPLES) {
+            let downmixed = self.mono.push(offset, chunk);
+            offset += chunk.len() as u64;
+            let Some((start, mono)) = downmixed else {
+                continue;
+            };
+            let Some(native) =
                 self.render
                     .native_start(start, mono.len() * self.mono.channels, now)
-        {
+            else {
+                continue;
+            };
             for (i, chunk) in mono.chunks(self.config.render_rate_hz as usize).enumerate() {
                 let start = fotw_pipeline::reference_resample::NativeFrame(
                     native
@@ -857,6 +868,37 @@ mod tests {
         assert_eq!(last.start_sample, 2509);
         assert_eq!(last.epoch, 2);
         assert_eq!(last.samples, [0.23; 19]);
+    }
+
+    #[test]
+    fn large_stereo_render_callback_retains_bounded_reference_history() {
+        let (worker, mut reference) = config();
+        reference.render_rate_hz = 48000;
+        let mut owner = Coordinator::new(
+            Subtract {
+                render: Vec::new(),
+                calls: Arc::new(AtomicUsize::new(0)),
+            },
+            worker,
+            reference,
+            (2, 1),
+            2192,
+        )
+        .unwrap();
+        let mut observation = observation(0);
+        observation.sample_count = 96000;
+        let now = observation.host_ns;
+        let mut output = Vec::new();
+        owner.observe_render(observation, now, &mut output).unwrap();
+
+        let pcm: Vec<_> = [0.125, 0.375].into_iter().cycle().take(96000).collect();
+        owner.append_render(0, &pcm, now, &mut output).unwrap();
+
+        assert_eq!(owner.reference.retained_frames(), reference.capacity_frames);
+        assert_eq!(owner.mono.next, Some(96000));
+        assert!(owner.mono.partial.is_empty());
+        assert!(pcm.chunks_exact(2).all(|frame| frame == [0.125, 0.375]));
+        assert!(output.is_empty());
     }
 
     #[test]
