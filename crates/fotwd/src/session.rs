@@ -3624,6 +3624,8 @@ fn pump_drain(
     // Arm the deadline on the pass that first sees the latch. Check the
     // latch even when a tap keeps the rings busy after Stop (#85).
     let mut drain_by: Option<Instant> = None;
+    let mut system_stop_gaps = [None, None];
+    let mut mic_stop_gaps = [None, None];
     let mut abandoned = LegSamples::default();
 
     loop {
@@ -3635,30 +3637,11 @@ fn pump_drain(
             // seen, and only once: every later pass has `drain_by == Some`, so
             // a now-tapless supervisor is never asked to rebuild below.
             if let Some(sup) = supervision.as_mut() {
-                let startup_gap = sup.mic.as_ref().and_then(|m| {
-                    m.supervisor.pending_startup_gap().map(|mut gap| {
-                        gap.start_ns = gap
-                            .start_ns
-                            .max(m.startup_padded_until.unwrap_or(sup.epoch_ns));
-                        gap
-                    })
-                });
-                sup.stop_capture();
-                if let (Some(gap), Some(meta)) = (startup_gap, sup.mic.as_ref()) {
-                    apply_leg_gap(
-                        &mut wal,
-                        LegChannel::Mic,
-                        "mic",
-                        &gap,
-                        meta.wal_format,
-                        sup.epoch_ns,
-                        &mut scratch,
-                        &mut |wal, pcm, native| {
-                            mic_written += pcm.len() as u64;
-                            transcription.feed_archived(wal, LegChannel::Mic, pcm, native)
-                        },
-                    )?;
+                system_stop_gaps = sup.system.supervisor.pending_recovery_gaps();
+                if let Some(mic) = &sup.mic {
+                    mic_stop_gaps = mic.supervisor.pending_recovery_gaps();
                 }
+                sup.stop_capture();
             }
         }
 
@@ -3869,15 +3852,37 @@ fn pump_drain(
     }
 
     if let Some(sup) = supervision.as_mut() {
-        let tail = sup.system.converter.finish();
-        wal.write_system(&tail).map_err(|e| e.to_string())?;
-        sys_written += tail.len() as u64;
-        transcription.feed_archived(&mut wal, LegChannel::System, &tail, None)?;
-        if let Some(mic) = sup.mic.as_mut() {
-            let tail = mic.converter.finish();
-            wal.write_mic(&tail).map_err(|e| e.to_string())?;
-            mic_written += tail.len() as u64;
-            transcription.feed_archived(&mut wal, LegChannel::Mic, &tail, None)?;
+        for (meta, gaps, written) in
+            std::iter::once((&mut sup.system, system_stop_gaps, &mut sys_written)).chain(
+                sup.mic
+                    .as_mut()
+                    .map(|mic| (mic, mic_stop_gaps, &mut mic_written)),
+            )
+        {
+            let tail = meta.converter.finish();
+            meta.channel
+                .write(&mut wal, &tail)
+                .map_err(|e| e.to_string())?;
+            *written += tail.len() as u64;
+            transcription.feed_archived(&mut wal, meta.channel, &tail, None)?;
+            for mut gap in gaps.into_iter().flatten() {
+                if let Some(until) = meta.startup_padded_until {
+                    gap.start_ns = gap.start_ns.max(until);
+                }
+                apply_leg_gap(
+                    &mut wal,
+                    meta.channel,
+                    meta.label,
+                    &gap,
+                    meta.wal_format,
+                    sup.epoch_ns,
+                    &mut scratch,
+                    &mut |wal, pcm, native| {
+                        *written += pcm.len() as u64;
+                        transcription.feed_archived(wal, meta.channel, pcm, native)
+                    },
+                )?;
+            }
         }
     }
     transcription.finish()?;
@@ -5497,6 +5502,107 @@ mod supervised_recovery_tests {
             activity,
             counters,
         )
+    }
+
+    #[test]
+    fn stop_during_recovery_preserves_the_unfinished_outage_after_buffered_audio() {
+        let root = tempfile::tempdir().unwrap();
+        let clock = ManualClock::new();
+        let archive = TrackFormat::new(16_000, 1);
+        let format = StreamFormat::new(16_000, 1, SampleFormat::F32);
+        let (mut system, _, _, _) = fake_leg(
+            "system",
+            LegChannel::System,
+            TapId::system_default(),
+            archive,
+            &clock,
+        );
+        system.supervisor.stop().unwrap();
+        let (mut producer, consumer) = AudioRing::with_capacity_frames(32_000);
+        producer.push_complete_block(&vec![0.25; 16_000]);
+        let slot = ProducerSlot::holding(producer);
+        let mut opens = 0;
+        let activity = system.activity.clone();
+        let capture_slot = slot.clone();
+        system.supervisor = CaptureSupervisor::new(
+            SupervisorConfig::default(),
+            clock.clone(),
+            move || {
+                opens += 1;
+                if opens == 1 {
+                    Ok(Box::new(FakeTap::new(TapId::system_default(), format)))
+                } else {
+                    Err(TapError::platform("fixture replacement unavailable"))
+                }
+            },
+            move || capture_slot.sink(activity.clone(), LegCounters::default(), 1),
+        );
+        system.supervisor.start().unwrap();
+        system.slot = slot;
+        system
+            .supervisor
+            .poll(system.activity.snapshot(), &OutputActivity::Unknown);
+        clock.advance(Duration::from_secs(1));
+        system.activity.record(1, false);
+        system
+            .supervisor
+            .poll(system.activity.snapshot(), &OutputActivity::Unknown);
+        clock.advance(Duration::from_secs(6));
+        system
+            .supervisor
+            .poll(system.activity.snapshot(), &OutputActivity::Unknown);
+        clock.advance(Duration::from_secs(2));
+
+        let (mic, _, _, _) = fake_leg(
+            "mic",
+            LegChannel::Mic,
+            TapId::mic("default"),
+            archive,
+            &clock,
+        );
+        let (mut mic_producer, mic_consumer) = AudioRing::with_capacity_frames(9 * 16_000);
+        mic_producer.push_complete_block(&vec![0.5; 9 * 16_000]);
+        let wal = SessionWal::create_with_formats(root.path(), archive, Some(archive)).unwrap();
+        let dir = wal.dir().to_owned();
+        pump_drain(
+            wal,
+            consumer,
+            mic_consumer,
+            format,
+            Some(format),
+            SttFeeds::default(),
+            PumpStop {
+                capture: None,
+                stopped: &AtomicBool::new(true),
+                drain: GENEROUS_DRAIN,
+            },
+            Some(Supervision {
+                plat: Arc::new(MockPlatform::macos_taps()),
+                epoch_ns: 0,
+                system,
+                mic: Some(mic),
+                interval: SUPERVISE_INTERVAL,
+                last: Instant::now(),
+            }),
+        )
+        .unwrap();
+
+        let pcm = std::fs::read(dir.join("system.pcm")).unwrap();
+        assert_eq!(pcm.len(), 9 * 16_000 * 2);
+        assert!(pcm[..32_000].chunks_exact(2).all(|s| s != [0, 0]));
+        assert!(pcm[32_000..].iter().all(|&s| s == 0));
+        let mic_pcm = std::fs::read(dir.join("mic.pcm")).unwrap();
+        assert_eq!(mic_pcm.len(), pcm.len());
+        assert!(mic_pcm.chunks_exact(2).all(|s| s != [0, 0]));
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["gaps"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            manifest["gaps"][0]["reason"],
+            "system: tap-stall-no-buffers"
+        );
+        assert_eq!(manifest["gaps"][0]["start_ms"], 1000);
+        assert_eq!(manifest["gaps"][0]["end_ms"], 9000);
     }
 
     /// Issue #82 at the daemon layer: a stalled leg is rebuilt and its gap is

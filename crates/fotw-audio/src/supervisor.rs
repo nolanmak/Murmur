@@ -987,16 +987,27 @@ impl CaptureSupervisor {
     /// optional source's timeline. The snapshot does not schedule recovery.
     #[must_use]
     pub fn pending_startup_gap(&self) -> Option<CaptureGap> {
+        self.pending_recovery_gaps()[1].filter(|gap| gap.reason == GapReason::InitiallyUnavailable)
+    }
+
+    /// Snapshot the current recovery's silent and unwritten intervals, in
+    /// recording order. Take this before stopping and apply it after draining
+    /// the retiring generation. This does not schedule another attempt.
+    #[must_use]
+    pub fn pending_recovery_gaps(&self) -> [Option<CaptureGap>; 2] {
         let recovery = match &self.state {
             State::Recovering(recovery) | State::Abandoned(recovery) => recovery,
-            _ => return None,
+            _ => return [None, None],
         };
-        (recovery.reason == GapReason::InitiallyUnavailable).then(|| CaptureGap {
-            start_ns: recovery.unwritten_start_ns,
-            end_ns: self.clock.now_ns(),
-            kind: GapKind::Unwritten,
-            reason: recovery.reason,
-        })
+        [
+            recovery.silent_gap,
+            Some(CaptureGap {
+                start_ns: recovery.unwritten_start_ns,
+                end_ns: self.clock.now_ns(),
+                kind: GapKind::Unwritten,
+                reason: recovery.reason,
+            }),
+        ]
     }
 
     /// Queue an explicit user retry after exhaustion. No device work happens
@@ -1070,7 +1081,7 @@ impl CaptureSupervisor {
             }
             State::Recovering(recovery) => {
                 if now >= recovery.next_attempt_ns {
-                    self.attempt_rebuild(now, recovery)
+                    self.attempt_rebuild(recovery)
                 } else {
                     self.state = State::Recovering(recovery);
                     PollOutcome::Waiting
@@ -1322,21 +1333,25 @@ impl CaptureSupervisor {
             self.state = State::Recovering(recovery);
             PollOutcome::Waiting
         } else {
-            self.attempt_rebuild(now, recovery)
+            self.attempt_rebuild(recovery)
         }
     }
 
-    fn attempt_rebuild(&mut self, now: u64, mut recovery: Recovery) -> PollOutcome {
+    fn attempt_rebuild(&mut self, mut recovery: Recovery) -> PollOutcome {
         self.episode_attempts = self.episode_attempts.saturating_add(1);
         recovery.attempt = self.episode_attempts;
-        self.last_attempt_ns = Some(now);
+        self.last_attempt_ns = Some(self.clock.now_ns());
 
         let started = (self.open)().and_then(|mut tap| {
+            // Start can synchronously deliver the replacement's first PCM.
+            // Opening the tap cannot, so that time belongs to the outage.
+            let start_ns = self.clock.now_ns();
             let format = self.start_observed(&mut *tap)?;
-            Ok((tap, format))
+            Ok((tap, format, start_ns))
         });
+        let now = self.clock.now_ns();
 
-        let (tap, format) = match started {
+        let (tap, format, start_ns) = match started {
             Ok(pair) => pair,
             Err(e) => {
                 self.remember_cleanup(&e);
@@ -1371,7 +1386,7 @@ impl CaptureSupervisor {
         }
         gaps.push(CaptureGap {
             start_ns: recovery.unwritten_start_ns,
-            end_ns: now,
+            end_ns: start_ns,
             kind: GapKind::Unwritten,
             reason: recovery.reason,
         });
