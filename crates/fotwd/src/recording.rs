@@ -1035,9 +1035,22 @@ impl RecorderControl for DaemonRecorder {
     }
 
     fn stop(&self) -> Result<RecordingStatus, RecorderError> {
-        let mut slot = self.live.lock().unwrap_or_else(|e| e.into_inner());
-        let live = slot.as_mut().ok_or(RecorderError::NotRecording)?;
-        Ok(stop_live(live))
+        let (outcome, session_id) = {
+            let mut slot = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            match slot.as_mut() {
+                Some(live) => (Ok(stop_live(live)), live.ready.session_id()),
+                None => (Err(RecorderError::NotRecording), None),
+            }
+        };
+        // Issue Stop before writing the audit event so the sink cannot
+        // delay signalling capture or hold the recorder slot during I/O.
+        if let Err(e) = AuditLog::at(&self.root).record(AuditKind::WebStopRequested {
+            active: outcome.is_ok(),
+            session_id,
+        }) {
+            diag!("  ! could not audit web Stop request: {e}");
+        }
+        outcome
     }
 
     fn retry_capture(

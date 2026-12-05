@@ -1091,6 +1091,7 @@ let recordingSince = null;
 let autoStopAt = null;
 let clockTimer = null;
 let finishingTimer = null;
+let recordingLeaveWarning = false;
 // How long the last meeting ran. Kept after the state falls back to idle: the
 // clock used to go from ticking to gone, so the one number a user wants at the
 // end — how long that was — was the one they never saw.
@@ -1175,6 +1176,23 @@ function showRecordingControls(visible) {
   }
 }
 
+function captureMayContinue() {
+  return recState === "preparing" || recState === "starting" || recState === "recording";
+}
+
+function warnBeforeLeavingRecording(event) {
+  event.preventDefault();
+  event.returnValue = true;
+}
+
+function syncRecordingLeaveWarning() {
+  const warn = captureMayContinue() || (recState === "idle" && captureStartPending);
+  if (warn === recordingLeaveWarning) return;
+  recordingLeaveWarning = warn;
+  if (warn) window.addEventListener("beforeunload", warnBeforeLeavingRecording);
+  else window.removeEventListener("beforeunload", warnBeforeLeavingRecording);
+}
+
 // The one place the button's label and enabled state are decided, so the
 // consent handler cannot contradict the poll.
 //
@@ -1183,6 +1201,7 @@ function showRecordingControls(visible) {
 // re-enable a button with nothing to do, and Stop must never be gated on the
 // box, because a user who cannot stop a recording is the worse failure.
 function paintRecordButton() {
+  syncRecordingLeaveWarning();
   if (captureStopPending) { el.record.disabled = true; return; }
   el.record.textContent = recState === "starting" ? (preparationCancelRequested ? "Stopping…" : "Stop")
     : recState === "preparing" ? (preparationCancelRequested ? "Cancelling…" : "Cancel")
@@ -1631,7 +1650,8 @@ function liveIsShowing() {
 
 async function onRecord() {
   if (recState === "finishing" || captureStopPending || ((recState === "preparing" || recState === "starting") && preparationCancelRequested)) return;
-  const stopping = recState === "recording" || recState === "preparing" || recState === "starting";
+  const stopping = captureMayContinue();
+  const unconfirmedStop = "Could not confirm Stop. Audio may still be recording.";
   const path = stopping ? "/api/recording/stop" : "/api/recording/start?ack=all-party";
   const action = ++recordingAction;
   el.record.disabled = true;
@@ -1652,7 +1672,9 @@ async function onRecord() {
     // A delayed Start answer must never undo Cancel or restore its clock.
     if (action !== recordingAction) return;
     renderRecording(body);
-    if (body.error === "consent_required") {
+    if (stopping && captureMayContinue() && !preparationCancelRequested) {
+      say(unconfirmedStop + (body.error ? " The recorder said: " + body.error : ""));
+    } else if (body.error === "consent_required") {
       say("Tick the box first: everyone on the call has to have consented.");
     } else if (body.error) {
       say("The recorder said: " + body.error);
@@ -1673,7 +1695,7 @@ async function onRecord() {
     if (action !== recordingAction) return;
     noteClock?.retry();
     pollRecording();
-    say("Could not reach the recorder.");
+    say(stopping && captureMayContinue() ? unconfirmedStop : "Could not reach the recorder.");
     paintRecordButton();
   } finally {
     if (action === recordingAction) {
@@ -1681,7 +1703,7 @@ async function onRecord() {
       captureStopPending = false;
       captureStartPending = false;
       paintRecordButton();
-      if (stopped && (recState === "recording" || recState === "preparing" || recState === "starting")) pollRecording();
+      if (stopped && captureMayContinue()) pollRecording();
     }
   }
 }
