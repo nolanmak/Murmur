@@ -123,6 +123,7 @@ just ci                           # core checks for your platform and the standa
 ```
 
 See [Building and testing](CONTRIBUTING.md#building-and-testing) for the local recipes and additional hosted checks.
+For the optional bundled WebRTC comparison, see [native AEC build prerequisites](tools/aec-eval/README.md#optional-native-webrtc-comparison).
 
 ## First run
 

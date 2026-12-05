@@ -74,7 +74,8 @@ jobs:
 
   aec-native:
     if: github.event_name != 'schedule'
-    timeout-minutes: 20
+    # A cold run builds the bundled C++ code for both debug and release.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -93,6 +94,8 @@ jobs:
           key: native-webrtc
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libclang-dev libssl-dev pkg-config
+      - if: runner.os == 'macOS'
+        run: command -v pkg-config || brew install pkg-config
       - name: Provision isolated native build tools
         shell: bash
         run: |
@@ -105,13 +108,33 @@ jobs:
           exec "$RUNNER_TEMP/aec-build-tools/bin/ninja" -j3 "$@"
           SH
           chmod +x "$RUNNER_TEMP/aec-build-bin/ninja"
+          cat > "$RUNNER_TEMP/aec-build-bin/meson" <<'SH'
+          #!/bin/sh
+          exec "$RUNNER_TEMP/aec-build-tools/bin/meson" "$@" --wrap-mode=nodownload
+          SH
+          chmod +x "$RUNNER_TEMP/aec-build-bin/meson"
           echo "$RUNNER_TEMP/aec-build-tools/bin" >> "$GITHUB_PATH"
           echo "$RUNNER_TEMP/aec-build-bin" >> "$GITHUB_PATH"
+      - name: Stage pinned Abseil sources before Cargo
+        shell: bash
+        run: |
+          cache="$RUNNER_TEMP/aec-meson-packagecache"
+          mkdir -p "$cache"
+          cd "$cache"
+          # Filenames and hashes come from the 2.1.0 binding's Abseil wrap.
+          curl --fail --location --output abseil-cpp-20240722.0.tar.gz https://github.com/abseil/abseil-cpp/releases/download/20240722.0/abseil-cpp-20240722.0.tar.gz
+          curl --fail --location --output abseil-cpp_20240722.0-3_patch.zip https://wrapdb.mesonbuild.com/v2/abseil-cpp_20240722.0-3/get_patch
+          shasum -a 256 -c <<'SHA256'
+          f50e5ac311a81382da7fa75b97310e4b9006474f9560ac46f54a9967f07d4ae3  abseil-cpp-20240722.0.tar.gz
+          12dd8df1488a314c53e3751abd2750cf233b830651d168b6a9f15e7d0cf71f7b  abseil-cpp_20240722.0-3_patch.zip
+          SHA256
+          echo "MESON_PACKAGE_CACHE_DIR=$cache" >> "$GITHUB_ENV"
       # Public C++ dependencies only; generated audio, no model or provider.
       - name: Check and measure native comparison
         shell: bash
         run: |
           export PATH="$RUNNER_TEMP/aec-build-bin:$PATH"
+          bash tools/aec-eval/check-native-build.sh
           cargo clippy --manifest-path tools/aec-eval/Cargo.toml --locked --all-features --all-targets
           cargo test --manifest-path tools/aec-eval/Cargo.toml --locked --all-features
           cargo run --release --manifest-path tools/aec-eval/Cargo.toml --locked --features native-webrtc

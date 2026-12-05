@@ -1,5 +1,6 @@
 //! Single-use capture admission for a backend already moved off the caller.
 use super::Coordinator;
+use super::coordinator::FRAME_SAMPLES;
 use crate::failover::processing::Descriptor;
 use fotw_pipeline::{
     aec::Backend,
@@ -36,8 +37,10 @@ impl Processing {
         descriptor: Descriptor,
     ) -> Result<Self, String> {
         descriptor.validate().map_err(|e| e.to_string())?;
-        if config.block_samples < 160 {
-            return Err("processing block must hold at least 160 samples".into());
+        if config.block_samples < FRAME_SAMPLES {
+            return Err(format!(
+                "processing block must hold at least {FRAME_SAMPLES} samples"
+            ));
         }
         let worker =
             Worker::new(backend, config, 0, 0).map_err(|_| "invalid AEC worker configuration")?;
