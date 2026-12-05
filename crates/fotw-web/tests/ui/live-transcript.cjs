@@ -20,10 +20,18 @@ function harness(notes) {
   const nodes=new Map(['list','detail','status','record','live','elapsed','consent','consent-label','recording','recording-limit','return-live','capture-health','speech-health'].map(id=>{let n=root.appendChild(new Element('div'));n.id=id;return [id,n];}));
   const all=(n=root)=>[n,...n.children.flatMap(all)];
   const document={createElement:t=>new Element(t),getElementById:id=>all().find(n=>n.id===id)||null};
-  const ctx=vm.createContext({FOTWNotes:notes,document,Date,Intl,Set,Map,URLSearchParams,window:{location:{search:''}},localStorage:{getItem:()=>null},setInterval:()=>1,clearInterval(){},setTimeout(){},XMLSerializer:class {serializeToString(n){return n.textContent;}}});
+  const windowEvents = new Map();
+  const window = {
+    location: {search:''},
+    addEventListener(name, listener) { windowEvents.set(name, listener); },
+    removeEventListener(name, listener) {
+      if (windowEvents.get(name) === listener) windowEvents.delete(name);
+    },
+  };
+  const ctx=vm.createContext({FOTWNotes:notes,document,Date,Intl,Set,Map,URLSearchParams,window,localStorage:{getItem:()=>null},setInterval:()=>1,clearInterval(){},setTimeout(){},XMLSerializer:class {serializeToString(n){return n.textContent;}}});
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../../ui/app.js'),'utf8'),ctx);
   const run=s=>vm.runInContext(s,ctx);
-  return {ctx,run,document,nodes,all,old(n=2){let detail=nodes.get('detail');while(detail.firstChild)detail.removeChild(detail.firstChild);let body=detail.appendChild(new Element('div'));body.id='segments';for(let i=0;i<n;i++){let row=body.appendChild(new Element('p'));row.textContent='old '+i;}return body;}};
+  return {ctx,run,document,nodes,all,windowEvents,old(n=2){let detail=nodes.get('detail');while(detail.firstChild)detail.removeChild(detail.firstChild);let body=detail.appendChild(new Element('div'));body.id='segments';for(let i=0;i<n;i++){let row=body.appendChild(new Element('p'));row.textContent='old '+i;}return body;}};
 }
 const d=(idx,start_ms,text='words',channel='system',meeting_id='B')=>({idx,start_ms,end_ms:start_ms+1000,text,channel,meeting_id,is_final:true});
 function start(h,id='B'){h.ctx.renderRecording({state:'recording',session_id:id,started_at_ms:1000});h.ctx.showLive();}
@@ -591,4 +599,60 @@ test('saved capture diagnostics name the affected leg and render as text',()=>{
  assert.match(pane.textContent,/capture \(mic\): the device stalled/);
  assert.match(pane.textContent,/capture \(system\): 42 samples dropped <img src=x>/);
  assert.equal(h.all(pane).some(n=>n.tagName==='img'),false);
+});
+
+test('leaving warns while capture is active, including while awaiting Stop confirmation', async () => {
+  const h = harness();
+  assert.equal(h.windowEvents.has('beforeunload'), false);
+  start(h);
+  let confirmStop;
+  const requests = [];
+  h.ctx.api = path => {
+    requests.push(path);
+    return new Promise(resolve => { confirmStop = resolve; });
+  };
+  const pending = h.ctx.onRecord();
+  const event = new Event('beforeunload', {cancelable:true});
+  h.windowEvents.get('beforeunload')?.(event);
+  assert.equal(event.defaultPrevented, true);
+  assert.deepEqual(requests, ['/api/recording/stop']);
+  confirmStop({state:'finishing', session_id:'B'});
+  await pending;
+  assert.equal(h.windowEvents.has('beforeunload'), false);
+});
+
+test('a failed Stop leaves an explicit warning and keeps Stop available', async () => {
+  const h = harness();
+  start(h);
+  h.ctx.api = async () => { throw new Error('connection lost'); };
+  await h.ctx.onRecord();
+  assert.match(h.nodes.get('status').textContent, /Could not confirm.*still be recording/);
+  assert.equal(h.nodes.get('record').disabled, false);
+  assert.equal(h.windowEvents.has('beforeunload'), true);
+  h.ctx.refreshLibrary = () => {};
+  h.ctx.renderRecording({state:'idle'});
+  assert.equal(h.windowEvents.has('beforeunload'), false);
+});
+
+test('a Stop response that still reports recording keeps the leave warning armed', async () => {
+  const h = harness();
+  start(h);
+  h.ctx.api = async () => ({state:'recording', session_id:'B', started_at_ms:1000});
+  await h.ctx.onRecord();
+  assert.match(h.nodes.get('status').textContent, /Could not confirm.*still be recording/);
+  assert.equal(h.nodes.get('record').disabled, false);
+  assert.equal(h.windowEvents.has('beforeunload'), true);
+});
+
+test('leaving warns during pending Start and clears when Start is refused', async () => {
+  const h = harness();
+  let reply;
+  h.ctx.api = () => new Promise(resolve => { reply = resolve; });
+  const pending = h.ctx.onRecord();
+  assert.equal(h.windowEvents.has('beforeunload'), true);
+  h.ctx.renderRecording({state:'starting'});
+  assert.equal(h.windowEvents.has('beforeunload'), true);
+  reply({state:'idle', error:'consent_required'});
+  await pending;
+  assert.equal(h.windowEvents.has('beforeunload'), false);
 });

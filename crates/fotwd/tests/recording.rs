@@ -232,6 +232,14 @@ async fn stopping_when_idle_says_so() {
     let root = root_dir.path();
     let rec = recorder(&root.join("sessions"), Arc::new(AtomicU64::new(0)));
     assert!(matches!(rec.stop(), Err(RecorderError::NotRecording)));
+    let log = fotwd::audit::AuditLog::at(&root.join("sessions"))
+        .read()
+        .unwrap();
+    let event =
+        serde_json::to_value(log.first().expect("idle Stop request must be audited")).unwrap();
+    assert_eq!(event["event"], "web_stop_requested");
+    assert_eq!(event["active"], false);
+    assert!(event["session_id"].is_null());
 }
 
 /// Stop trips the finishing signal, the slot frees when capture is safe, and
@@ -244,10 +252,23 @@ async fn a_stopped_session_finishes_and_frees_the_slot() {
     let finished = Arc::new(AtomicU64::new(0));
     let rec = recorder(&root.join("sessions"), Arc::clone(&finished));
 
-    rec.start().expect("start");
+    let started = rec.start().expect("start");
     assert!(until(|| rec.status().state == RecordingState::Recording).await);
 
     let stopping = rec.stop().expect("stop");
+    let log = fotwd::audit::AuditLog::at(&root.join("sessions"))
+        .read()
+        .unwrap();
+    let event = log
+        .iter()
+        .map(|event| serde_json::to_value(event).unwrap())
+        .find(|event| event["event"] == "web_stop_requested")
+        .expect("Stop requests reaching the recorder must leave an audit entry");
+    assert_eq!(event["active"], true);
+    assert_eq!(
+        event["session_id"].as_str().expect("audited session ID"),
+        started.session_id.as_deref().expect("started session ID")
+    );
     assert_eq!(
         stopping.state,
         RecordingState::Finishing,

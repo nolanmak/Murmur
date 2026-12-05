@@ -441,7 +441,19 @@ async fn dashboard_start_is_visible_without_a_native_start_or_speculative_clock(
     })
     .await;
     assert!(start.await.unwrap().is_ok());
-    host.on_event(SurfaceEvent::Stop, Monotonic::from_secs(800));
+    until(|| {
+        host.tick(Monotonic::from_secs(800));
+        host.view().tray.state == fotw_shell::TrayState::Recording
+    })
+    .await;
+    let view = host.view();
+    assert!(view.tray.title.unwrap().starts_with("Recording"));
+    assert!(view.pill.unwrap().stop_enabled);
+    assert!(view.menu.record.enabled);
+    host.on_event(
+        SurfaceEvent::Menu(fotw_shell::MenuAction::ToggleRecording),
+        Monotonic::from_secs(800),
+    );
     until(|| {
         host.tick(Monotonic::from_secs(800));
         rec.status().state == RecordingState::Idle
