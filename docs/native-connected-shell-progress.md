@@ -151,7 +151,6 @@ and now report the waiting call site to aid diagnosis on hosted runners.
   fullscreen/spaces, scaling and screen-share behavior remain unvalidated.
 - Actual microphone/system audio, USB/Bluetooth/sleep recovery, long meetings,
   provider/local fallback and concurrent-app laptop acceptance remain open.
-- Persistent per-app Never suppression, decline auditing and EventKit/Bluetooth
-  calendar fallback for native detection remain follow-up.
+- EventKit/Bluetooth calendar fallback for native detection remains follow-up.
 - Genuine AEC and broader model/provider quality/resource qualification remain
   separate roadmap work. No new models or user recordings were used here.
