@@ -921,7 +921,7 @@ fn an_explicit_meeting_lifetime_is_frozen_and_expires_the_entire_meeting() {
         .unwrap();
     retention::set_meeting_days(&mut db, 90).unwrap();
     let report = retention::sweep(&mut db, &root, NOW, SweepMode::DryRun).unwrap();
-    assert_eq!(report.expired_meetings, [id.clone()]);
+    assert_eq!(report.expired_meetings, std::slice::from_ref(&id));
     assert!(db.export_meeting(&id).is_ok());
     retention::sweep(&mut db, &root, NOW - 1, SweepMode::Apply).unwrap();
     assert!(db.export_meeting(&id).is_ok());
