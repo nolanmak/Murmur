@@ -70,6 +70,7 @@ pub struct DeviceWatcher {
     block: arc::R<PropListenerBlock>,
     queue: arc::R<dispatch::Queue>,
     registered: Vec<PropAddr>,
+    power: Option<super::power::PowerWatcher>,
 }
 
 // The listener block and its queue are handed to Core Audio and are not
@@ -103,7 +104,9 @@ impl Drop for DeviceWatcher {
 ///
 /// The returned watcher must be kept alive for the length of the session.
 pub fn watch(signal: Arc<DeviceChangeSignal>) -> Result<DeviceWatcher, TapError> {
-    watch_with_register(signal, register)
+    let mut watcher = watch_with_register(Arc::clone(&signal), register)?;
+    watcher.power = Some(super::power::PowerWatcher::watch(signal)?);
+    Ok(watcher)
 }
 
 fn register(
@@ -154,6 +157,7 @@ fn watch_with_register(
         block,
         queue,
         registered: Vec::with_capacity(WATCHED.len()),
+        power: None,
     };
     for (selector, _) in WATCHED {
         let addr = selector.global_addr();

@@ -39,6 +39,7 @@ mod capture_lifecycle;
 mod input_format;
 mod listeners;
 mod mic;
+mod power;
 mod tap;
 
 use std::sync::Arc;
