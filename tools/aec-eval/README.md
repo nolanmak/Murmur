@@ -142,26 +142,30 @@ BSD-3-Clause; Abseil uses Apache-2.0. Additional bundled notices and the WebRTC
 patent grant are retained in [NATIVE-NOTICES.md](NATIVE-NOTICES.md).
 
 Provision Rust 1.95 with `rustup component add llvm-tools-preview`, a C++17
-toolchain/libclang, Python, Meson 1.11.1 and Ninja. On the measured Mac, Meson
+toolchain/libclang, Python, Meson 1.11.1, Ninja and pkg-config. On macOS, install
+the build tools with `brew install meson ninja pkg-config`. On the measured Mac, Meson
 1.11.1 and Ninja 1.13.2 were already present; LLVM tools were added to the existing
 toolchain. CI provisions Meson 1.11.1/Ninja 1.13.0 in an isolated virtualenv and
 checks both macOS and Linux. The upstream build invokes Ninja itself, so CI and
 the local probe wrap Ninja with `-j3` as well as setting `CARGO_BUILD_JOBS=3`.
 
 ```sh
+bash tools/aec-eval/check-native-build.sh
 cargo test --manifest-path tools/aec-eval/Cargo.toml --locked --features native-webrtc
 cargo clippy --manifest-path tools/aec-eval/Cargo.toml --locked --features native-webrtc --all-targets -- -D warnings
 cargo build --release --manifest-path tools/aec-eval/Cargo.toml --locked --features native-webrtc
 /usr/bin/time -l tools/aec-eval/target/release/fotw-aec-eval
 ```
 
-First builds fetch public build dependencies: the Cargo lockfile pins the Rust
-crates, and upstream's Meson wrap pins Abseil 20240722.0 source and patch archives
-by SHA-256. No speech/model assets are fetched. `cargo --offline` does not govern
-Meson's downloader: offline rebuilds require preserving the native Cargo target
-and Meson source/package cache, not just the Cargo registry. A clean native
-build without those archives needs provisioning. Ordinary evaluation remains
-pure Rust and does not require these tools. The measured native binary links
+The Cargo lockfile pins the Rust crates. CI stages the Abseil 20240722.0 source
+and Meson patch archives from the binding's wrap and verifies both SHA-256 hashes
+before invoking Cargo. Meson uses the staged archives with downloads disabled.
+The native job caches Cargo build artifacts across runs. For an offline local
+build, provision the locked Cargo dependencies and either put the two verified
+archives in `MESON_PACKAGE_CACHE_DIR` or expose a compatible Abseil installation
+through pkg-config (`absl_base` 20240722 or newer and its companion modules).
+`cargo --offline` controls Cargo's downloader only. Ordinary evaluation uses
+pure Rust. The measured native binary links
 only macOS system libraries/frameworks; no Homebrew native library is needed at
 runtime. The native libraries are statically linked into this evaluation binary.
 
