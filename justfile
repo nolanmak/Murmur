@@ -669,13 +669,16 @@ notarize keychain_profile:
     #!/usr/bin/env bash
     set -euo pipefail
     zip="{{build_dir}}/{{app_name}}.zip"
-    /usr/bin/ditto -c -k --keepParent "{{app}}" "$zip"
-    xcrun notarytool submit "$zip" --keychain-profile "{{keychain_profile}}" --wait
+    staging=$(mktemp -d "{{build_dir}}/.notarize.XXXXXX")
+    trap 'rm -rf "$staging"' EXIT
+    /usr/bin/ditto -c -k --keepParent "{{app}}" "$staging/submission.zip"
+    xcrun notarytool submit "$staging/submission.zip" --keychain-profile "{{keychain_profile}}" --wait
     xcrun stapler staple "{{app}}"
     xcrun stapler validate "{{app}}"
-    rm -f "$zip"
-    /usr/bin/ditto -c -k --keepParent "{{app}}" "$zip"
+    codesign --verify --deep --strict "{{app}}"
     spctl -a -vvv -t exec "{{app}}"
+    /usr/bin/ditto -c -k --keepParent "{{app}}" "$staging/{{app_name}}.zip"
+    mv -f "$staging/{{app_name}}.zip" "$zip"
     echo "✓ notarized and stapled"
 
 clean:
