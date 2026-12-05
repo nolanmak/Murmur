@@ -1069,3 +1069,53 @@ async fn recovery_leaves_a_session_alone_while_its_live_finisher_is_saving() {
     assert!(until(|| CaptureOwner::recover(&dir).is_ok()).await);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn objection_discards_the_active_capture_without_running_the_finisher() {
+    let root = scratch("object-discard");
+    let finished = Arc::new(AtomicU64::new(0));
+    let recorder = Arc::new(recorder(root.path(), finished.clone()));
+    let start = recorder.clone();
+    let status = tokio::task::spawn_blocking(move || start.start())
+        .await
+        .unwrap()
+        .unwrap();
+    let session = status.session_id.unwrap();
+    assert!(recorder.object("stale-session").is_err());
+    recorder.object(&session).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while recorder.status().state != RecordingState::Idle {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(finished.load(Ordering::Relaxed), 0);
+    assert!(!root.path().join(session).exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accepted_start_saves_a_disclosure_acknowledgement_with_the_meeting() {
+    let root = scratch("confirmed-disclosure");
+    let (saved, result) = std::sync::mpsc::sync_channel(1);
+    let recorder = recorder_with(
+        root.path(),
+        Box::new(move |_root, outcome| {
+            let mut db =
+                fotw_store::Db::open_in_memory(&fotw_store::DbKey::from_bytes([7; 32])).unwrap();
+            let id = fotwd::persist::persist_session(&mut db, outcome, "Confirmed").unwrap();
+            saved.send(db.export_meeting(&id).unwrap()).unwrap();
+            None
+        }),
+    );
+    recorder.start_with_acknowledgement().unwrap();
+    recorder.stop().unwrap();
+    let doc =
+        tokio::task::spawn_blocking(move || result.recv_timeout(Duration::from_secs(10)).unwrap())
+            .await
+            .unwrap();
+    assert_eq!(doc.meeting.disclosed, 1);
+    assert_eq!(doc.disclosures.len(), 1);
+    assert_eq!(doc.disclosures[0].channel, "acknowledgement");
+    assert!(doc.disclosures[0].disclosed_at_ms <= doc.meeting.started_at_ms);
+}

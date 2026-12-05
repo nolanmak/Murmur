@@ -17,7 +17,7 @@ function harness(notes) {
     addEventListener(k,f){this.listeners[k]=f;} setAttribute(k,v){this[k]=v;}
   }
   const root=new Element('body');
-  const nodes=new Map(['list','detail','status','record','live','elapsed','consent','consent-label','recording','recording-limit','return-live','capture-health','speech-health'].map(id=>{let n=root.appendChild(new Element('div'));n.id=id;return [id,n];}));
+  const nodes=new Map(['list','detail','status','record','record-objection','live','elapsed','consent','consent-label','recording','recording-limit','return-live','capture-health','speech-health'].map(id=>{let n=root.appendChild(new Element('div'));n.id=id;return [id,n];}));
   const all=(n=root)=>[n,...n.children.flatMap(all)];
   const document={createElement:t=>new Element(t),getElementById:id=>all().find(n=>n.id===id)||null};
   const windowEvents = new Map();
@@ -646,6 +646,7 @@ test('a Stop response that still reports recording keeps the leave warning armed
 
 test('leaving warns during pending Start and clears when Start is refused', async () => {
   const h = harness();
+  h.nodes.get('consent').checked = true;
   let reply;
   h.ctx.api = () => new Promise(resolve => { reply = resolve; });
   const pending = h.ctx.onRecord();
@@ -655,4 +656,35 @@ test('leaving warns during pending Start and clears when Start is refused', asyn
   reply({state:'idle', error:'consent_required'});
   await pending;
   assert.equal(h.windowEvents.has('beforeunload'), false);
+});
+
+test('objection stops and discards the named capture in one request', async () => {
+  const h = harness();
+  h.ctx.refreshLibrary = () => {};
+  start(h);
+  h.ctx.appendDeltas([d(0, 1000, 'discarded text')]);
+  const requests = [];
+  h.ctx.api = async (url, options) => {
+    requests.push([url, options.method]);
+    return {state: 'idle'};
+  };
+  assert.equal(h.nodes.get('record-objection').hidden, false);
+  await h.ctx.onObjection();
+  assert.deepEqual(requests, [['/api/recording/object?session_id=B', 'POST']]);
+  assert.equal(h.nodes.get('record-objection').hidden, true);
+  assert.equal(h.document.getElementById('live-pane'), null);
+  assert.doesNotMatch(h.ctx.livePayload().text, /discarded text/);
+  assert.match(h.nodes.get('status').textContent, /stopped and deleted/);
+});
+
+test('a failed Start consumes its acknowledgement', async () => {
+  const h = harness();
+  const consent = h.nodes.get('consent');
+  consent.checked = true;
+  let calls = 0;
+  h.ctx.api = async () => { calls++; return {state: 'idle', error: 'cannot start'}; };
+  await h.ctx.onRecord();
+  assert.equal(consent.checked, false);
+  await h.ctx.onRecord();
+  assert.equal(calls, 1);
 });

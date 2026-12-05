@@ -170,6 +170,7 @@ struct SessionHistory {
 #[derive(Debug)]
 pub struct DeltaHub {
     pending: Mutex<Vec<Delta>>,
+    discarded: Mutex<VecDeque<String>>,
     history: Mutex<VecDeque<SessionHistory>>,
     tx: broadcast::Sender<Arc<str>>,
 }
@@ -187,6 +188,7 @@ impl DeltaHub {
         let (tx, _rx) = broadcast::channel(BACKLOG);
         Self {
             pending: Mutex::new(Vec::new()),
+            discarded: Mutex::new(VecDeque::new()),
             history: Mutex::new(VecDeque::new()),
             tx,
         }
@@ -198,6 +200,10 @@ impl DeltaHub {
     /// which must not be made to wait on a browser. This function does not
     /// send anything — [`DeltaHub::flush`] does, at most ten times a second.
     pub fn publish(&self, delta: Delta) {
+        let discarded = self.discarded.lock().unwrap_or_else(|e| e.into_inner());
+        if discarded.contains(&delta.meeting_id) {
+            return;
+        }
         if delta.is_final && !delta.text.trim().is_empty() {
             let mut history = self.history.lock().unwrap_or_else(|e| e.into_inner());
             if !history.iter().any(|h| h.id == delta.meeting_id) {
@@ -231,6 +237,33 @@ impl DeltaHub {
             }
         }
         self.lock().push(delta);
+    }
+
+    /// Remove buffered text and suppress further deltas from a discarded capture.
+    pub fn discard(&self, session_id: &str) {
+        let mut discarded = self.discarded.lock().unwrap_or_else(|e| e.into_inner());
+        if !discarded.iter().any(|id| id == session_id) {
+            if discarded.len() == BACKLOG {
+                discarded.pop_front();
+            }
+            discarded.push_back(session_id.to_owned());
+        }
+        self.history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|session| session.id != session_id);
+        self.lock().retain(|delta| delta.meeting_id != session_id);
+        let frame = serde_json::json!({"kind": "capture_discarded", "session_id": session_id});
+        let _ = self.tx.send(Arc::from(frame.to_string()));
+    }
+
+    /// Whether live text was explicitly discarded.
+    pub fn is_discarded(&self, session_id: &str) -> bool {
+        self.discarded
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|id| id == session_id)
     }
 
     /// Read a session snapshot without consuming the live broadcast stream.
@@ -485,6 +518,19 @@ mod tests {
             IngressPolicy::for_loopback_port(51234),
             Arc::new(MemorySource::new()),
         )
+    }
+
+    #[test]
+    fn discarded_capture_clears_live_text_and_drops_late_deltas() {
+        let hub = DeltaHub::new();
+        let mut text = delta("private");
+        text.is_final = true;
+        hub.publish(text.clone());
+        assert!(hub.snapshot("m1").available);
+        hub.discard("m1");
+        hub.publish(text);
+        assert!(!hub.snapshot("m1").available);
+        assert_eq!(hub.flush(), 0);
     }
 
     fn delta(text: &str) -> Delta {

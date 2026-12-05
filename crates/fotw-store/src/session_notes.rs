@@ -25,6 +25,33 @@ pub struct SessionNoteDraftSummary {
 }
 
 impl Db {
+    /// Remove draft notes and fence off automatic projection of an objected-to capture.
+    pub fn discard_capture_notes(&mut self, session: &str) -> Result<()> {
+        let key = capture_tombstone_id(session, "objection")?;
+        let tx = self
+            .conn_mut()
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure_unlinked(&tx, session)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO tombstones(id,kind,deleted_at,origin_device_id,lamport)
+             VALUES(?1,'capture_session',?2,'local',0)",
+            rusqlite::params![key, crate::now_ms()],
+        )?;
+        tx.execute("DELETE FROM session_notes WHERE session_id=?1", [session])?;
+        tx.commit()?;
+        crate::delete::reclaim(self.conn())
+    }
+
+    /// Whether an objection requires discarding any surviving capture files.
+    pub fn capture_was_objected_to(&self, session: &str) -> Result<bool> {
+        let key = capture_tombstone_id(session, "objection")?;
+        Ok(self.conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM tombstones WHERE id=?1 AND kind='capture_session')",
+            [key],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Whether explicit deletion prevents automatic work on a retained capture.
     /// An explicitly restored meeting/alias supersedes its old tombstone.
     pub fn capture_session_was_deleted(&self, session: &str) -> Result<bool> {

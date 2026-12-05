@@ -114,7 +114,11 @@ fn persist_linked_meeting(
     live: bool,
 ) -> StoreResult<String> {
     let title = link.map_or(fallback_title, |l| l.title.as_str());
+    let preflight = crate::disclosure::Preflight::read(&outcome.dir)?;
     let populate_metadata = |meeting: &mut NewMeeting| {
+        if let Some(preflight) = &preflight {
+            preflight.apply(meeting);
+        }
         if let Some(warnings) = &outcome.capture_warnings {
             let status = if warnings.is_empty() {
                 "ok"
@@ -162,10 +166,10 @@ fn persist_linked_meeting(
             })?;
         let mut meeting = NewMeeting::new(device_id(), timezone());
         meeting.title = title.into();
-        populate_metadata(&mut meeting);
         meeting.started_at_ms = i64::try_from(outcome.started_at_ms).map_err(|_| {
             fotw_store::StoreError::InvalidArgument("capture clock exceeds storage range".into())
         })?;
+        populate_metadata(&mut meeting);
         let id = if live {
             db.finalize_new_speech_capture(session, meeting, ended, &prepared.sources)?
         } else {
@@ -223,12 +227,12 @@ fn persist_linked_meeting(
         };
     let mut m = NewMeeting::new(device_id(), timezone());
     m.title = title.to_owned();
-    populate_metadata(&mut m);
     // The real capture start, not now: they differ by the length of the
     // meeting, and using now would make every recording show zero duration.
     if outcome.started_at_ms > 0 || capture_end.is_some() {
         m.started_at_ms = outcome.started_at_ms as i64;
     }
+    populate_metadata(&mut m);
     // A real capture has a stable WAL identity and frozen end. Commit its
     // meeting, transcript and note alias together so retry cannot split them.
     if let Some(ended) = capture_end {
@@ -368,6 +372,9 @@ pub(crate) fn persist_interrupted(
     let mut meeting = fotw_store::NewMeeting::new(device_id(), timezone());
     meeting.title = "Interrupted recording".into();
     meeting.started_at_ms = integer(started)?;
+    if let Some(preflight) = crate::disclosure::Preflight::read(dir)? {
+        preflight.apply(&mut meeting);
+    }
     let id = db.retain_interrupted_capture(
         session,
         meeting,
@@ -708,6 +715,26 @@ mod tests {
     use super::*;
     use crate::session::LegBuffers;
     use fotw_store::DbKey;
+
+    #[test]
+    fn interrupted_capture_keeps_its_preflight_and_original_retention_deadline() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("interrupted");
+        std::fs::create_dir(&dir).unwrap();
+        crate::disclosure::Preflight {
+            acknowledged_at_ms: Some(900),
+            meeting_days: Some(7),
+        }
+        .write(&dir)
+        .unwrap();
+        let mut db = Db::open_in_memory(&DbKey::from_bytes([7; 32])).unwrap();
+        let id = persist_interrupted(&mut db, &dir, 1000, 300).unwrap();
+        assert_eq!(persist_interrupted(&mut db, &dir, 1000, 300).unwrap(), id);
+        let doc = db.export_meeting(&id).unwrap();
+        assert_eq!(doc.disclosures.len(), 1);
+        assert_eq!(doc.disclosures[0].disclosed_at_ms, 900);
+        assert_eq!(doc.meeting.delete_after_ms, Some(1000 + 7 * 86_400_000));
+    }
 
     /// The premise the `meeting_ready` announcement rests on (#78).
     ///

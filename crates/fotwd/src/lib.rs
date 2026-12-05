@@ -12,6 +12,7 @@ pub mod captions;
 pub mod consent;
 pub mod detect;
 pub mod detection_preferences;
+pub mod disclosure;
 pub mod documents;
 pub mod engine;
 pub mod engine_control;

@@ -143,7 +143,10 @@ impl MeetingRepo<'_> {
 
     /// Insert a meeting and return its id.
     pub fn create(&mut self, m: NewMeeting) -> Result<String> {
-        insert_meeting(self.db.conn(), m)
+        let tx = self.db.conn_mut().transaction()?;
+        let id = insert_meeting(&tx, m)?;
+        tx.commit()?;
+        Ok(id)
     }
 
     /// Fetch one meeting.
@@ -932,8 +935,8 @@ pub(crate) fn insert_meeting(conn: &rusqlite::Connection, m: NewMeeting) -> Resu
                  id, title, started_at_ms, tz, folder_id, template_id,
                  calendar_uid, calendar_source, meeting_url, app_hint,
                  state, language, disclosed,
-                 created_at, updated_at, lamport, origin_device_id, capture_status, capture_detail
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, 0, ?15, ?16, ?17)",
+                 created_at, updated_at, lamport, origin_device_id, capture_status, capture_detail, delete_after_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, 0, ?15, ?16, ?17, ?18)",
         params![
             id,
             m.title,
@@ -952,8 +955,12 @@ pub(crate) fn insert_meeting(conn: &rusqlite::Connection, m: NewMeeting) -> Resu
             m.origin_device_id,
             m.capture_status,
             m.capture_detail,
+            m.delete_after_ms,
         ],
     )?;
+    if let Some(at) = m.disclosure_acknowledged_at_ms {
+        crate::disclosure::record_acknowledgement(conn, &id, &m.origin_device_id, at)?;
+    }
     Ok(id)
 }
 

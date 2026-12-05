@@ -1819,6 +1819,8 @@ control.processing = None;
 )]
 #[derive(Clone, Debug, Default)]
 pub struct SessionControl {
+    /// Consent and retention frozen at admission.
+    pub preflight: Option<crate::disclosure::Preflight>,
     /// Frozen application exclusions reused by every system-tap rebuild.
     pub system_scope: SystemScope,
     /// Explicit single-use preloaded audio processing; no backend is selected
@@ -1913,6 +1915,7 @@ pub async fn run_with_stop(
         transcription,
         duration,
         SessionControl {
+            preflight: None,
             system_scope: SystemScope::default(),
             #[cfg(feature = "experimental-aec")]
             processing: None,
@@ -2037,6 +2040,11 @@ async fn run_unsupervised(
     )
     .map_err(|e| format!("could not create the session: {e}"))?;
     let dir = wal.dir().to_path_buf();
+    if let Some(preflight) = &control.preflight {
+        preflight
+            .write(&dir)
+            .map_err(|error| format!("could not save recording pre-flight: {error}"))?;
+    }
     let started_at_ms = wal.manifest().started_at_ms;
 
     // Both legs on one epoch, settled before either socket exists (#86) — see
@@ -2437,6 +2445,11 @@ pub async fn run_supervised(
     )
     .map_err(|e| format!("could not create the session: {e}"))?;
     let dir = wal.dir().to_path_buf();
+    if let Some(preflight) = &control.preflight {
+        preflight
+            .write(&dir)
+            .map_err(|error| format!("could not save recording pre-flight: {error}"))?;
+    }
     let started_at_ms = wal.manifest().started_at_ms;
     // The session epoch on the same host clock every tap stamps from, so a gap's
     // host-clock bounds convert to session-relative milliseconds by subtraction

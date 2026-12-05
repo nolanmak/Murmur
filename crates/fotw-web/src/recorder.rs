@@ -389,6 +389,11 @@ pub trait RecorderControl: Send + Sync + 'static {
     /// [`RecorderError::Failed`] if the device or the library refused.
     fn start(&self) -> Result<RecordingStatus, RecorderError>;
 
+    /// Begin capture after receiving an explicit pre-flight consent acknowledgement.
+    fn start_with_acknowledgement(&self) -> Result<RecordingStatus, RecorderError> {
+        self.start()
+    }
+
     /// Stop capturing and finalize the session.
     ///
     /// Returns as soon as the tap is closed, not when the meeting is on disk:
@@ -403,6 +408,13 @@ pub trait RecorderControl: Send + Sync + 'static {
     /// [`RecorderError::NotRecording`] if nothing is in flight, or
     /// [`RecorderError::Failed`] if finalizing failed.
     fn stop(&self) -> Result<RecordingStatus, RecorderError>;
+
+    /// Stop and discard the entire named capture when a participant objects.
+    fn object(&self, _session_id: &str) -> Result<RecordingStatus, RecorderError> {
+        Err(RecorderError::Failed(
+            "This recorder does not support discarding captures.".into(),
+        ))
+    }
 
     /// Queue a retry for an exhausted source in the named active session.
     /// The session ID fences late requests from old tabs. Implementations must
