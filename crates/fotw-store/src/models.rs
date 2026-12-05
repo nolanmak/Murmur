@@ -137,6 +137,10 @@ pub struct NewMeeting {
     pub language: Option<String>,
     /// Whether participants were told (§11).
     pub disclosed: bool,
+    /// Pre-flight consent acknowledgement time.
+    pub disclosure_acknowledged_at_ms: Option<i64>,
+    /// Deadline for deletion of the local meeting.
+    pub delete_after_ms: Option<i64>,
     /// Capture status when the recording supplied a final report.
     pub capture_status: Option<String>,
     /// Capture warnings from that report.
@@ -160,6 +164,8 @@ impl NewMeeting {
             app_hint: None,
             language: None,
             disclosed: false,
+            disclosure_acknowledged_at_ms: None,
+            delete_after_ms: None,
             capture_status: None,
             capture_detail: None,
         }

@@ -1227,12 +1227,12 @@ fn sweep_once(db: &mut fotw_store::Db, data_root: &Path) -> String {
     }
 
     let now = fotw_store::now_ms().max(0) as u64;
-    // `Apply`, because the policy the user configured is the consent. Every
-    // protection that makes that safe — `forever`, un-transcribed audio, the
-    // transcripts themselves — lives in `plan_sweep` and is tested there.
+    // Whole-meeting deadlines are frozen at capture. The audio-only planner
+    // independently protects material still needed for transcription.
     match retention::sweep(db, data_root, now, SweepMode::Apply) {
         Ok(report) => {
-            if !report.plan.evictions.is_empty()
+            if !report.expired_meetings.is_empty()
+                || !report.plan.evictions.is_empty()
                 || !report.plan.warnings.is_empty()
                 || !report.errors.is_empty()
             {
@@ -1250,8 +1250,9 @@ fn sweep_once(db: &mut fotw_store::Db, data_root: &Path) -> String {
                 ));
             }
             let summary = format!(
-                "{archived} archived, {} evicted, {} reclaimed, {} on disk, \
+                "{archived} archived, {} meeting(s) expired, {} audio eviction(s), {} reclaimed, {} on disk, \
                  {} warning(s), {} error(s)",
+                report.expired_meetings.len(),
                 report.plan.evictions.len(),
                 retention::human(report.bytes_reclaimed),
                 retention::human(report.usage.audio_bytes),

@@ -542,6 +542,7 @@ impl Db {
         let library_rows_inserted = report.rows_inserted;
         for doc in &docs {
             insert_rows(&tx, std::slice::from_ref(&doc.meeting), &mut report)?;
+            insert_rows(&tx, &doc.disclosures, &mut report)?;
             insert_rows(&tx, &doc.participants, &mut report)?;
             insert_rows(&tx, &doc.meeting_tags, &mut report)?;
             insert_rows(&tx, &doc.transcripts, &mut report)?;
@@ -692,6 +693,9 @@ fn check_ownership(doc: &MeetingDoc) -> std::result::Result<(), String> {
     }
     for w in &doc.post_pass_windows {
         own("post_pass_windows", &w.id, &w.meeting_id)?;
+    }
+    for d in &doc.disclosures {
+        own("meeting_disclosures", &d.id, &d.meeting_id)?;
     }
     for p in &doc.participants {
         own("meeting_participants", &p.id, &p.meeting_id)?;

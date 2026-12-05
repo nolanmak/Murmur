@@ -49,6 +49,7 @@ const el = {
   consent: document.getElementById("consent"),
   consentLabel: document.getElementById("consent-label"),
   record: document.getElementById("record"),
+  objection: document.getElementById("record-objection"),
   returnLive: document.getElementById("return-live"),
   noteDrafts: document.getElementById("note-drafts"),
   recording: document.getElementById("recording"),
@@ -859,6 +860,11 @@ function handleStreamFrame(frame) {
   if (frame.kind === "resync") {
     recoverLiveHistory();
     refreshLibrary();
+  } else if (frame.kind === "capture_discarded") {
+    if (discardLiveCapture(frame.session_id)) {
+      say("Recording stopped and deleted.");
+      pollRecording();
+    }
   } else if (frame.kind === "meeting_ready") {
     if (frame.reason === "persisted" && frame.session_id && typeof FOTWNotes !== "undefined") {
       FOTWNotes.finishSession(frame.session_id, frame.meeting_id);
@@ -1200,8 +1206,12 @@ function syncRecordingLeaveWarning() {
 // other two are what #77 got wrong — a box ticked *during* finishing used to
 // re-enable a button with nothing to do, and Stop must never be gated on the
 // box, because a user who cannot stop a recording is the worse failure.
+let objectionPending = false;
+let objectedSession = null;
 function paintRecordButton() {
   syncRecordingLeaveWarning();
+  el.objection.hidden = recState !== "recording" || !liveSessionId;
+  el.objection.disabled = captureStopPending;
   if (captureStopPending) { el.record.disabled = true; return; }
   el.record.textContent = recState === "starting" ? (preparationCancelRequested ? "Stopping…" : "Stop")
     : recState === "preparing" ? (preparationCancelRequested ? "Cancelling…" : "Cancel")
@@ -1218,7 +1228,7 @@ let autoOpenedSession = null;
 
 function renderRecording(body) {
   noteClock?.update(body);
-  if (body.session_id) {
+  if (body.session_id && body.session_id !== objectedSession) {
     selectLiveSession(body.session_id);
     if (Number.isFinite(body.started_at_ms) && liveCaptureStart !== body.started_at_ms) {
       liveCaptureStart = body.started_at_ms;
@@ -1289,11 +1299,12 @@ function renderRecording(body) {
   // The tick box is the control CON-01 asks for, so it is only meaningful
   // before a recording exists.
   el.consentLabel.hidden = recState !== "idle";
+  if (recState !== "idle") el.consent.checked = false;
   paintRecordButton();
 
   // finishing → idle is the moment the meeting reached the library, and the
   // moment to say so.
-  if (was === "finishing" && recState === "idle") {
+  if (was === "finishing" && recState === "idle" && !objectionPending && (!objectedSession || liveSessionId !== null)) {
     say(lastFinalMs === null ? "Saved to your library." : "Saved — " + formatElapsed(lastFinalMs) + ".");
   }
   // Belt and braces for #78. The `meeting_ready` frame is what normally
@@ -1648,9 +1659,47 @@ function liveIsShowing() {
   return document.getElementById("live-pane") !== null;
 }
 
+function discardLiveCapture(id) {
+  objectedSession = id;
+  if (typeof FOTWNotes !== "undefined") FOTWNotes.discardSession(id);
+  if (liveSessionId !== id) return false;
+  liveSessionId = null;
+  liveSegments = [];
+  liveFinals.clear();
+  livePartials.clear();
+  liveCovered.clear();
+  if (liveIsShowing()) clearDetail();
+  paintLiveNavigation();
+  return true;
+}
+
+async function onObjection() {
+  const id = liveSessionId;
+  if (!id || recState !== "recording" || captureStopPending) return;
+  const action = ++recordingAction;
+  captureStopPending = true;
+  objectionPending = true;
+  paintRecordButton();
+  try {
+    const body = await api("/api/recording/object?session_id=" + encodeURIComponent(id), {method: "POST"});
+    if (!body.error) discardLiveCapture(id);
+    if (action === recordingAction) renderRecording(body);
+    say(body.error || "Recording stopped and deleted.");
+  } catch {
+    say("Could not confirm deletion. Check the recording status.");
+    pollRecording();
+  } finally {
+    objectionPending = false;
+    captureStopPending = false;
+    paintRecordButton();
+  }
+}
+
 async function onRecord() {
   if (recState === "finishing" || captureStopPending || ((recState === "preparing" || recState === "starting") && preparationCancelRequested)) return;
   const stopping = captureMayContinue();
+  if (!stopping && !el.consent.checked) return;
+  if (!stopping) el.consent.checked = false;
   const unconfirmedStop = "Could not confirm Stop. Audio may still be recording.";
   const path = stopping ? "/api/recording/stop" : "/api/recording/start?ack=all-party";
   const action = ++recordingAction;
@@ -1679,7 +1728,7 @@ async function onRecord() {
     } else if (body.error) {
       say("The recorder said: " + body.error);
     } else if (body.state === "recording") {
-      say("Recording. Tell the other participants.");
+      say("Recording.");
       showLive();
     } else if (body.state === "starting") {
       say(body.preparation_cancel_requested ? "Stopping capture. Any buffered audio is being saved." : "Starting capture. Audio may already be buffered; Stop to end it.");
@@ -2465,6 +2514,7 @@ async function main() {
   }
   el.search.addEventListener("input", onSearch);
   el.record.addEventListener("click", onRecord);
+  el.objection.addEventListener("click", onObjection);
   el.returnLive.addEventListener("click", showLive);
   el.noteDrafts?.addEventListener("click", showNoteDrafts);
   // Re-evaluates the disabled state; the box gates Start and nothing else.

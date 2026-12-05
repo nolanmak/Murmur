@@ -427,6 +427,22 @@ row_type!(
         /// Per-leg capture degradation and shutdown warnings.
         #[serde(default)]
         capture_detail: Option<String>,
+        #[serde(default)]
+        delete_after_ms: Option<i64>,
+    }
+);
+
+row_type!(
+    /// A row of `meeting_disclosures`.
+    DisclosureRow, "meeting_disclosures",
+    pk = ["id"], exclusive = [], {
+        id: String,
+        meeting_id: String,
+        channel: String,
+        notice: String,
+        actor: String,
+        disclosed_at_ms: i64,
+        recorded_at_ms: i64,
     }
 );
 
@@ -635,6 +651,9 @@ pub struct MeetingDoc {
     pub schema: String,
     /// The meeting row.
     pub meeting: MeetingRow,
+    /// Append-only attestations of disclosure and Start acknowledgement.
+    #[serde(default)]
+    pub disclosures: Vec<DisclosureRow>,
     /// Attendees.
     pub participants: Vec<ParticipantRow>,
     /// Tag links.
@@ -712,6 +731,7 @@ impl Db {
         Ok(MeetingDoc {
             schema: MEETING_SCHEMA.to_owned(),
             meeting,
+            disclosures: self.fetch_by_meeting("ORDER BY recorded_at_ms, id", meeting_id)?,
             participants: self.fetch_by_meeting("ORDER BY id", meeting_id)?,
             meeting_tags: self.fetch_by_meeting("ORDER BY tag_id", meeting_id)?,
             tags: self.fetch_where(
@@ -856,6 +876,7 @@ impl_table_row!(
     SpeechReceiptRow,
     PostPassJobRow,
     PostPassWindowRow,
+    DisclosureRow,
     NoteRow,
     NoteAnchorRow,
     SummaryRow,

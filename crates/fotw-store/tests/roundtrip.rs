@@ -46,6 +46,7 @@ const ALL_TABLES: &[&str] = &[
     "app_meta",
     "devices",
     "folders",
+    "meeting_disclosures",
     "meeting_documents",
     "meeting_participants",
     "meeting_tags",
@@ -385,6 +386,9 @@ INSERT INTO post_pass_jobs(meeting_id,state,created_at_ms,updated_at_ms,plan_jso
 VALUES ('mtg-1','pending',1000,2000,'{"version":1}',420,'tr-1',NULL,NULL,NULL);
 INSERT INTO post_pass_windows(id,meeting_id,channel,idx,words_json)
 VALUES ('fixture-window','mtg-1','system',3,'[{"t":"café","s":84000,"e":84300}]');
+
+INSERT INTO meeting_disclosures(id,meeting_id,channel,notice,actor,disclosed_at_ms,recorded_at_ms)
+VALUES ('fixture-notice','mtg-1','verbal','Recording this call','Host',900,950);
 
 INSERT INTO session_note_links(session_id,meeting_id,started_at_ms,elapsed_ms)
 VALUES ('saved-fixture','mtg-1',1000,500);
@@ -1597,6 +1601,7 @@ fn every_column_of_every_table_appears_in_the_archive() {
         ("tags", &manifest, "tags"),
         ("tombstones", &manifest, "tombstones"),
         ("meetings", &meeting, "meeting"),
+        ("meeting_disclosures", &meeting, "disclosures"),
         ("meeting_participants", &meeting, "participants"),
         ("meeting_tags", &meeting, "meeting_tags"),
         ("transcripts", &meeting, "transcripts"),
@@ -2017,4 +2022,37 @@ fn deleting_a_meeting_keeps_its_release_decisions() {
             .is_err(),
         "decisions are append-only"
     );
+}
+
+#[test]
+fn disclosure_ledger_records_notice_and_rejects_edits() {
+    let db = Db::open_in_memory(&DbKey::from_bytes([7; 32])).unwrap();
+    db.conn().execute(
+        "INSERT INTO meeting_disclosures (id, meeting_id, channel, notice, actor, disclosed_at_ms, recorded_at_ms)
+         VALUES ('entry', 'missing', 'chat', 'Recording is on', 'Host', 1, 2)",
+        [],
+    ).unwrap_err();
+    let mut db = db;
+    let id = db
+        .meetings()
+        .create(fotw_store::NewMeeting::new("test", "UTC"))
+        .unwrap();
+    db.record_disclosure(&id, "chat", "Recording is on", "Host", 1)
+        .unwrap();
+    let doc = db.export_meeting(&id).unwrap();
+    assert_eq!(doc.meeting.disclosed, 1);
+    assert_eq!(doc.disclosures[0].notice, "Recording is on");
+    assert_eq!(doc.disclosures[0].actor, "Host");
+    assert_eq!(doc.disclosures[0].disclosed_at_ms, 1);
+    assert!(
+        db.conn()
+            .execute("UPDATE meeting_disclosures SET notice = 'changed'", [])
+            .is_err()
+    );
+    assert!(
+        db.conn()
+            .execute("DELETE FROM meeting_disclosures", [])
+            .is_err()
+    );
+    db.delete_meeting(&id).unwrap();
 }

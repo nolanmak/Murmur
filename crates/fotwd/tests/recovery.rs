@@ -809,6 +809,9 @@ fn upgrading_an_existing_missing_policy_library_keeps_its_hosted_configuration()
                  DROP INDEX transcripts_id_meeting_uidx;
                  ALTER TABLE meetings DROP COLUMN capture_status;
                  ALTER TABLE meetings DROP COLUMN capture_detail;
+                 DROP TABLE meeting_disclosures;
+                 DROP INDEX meetings_delete_after_idx;
+                 ALTER TABLE meetings DROP COLUMN delete_after_ms;
                  PRAGMA user_version=8;",
             )
             .unwrap();
