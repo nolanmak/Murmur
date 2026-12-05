@@ -410,6 +410,44 @@ code notes that such a binary writing to the login keychain can raise an
 interactive prompt. Run the tests from a desktop session where you can answer
 it, not over SSH.
 
+#### Keychain access across a release update
+
+Before 1.0, test the login Keychain ACL with two distinct FlyOnTheWall builds
+signed with the release Developer ID and notarized and stapled by the release
+pipeline. Use the same macOS architecture for both builds. Run this check on
+the bundled `fotwd`, which is the executable that opens the library:
+
+```sh
+bash scripts/check-keychain-update.sh /path/to/old.app /path/to/new.app
+```
+
+The check requires different CDHashes and verifies that the new executable
+satisfies the old executable's designated requirement. To test the ACL itself:
+
+1. In a disposable macOS user account or VM with an unlocked login Keychain
+   and no FlyOnTheWall data, install the old app. Use its bundled `fotwd list`
+   in a Terminal to complete the Recovery Key ceremony and create the test
+   library. Run it again and confirm the old build opens the library without a
+   Keychain prompt. Quit the old app and any running `fotwd` processes.
+2. Replace the app at the same install path, keeping the existing data directory
+   and Keychain item. Run the updated app's bundled `fotwd list` in a fresh
+   process against the same library. Require a successful exit without a
+   Keychain prompt or another Recovery Key ceremony. If a prompt appears,
+   record a failure without granting access, since granting access can change
+   the ACL that the test is measuring.
+3. Repeat the old-to-new test from a clean fixture with the update read running
+   in the intended unattended context, such as a per-user launchd job. Confirm
+   the old build can read the test library in that context before replacing it.
+   A timeout or a failed database open is a failure. Record the macOS version,
+   architecture, build versions, CDHashes, and result for each context.
+
+Run a clean fixture for each test so that earlier approvals cannot mask a
+failure. Self-signed development builds and same-build round trips cannot
+establish the release result. If the signature check passes but the live read
+requires approval, investigate the data-protection Keychain with a provisioned
+access group. Any change of backend must also preserve access to existing
+libraries whose keys are in the login Keychain.
+
 #### `FOTW_ENGINE_LIVE=1`: let a test reach your real `claude` or `codex`
 
 This is not a test of its own. In the test build (the `test-guards` feature),
