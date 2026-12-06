@@ -3,8 +3,8 @@
 //! Read-only, and only what naming and attendee release need: title, times,
 //! all-day, status, the user's own response, other attendees' names (not
 //! rooms or resources) and, for release, each attendee's `mailto:` address,
-//! response and type, the organiser, and the cross-device identifier. Notes,
-//! location and links are never read.
+//! response and type, the organiser, and the cross-device identifier.
+//! Location, notes and the event URL are inspected locally for join links.
 //!
 //! # Access
 //!
@@ -89,12 +89,12 @@ pub fn request_access(timeout: Duration) -> Access {
         // kept alive until the answer arrives or we stop waiting.
         let store = unsafe { EKEventStore::new() };
         unsafe { store.requestFullAccessToEventsWithCompletion(RcBlock::as_ptr(&block)) };
-    });
-    match rx.recv_timeout(timeout) {
-        Ok(true) => Access::Granted,
-        Ok(false) => Access::Refused,
-        Err(_) => access(),
-    }
+        match rx.recv_timeout(timeout) {
+            Ok(true) => Access::Granted,
+            Ok(false) => Access::Refused,
+            Err(_) => access(),
+        }
+    })
 }
 
 impl CalendarLookup for EventKitCalendar {
@@ -118,8 +118,8 @@ impl CalendarLookup for EventKitCalendar {
         // Inside a pool: lookups run on a plain Rust thread, where Cocoa's
         // autoreleased objects would otherwise never be freed.
         Ok(autoreleasepool(|_| {
+            let store = unsafe { EKEventStore::new() };
             let events = unsafe {
-                let store = EKEventStore::new();
                 let predicate = store.predicateForEventsWithStartDate_endDate_calendars(
                     &NSDate::dateWithTimeIntervalSince1970(start),
                     &NSDate::dateWithTimeIntervalSince1970(end),
@@ -153,8 +153,12 @@ pub struct RawEvent {
     pub canceled: bool,
     /// The current user's attendee status, when they are an attendee.
     pub my_status: Option<Participation>,
+    /// Calendar location text.
+    pub location: Option<String>,
+    /// Calendar notes text.
+    pub notes: Option<String>,
     /// Calendar event URL.
-    pub join_url: Option<String>,
+    pub url: Option<String>,
     /// Every attendee, the user included, for attendee release.
     pub attendees: Vec<RawAttendee>,
     /// `event.organizer`, which EventKit may leave out of `attendees`.
@@ -256,7 +260,9 @@ fn raw(event: &EKEvent) -> RawEvent {
             all_day: event.isAllDay(),
             canceled: event.status() == EKEventStatus::Canceled,
             my_status,
-            join_url: event
+            location: event.location().map(|s| s.to_string()),
+            notes: event.notes().map(|s| s.to_string()),
+            url: event
                 .URL()
                 .and_then(|url| url.absoluteString())
                 .map(|url| url.to_string()),
@@ -287,7 +293,12 @@ pub fn from_raw(raw: &RawEvent) -> ScheduledEvent {
         participation: raw.my_status.unwrap_or(Participation::Unknown),
         source: "eventkit",
         invitees: super::attendee_names(&attendees),
-        join_url: raw.join_url.clone(),
+        join_url: super::conference::extract(
+            raw.location.as_deref(),
+            raw.notes.as_deref(),
+            raw.url.as_deref(),
+        )
+        .map(|conference| conference.join_url),
         ical_uid: raw.external_id.clone().filter(|s| !s.is_empty()),
         attendees,
     }
@@ -341,6 +352,24 @@ fn attendees_of(raw: &RawEvent) -> Vec<Attendee> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn extracts_conference_from_event_fields_in_order() {
+        let mut raw = raw_event();
+        raw.location = Some("https://zoom.us/j/123456789".into());
+        raw.notes = Some("Join: https://meet.google.com/abc-defg-hij".into());
+        raw.url = Some("https://example.webex.com/meet/person".into());
+        assert_eq!(from_raw(&raw).join_url, raw.location);
+        raw.location = Some("Room 2".into());
+        assert_eq!(
+            from_raw(&raw).join_url.as_deref(),
+            Some("https://meet.google.com/abc-defg-hij")
+        );
+        raw.notes = None;
+        assert_eq!(from_raw(&raw).join_url, raw.url);
+        raw.url = Some("https://example.test/agenda".into());
+        assert_eq!(from_raw(&raw).join_url, None);
+    }
+
     fn raw_event() -> RawEvent {
         RawEvent {
             external_id: Some("ext-1".into()),
@@ -352,7 +381,9 @@ mod tests {
             all_day: false,
             canceled: false,
             my_status: Some(Participation::Accepted),
-            join_url: None,
+            location: None,
+            notes: None,
+            url: None,
             attendees: vec![
                 RawAttendee {
                     name: Some("Rafiya Lindqvist".into()),
