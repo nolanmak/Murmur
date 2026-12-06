@@ -161,8 +161,6 @@ fn local_and_off_status_do_not_read_hosted_keys_and_old_clients_cannot_clear_the
     }
 }
 
-// The CLI fixture is /bin/echo, which exists only on Unix.
-#[cfg(unix)]
 #[test]
 fn an_explicit_acknowledged_cli_destination_ignores_a_stored_api_key() {
     use fotw_web::{CliEngine, SummarizeControl, SummarizeSettingsDoc, SummaryPolicy};
@@ -173,7 +171,12 @@ fn an_explicit_acknowledged_cli_destination_ignores_a_stored_api_key() {
             policy: Some(SummaryPolicy::CodexCli),
             acknowledged_egress: true,
             cli_kind: CliEngine::Claude,
-            binary: "/bin/echo".into(),
+            // Only resolved, never run.
+            binary: std::env::current_exe()
+                .unwrap()
+                .into_os_string()
+                .into_string()
+                .unwrap(),
             ..SummarizeSettingsDoc::default()
         })
         .unwrap();
@@ -262,24 +265,43 @@ fn local_only_reports_the_selected_model_even_before_its_package_is_installed() 
     assert_eq!(store.reads.load(Ordering::SeqCst), 0);
 }
 
-// The fixture engine is a shell script marked executable with Unix permissions.
-#[cfg(unix)]
+/// A runnable engine stand-in that leaves `fixture-engine.spawned` beside
+/// itself if anything launches it, then fails.
+fn marking_engine(directory: &std::path::Path) -> std::path::PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let binary = directory.join("fixture-engine");
+        std::fs::write(&binary, "#!/bin/sh\ntouch \"$0.spawned\"\nexit 1\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        binary
+    }
+    #[cfg(windows)]
+    {
+        let binary = directory.join("fixture-engine.cmd");
+        std::fs::write(
+            &binary,
+            "@echo off\r\ntype nul > \"%~dpn0.spawned\"\r\nexit /b 1\r\n",
+        )
+        .unwrap();
+        binary
+    }
+}
+
 #[tokio::test]
 async fn offline_choices_block_hosted_dispatch_across_meeting_entry_points() {
     use fotw_summarize::{template::TemplateSet, testing::MockTransport};
     use fotw_web::documents::{DocumentAction, DocumentControl, DocumentRequest};
     use fotwd::{documents, enrich, summarize};
-    use std::{os::unix::fs::PermissionsExt, sync::Arc};
+    use std::sync::Arc;
 
     let mut store = ObservedStore::configured();
     // Fail before returning any credential to a real transport if routing regresses.
     store.refuse_reads = true;
     let store: &'static ObservedStore = Box::leak(Box::new(store));
     let directory = tempfile::tempdir().unwrap();
-    let binary = directory.path().join("fixture-engine");
+    let binary = marking_engine(directory.path());
     let marker = binary.with_extension("spawned");
-    std::fs::write(&binary, "#!/bin/sh\ntouch \"$0.spawned\"\nexit 1\n").unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
     let templates = TemplateSet::builtin();
     let template = templates.get("general").unwrap();
 
