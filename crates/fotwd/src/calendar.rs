@@ -7,6 +7,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 pub mod composio;
+pub mod conference;
 #[cfg(target_os = "macos")]
 pub mod eventkit;
 #[cfg(target_os = "macos")]

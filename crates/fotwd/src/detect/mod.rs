@@ -21,8 +21,9 @@
 //! # The conjunction, and why it is not tunable
 //!
 //! Arming requires **(a known conferencing app is running) AND (that same app
-//! holds the microphone)**, or **(a known conferencing app is running) AND (a
-//! calendar event is in progress)**. Never one signal alone.
+//! holds the microphone)**, or **(a dedicated app plays audio) AND (a current
+//! calendar invite has a join link for that app)**. An injected calendar without
+//! a provider is also supported by the diagnostic CLI.
 //!
 //! This is a consent requirement rather than a UX preference. Zoom and Teams
 //! idle in the background on most installs; a detector that armed on process
@@ -45,10 +46,8 @@
 //!   recorder look identical. Browsers therefore require both input and output
 //!   ([`catalog::ConferencingApp::browser`]), which removes recorders but not
 //!   web-based phones.
-//! - With a calendar event in progress, an idle-but-running conferencing app
-//!   is enough. That is the documented fallback for the Bluetooth case, and it
-//!   fires on someone who has Zoom open during a meeting they are attending in
-//!   person.
+//! - A current EventKit invite can support detection when its conferencing app
+//!   reports output activity but the microphone signal is unavailable.
 //!
 //! *False negatives, which are the safer failure*
 //! - A conferencing app that does not appear in [`catalog::APPS`], or whose
@@ -57,11 +56,9 @@
 //!   participant still holds the input is **not verified** for any app here —
 //!   most implement mute in software and keep the device open, but that is an
 //!   assumption, not a measurement.
-//! - Bluetooth microphones (issue #22). The mitigation is the calendar
-//!   fallback, and the calendar is not wired to EventKit yet (MTG-01), so on a
-//!   real Mac today that fallback is dormant and AirPods users may see no
-//!   prompts at all. **They can still press record.** Every failure in this
-//!   module has that as its floor.
+//! - Bluetooth microphones (issue #22) can hide the microphone signal.
+//!   Without a matching calendar invite and app output, users can still
+//!   start recordings manually.
 //!
 //! # Nothing here leaves the machine
 //!
@@ -84,9 +81,7 @@ pub use catalog::ConferencingApp;
 
 /// A calendar event that is happening right now.
 ///
-/// Deliberately minimal, and deliberately not an EventKit type: MTG-01 is a
-/// separate piece of work, and detection must be testable and reviewable
-/// without it.
+/// Plain data so detection can run independently of the platform calendar.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CalendarEvent {
     /// The event title, shown in the prompt.
@@ -96,6 +91,8 @@ pub struct CalendarEvent {
     pub attendee_domains: Vec<String>,
     /// The event's timezone, likewise.
     pub timezone: Option<String>,
+    /// An identified conference provider from the calendar invite.
+    pub conference_service: Option<crate::calendar::conference::Service>,
 }
 
 impl CalendarEvent {
@@ -133,7 +130,7 @@ pub trait CalendarSource {
     fn current_event(&self, now: Monotonic) -> Option<CalendarEvent>;
 }
 
-/// No calendar access — the shipped default until EventKit lands (MTG-01).
+/// No calendar evidence is available.
 ///
 /// The app is fully usable this way; it only loses the fallback that covers
 /// Bluetooth microphones.
@@ -449,6 +446,7 @@ impl Detector {
     ) -> Option<Candidate> {
         // Computed once: a calendar lookup may be an EventKit round trip.
         let mut event: Option<Option<CalendarEvent>> = None;
+        let mut calendar_candidate = None;
 
         for app in catalog::APPS {
             if self.suppressed.contains(app.key) {
@@ -483,13 +481,20 @@ impl Detector {
 
             let current = event.get_or_insert_with(|| calendar.current_event(now));
             if let Some(e) = current {
-                return Some(Candidate {
+                let candidate = || Candidate {
                     app,
                     evidence: Evidence::Calendar(e.clone()),
-                });
+                };
+                match e.conference_service {
+                    None => return Some(candidate()),
+                    Some(service) if plays_output && app.conference_service() == Some(service) => {
+                        calendar_candidate.get_or_insert_with(candidate);
+                    }
+                    Some(_) => {}
+                }
             }
         }
-        None
+        calendar_candidate
     }
 
     /// Turn a candidate into the thing a person is shown.

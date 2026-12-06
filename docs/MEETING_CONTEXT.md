@@ -18,11 +18,10 @@ meeting document. Corrections are not yet shared across meetings or accounts.
 
 ## Next: calendar/email evidence
 
-The shipped meeting detector still uses `NoCalendar`. Calendars are now read to
-name recordings (Apple Calendar through EventKit, and Google accounts connected
-through Composio), but email is not connected, and calendar data is not yet used
-for name repair. Connecting an account alone will not make transcription
-context-aware; the following flow is needed:
+The native meeting detector can use a current EventKit invite when its join link
+matches a dedicated app playing audio. Calendar events can also name recordings
+through EventKit or the opt-in Composio integration. The following flow describes
+future attendee and email context for name repair:
 
 1. Link a recording to a calendar event using its actual start/end, conferencing
    URL, organizer, and event ID. Ask when concurrent events make the match ambiguous.

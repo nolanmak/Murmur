@@ -777,6 +777,7 @@ async fn detected_meeting_only_offers_consent_and_uses_the_shared_visible_start_
     sender
         .try_send(ActivitySample {
             conference: None,
+            calendar: None,
             captured_at_ns: fotw_audio::clock::host_ns(),
             snapshot: Ok(ActivitySnapshot {
                 clients: vec![
@@ -871,6 +872,7 @@ async fn detection_withdrawal_snooze_and_shutdown_cannot_acknowledge_or_replace_
     .await;
     let sample = || ActivitySample {
         conference: None,
+        calendar: None,
         captured_at_ns: fotw_audio::clock::host_ns(),
         snapshot: Ok(ActivitySnapshot {
             clients: vec![
@@ -892,6 +894,7 @@ async fn detection_withdrawal_snooze_and_shutdown_cannot_acknowledge_or_replace_
     sender
         .try_send(ActivitySample {
             conference: None,
+            calendar: None,
             captured_at_ns: fotw_audio::clock::host_ns(),
             snapshot: Err("synthetic failed probe".into()),
         })
@@ -918,6 +921,7 @@ async fn detection_withdrawal_snooze_and_shutdown_cannot_acknowledge_or_replace_
     sender
         .try_send(ActivitySample {
             conference: None,
+            calendar: None,
             captured_at_ns: fotw_audio::clock::host_ns(),
             snapshot: Err("synthetic failed probe".into()),
         })
@@ -960,6 +964,7 @@ async fn detected_start_revalidates_a_closed_sampler_without_waiting_for_the_nex
     sender
         .try_send(ActivitySample {
             conference: None,
+            calendar: None,
             captured_at_ns: fotw_audio::clock::host_ns(),
             snapshot: Ok(ActivitySnapshot {
                 clients: vec![
@@ -1020,6 +1025,7 @@ async fn native_declining_a_detected_offer_records_the_app_and_never_starts_capt
     sender
         .try_send(ActivitySample {
             conference: None,
+            calendar: None,
             captured_at_ns: fotw_audio::clock::host_ns(),
             snapshot: Ok(fotw_audio::activity::ActivitySnapshot {
                 clients: vec![
@@ -1053,6 +1059,7 @@ async fn native_declining_a_detected_offer_records_the_app_and_never_starts_capt
 fn detection_sample(app: &str) -> fotwd::native_detection::ActivitySample {
     fotwd::native_detection::ActivitySample {
         conference: None,
+        calendar: None,
         captured_at_ns: fotw_audio::clock::host_ns(),
         snapshot: Ok(fotw_audio::activity::ActivitySnapshot {
             clients: vec![

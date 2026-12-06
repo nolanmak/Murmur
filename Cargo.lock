@@ -897,6 +897,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-event-kit",
  "objc2-foundation",
+ "regex",
  "reqwest",
  "rusqlite",
  "serde",

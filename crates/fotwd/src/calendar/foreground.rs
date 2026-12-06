@@ -34,19 +34,7 @@ pub(crate) fn foreground_conference_url(
             // SAFETY: the CF type ID checked above establishes the retained type.
             let url: cidre::arc::R<cf::Url> = unsafe { cf::Type::retain(&value) };
             let url = super::parsed_join_url(&url.cf_string().to_string())?;
-            let host = url.host_str()?;
-            if matches!(
-                host,
-                "meet.google.com" | "teams.microsoft.com" | "teams.live.com"
-            ) || ["zoom.us", "zoomgov.com", "webex.com"]
-                .iter()
-                .any(|domain| {
-                    host == *domain
-                        || host
-                            .strip_suffix(domain)
-                            .is_some_and(|label| label.ends_with('.'))
-                })
-            {
+            if super::conference::service(&url).is_some() {
                 return Some((detected.key.to_owned(), url.into()));
             }
         }

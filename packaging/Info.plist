@@ -41,6 +41,6 @@
 	<key>NSAppleEventsUsageDescription</key>
 	<string>FlyOnTheWall opens a Terminal window to start a Claude Code or Codex session about a meeting when you click Talk.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>FlyOnTheWall reads your calendar locally to label recordings with the right meeting and to suggest speaker names. Calendar data never leaves your Mac.</string>
+	<string>FlyOnTheWall reads your calendar only on this Mac to identify meeting links, name recordings, and suggest speaker names. You can record and name meetings manually if you decline.</string>
 </dict>
 </plist>

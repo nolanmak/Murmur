@@ -12,7 +12,7 @@ use fotw_store::{Db, DbKey};
 use fotw_stt::{Source, TimestampSource, TranscriptSegment, Word};
 use fotwd::calendar::{
     CalendarLink, CalendarLookup, Fixed, LookupError, Participation, ScheduledEvent, Unavailable,
-    clean_event_title, lookup_match,
+    clean_event_title, conference, lookup_match, match_event_with_url,
 };
 use fotwd::enrich::enrich_meeting_with;
 use fotwd::session::{LegBuffers, SessionOutcome};
@@ -70,6 +70,36 @@ impl CalendarLookup for Spy {
         *self.0.lock().unwrap() = Some((s, e));
         Ok(Vec::new())
     }
+}
+
+#[test]
+fn extracted_conference_breaks_an_overlap_tie() {
+    let mut matching = event("later", "Call", T10 - MIN, T10 + 30 * MIN);
+    matching.join_url = conference::extract(
+        None,
+        Some("Join with Google Meet: https://meet.google.com/abc-defg-hij?hs=122"),
+        None,
+    )
+    .map(|conference| conference.join_url);
+    let others = [event("closer", "Other call", T10, T10 + 30 * MIN), matching];
+    let recording_end = T10 + 20 * MIN;
+    assert_eq!(
+        match_event_with_url(&others, T10, recording_end, None)
+            .unwrap()
+            .uid,
+        "closer"
+    );
+    assert_eq!(
+        match_event_with_url(
+            &others,
+            T10,
+            recording_end,
+            Some("https://meet.google.com/abc-defg-hij?authuser=1"),
+        )
+        .unwrap()
+        .uid,
+        "later"
+    );
 }
 
 #[test]

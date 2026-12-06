@@ -1189,7 +1189,6 @@ fn detect(seconds: u64) -> ExitCode {
 
     println!("FlyOnTheWall detect — {seconds}s, recording nothing");
     println!("  conjunction: a known conferencing app AND that app holding the mic");
-    println!("  (or a calendar match, once EventKit lands — MTG-01)");
     println!();
 
     let started = std::time::Instant::now();
