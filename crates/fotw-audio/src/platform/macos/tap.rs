@@ -47,11 +47,43 @@ use crate::error::TapError;
 use crate::format::{SampleFormat, StreamFormat};
 use crate::frames::{FrameFlags, FrameSink};
 use crate::ids::{AppRef, TapId};
+use crate::tap_level::TapLevel;
 
 /// Everything the IOProc block needs, allocated before the tap starts.
 struct IoState {
-    sink: Mutex<Option<CaptureSink>>,
+    sink: Mutex<Option<ActiveSink>>,
     device_frames: AtomicU64,
+}
+
+struct ActiveSink {
+    sink: CaptureSink,
+    level: TapLevel,
+    corrected: Vec<f32>,
+    sample_rate: f64,
+    output_channels: Option<u32>,
+}
+
+impl ActiveSink {
+    fn new(
+        sink: Box<dyn FrameSink>,
+        format: StreamFormat,
+        capacity_frames: usize,
+        output_channels: Option<u32>,
+    ) -> Self {
+        Self {
+            sink: CaptureSink::new(sink),
+            level: TapLevel::default(),
+            corrected: vec![0.0; capacity_frames * usize::from(format.channels)],
+            sample_rate: f64::from(format.sample_rate_hz),
+            output_channels,
+        }
+    }
+}
+
+fn output_channels() -> Option<u32> {
+    let device = ca::System::default_output_device().ok()?;
+    let config = device.output_stream_cfg().ok()?;
+    Some(config.buffers().iter().map(|buf| buf.number_channels).sum())
 }
 
 /// A running system-audio tap.
@@ -178,6 +210,12 @@ impl SystemTap {
             })?;
 
             let input_asbd = aggregate_input_asbd(&device);
+            // Reserve on the control thread. A route with a larger buffer than
+            // the reservation goes through the existing format recovery path.
+            let capacity_frames = device
+                .buf_frame_size_range()
+                .map_or(0, |range| range.max as usize)
+                .clamp(16_384, 65_536);
             assets.set_system_device(device);
             let format = io_format(input_asbd, || {
                 assets.system_tap().asbd().map_err(|e| {
@@ -187,13 +225,14 @@ impl SystemTap {
 
             // --- 5. IOProc on a dedicated serial queue -----------------------
             self.state.device_frames.store(0, Ordering::Release);
+            let active = ActiveSink::new(sink, format, capacity_frames, output_channels());
             {
                 let mut guard = self
                     .state
                     .sink
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
-                *guard = Some(CaptureSink::new(sink));
+                *guard = Some(active);
             }
 
             let queue = dispatch::Queue::serial_with_ar_pool();
@@ -234,7 +273,7 @@ fn on_io(
         // than blocking a real-time thread.
         return;
     };
-    let Some(sink) = guard.as_mut() else {
+    let Some(active) = guard.as_mut() else {
         return;
     };
 
@@ -243,7 +282,7 @@ fn on_io(
     // The typed error is a callback fault, so the supervisor rebuilds and
     // re-reads the format instead of recording garbage.
     if input.number_buffers != 1 {
-        sink.on_error(TapError::StreamFormatChanged);
+        active.sink.on_error(TapError::StreamFormatChanged);
         return;
     }
     let buf = &input.buffers[0];
@@ -252,13 +291,17 @@ fn on_io(
         || buf.number_channels != channels
         || !u64::from(buf.data_bytes_size).is_multiple_of(channels_u64 * 4)
     {
-        sink.on_error(TapError::StreamFormatChanged);
+        active.sink.on_error(TapError::StreamFormatChanged);
         return;
     }
     if buf.data.is_null() || buf.data_bytes_size == 0 {
         return;
     }
     let samples = buf.data_bytes_size as usize / std::mem::size_of::<f32>();
+    let Some(corrected) = active.corrected.get_mut(..samples) else {
+        active.sink.on_error(TapError::StreamFormatChanged);
+        return;
+    };
     // SAFETY: Core Audio guarantees `data` points to `data_bytes_size` bytes
     // of interleaved f32 for the lifetime of this callback, and we neither
     // retain nor mutate it.
@@ -273,7 +316,15 @@ fn on_io(
     let mut flags = FrameFlags::empty();
     flags.set(FrameFlags::SILENT, pcm.iter().all(|s| *s == 0.0));
 
-    sink.on_input(pcm, input_time, before, frames, flags);
+    active.level.process(
+        pcm,
+        corrected,
+        frames as f64 / active.sample_rate,
+        channels as usize,
+    );
+    active
+        .sink
+        .on_input(corrected, input_time, before, frames, flags);
 }
 
 /// The composition of our tap-only private aggregate device.
@@ -415,11 +466,20 @@ impl crate::tap::AudioTap for SystemTap {
     fn stop_observed(&mut self, stopped: &mut dyn FnMut()) -> Result<(), TapError> {
         // Revoke application delivery and finish any admitted sink call before
         // entering native Stop/unregistration. Retained failed callbacks see None.
-        self.state
+        let active = self
+            .state
             .sink
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
+        if let Some(active) = active {
+            eprintln!(
+                "fotw-audio: system tap {} output_channels={:?} input_rms={:?}",
+                self.id,
+                active.output_channels,
+                active.level.input_rms(),
+            );
+        }
         if let Some(failure) = &self.cleanup_failure {
             if failure.state.capture_stopped() {
                 stopped();
@@ -542,10 +602,15 @@ mod bluetooth_route_tests {
         let samples = Arc::new(AtomicUsize::new(0));
         let errors = Arc::new(AtomicUsize::new(0));
         let state = IoState {
-            sink: Mutex::new(Some(CaptureSink::new(Box::new(Counting {
-                samples: samples.clone(),
-                errors: errors.clone(),
-            })))),
+            sink: Mutex::new(Some(ActiveSink::new(
+                Box::new(Counting {
+                    samples: samples.clone(),
+                    errors: errors.clone(),
+                }),
+                StreamFormat::new(48_000, 2, SampleFormat::F32),
+                2,
+                None,
+            ))),
             device_frames: AtomicU64::new(0),
         };
         let mut pcm = [0.25_f32, -0.25, 0.5, -0.5];

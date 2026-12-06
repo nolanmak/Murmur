@@ -825,10 +825,12 @@ name = "fotw-stt"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "fotw-audio",
  "fotw-speechd-client",
  "futures-util",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "tempfile",
  "thiserror",
  "tokio",
