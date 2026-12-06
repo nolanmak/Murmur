@@ -228,6 +228,9 @@ pub fn fingerprint(segments: &[SourceSegment], corrections: &[NameCorrection]) -
 ///
 /// The meeting or its transcript could not be read. No content.
 pub fn load_input(db: &mut Db, row: &ReleaseRow) -> Result<(PrepareInput, String), &'static str> {
+    if crate::calendar::release_is_suppressed(db, &row.meeting_id) {
+        return Err("not_ready");
+    }
     let mut input = transcript_input(db, &row.meeting_id, &row.event_title)?;
     input.recipients = row
         .recipients
@@ -291,7 +294,7 @@ pub(crate) fn transcript_input(
         started_at_ms: meeting.started_at_ms,
         segments,
         corrections,
-        include_summary_spellings: matches!(crate::invitees::enabled(db), Ok(None | Some(true))),
+        include_summary_spellings: matches!(crate::invitees::enabled(db), Ok(Some(true))),
         recipients: Vec::new(),
     })
 }
@@ -597,7 +600,7 @@ impl Worker {
     > {
         {
             let mut db = self.db();
-            if c.state != "ready" {
+            if c.state != "ready" || crate::calendar::release_is_suppressed(&db, &c.id) {
                 return Err("not_ready");
             }
             let receipts = crate::enrich::read_receipts(&db);

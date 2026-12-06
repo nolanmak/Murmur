@@ -13,10 +13,18 @@ Clock tests cover fractional timebases, intermediate-overflow avoidance,
 saturation, rollback clamping, stable epoch and the public clock lying between
 two direct native continuous-clock readings. The initial conversion regression
 returned 9 seconds instead of the expected 300 seconds for a synthetic timebase.
-This is conversion/source evidence, not a physical suspend/resume test. The
-continuous clock alone cannot identify the precise suspend boundary or prevent
-resumed samples arriving before wake handling; notifications and wake-gap ordering
-remain required.
+This is conversion/source evidence. Physical suspend/resume still needs hardware
+validation.
+
+Each macOS recording source watches for IOKit power notifications on a run-loop
+thread, including in the headless daemon. The sleep notification fences the old
+tap's audio delivery before acknowledging sleep. Wake invalidates that generation
+and uses the existing device-change debounce and bounded recovery path. The gap
+runs from the last accepted buffer's callback time (or tap startup if there were
+no buffers) to replacement startup, on the continuous clock. The existing
+archive writer pads that interval and records it as `sleep-wake`. The callback
+boundary is an estimate at buffer granularity. If the sleep notification was
+missed, callbacks can still arrive until the wake notification fences them.
 
 Device listener registration now owns its cleanup guard before adding the first
 property. A later add failure rolls back every successful registration before
@@ -25,6 +33,5 @@ second-add failure leaked a HAL-retained callback; it now checks failure at each
 of the three positions and proves the captured signal is released. This opens no
 audio tap and does not simulate a physical device switch.
 
-This is partial implementation of #121. Physical suspend/resume, wake-boundary
-ordering, native callback quiescence and bounded device operations remain open.
-The clock change does not make every application timeout sleep-aware.
+The clock change applies to capture time. Native device operations remain
+synchronous.

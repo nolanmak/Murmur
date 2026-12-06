@@ -201,10 +201,12 @@ impl SummarizeSettingsDoc {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SummarizeStatus {
-    /// `anthropic`, `claude-cli`, `codex-cli`, `off`, `local-setup-required`
-    /// or `none` — which destination/state a
+    /// `anthropic`, `claude-cli`, `codex-cli`, `off`, `local-setup-required`,
+    /// `local-installed` or `none` — which destination/state a
     /// meeting finishing now would get.
     pub engine: String,
+    /// Selected pinned model identity, independent of package availability.
+    pub local_model: Option<String>,
     /// Whether the configured binary resolves for the daemon.
     pub binary_resolves: bool,
     /// What the settings row holds, verbatim.

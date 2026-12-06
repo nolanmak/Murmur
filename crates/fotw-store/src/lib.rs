@@ -36,6 +36,7 @@
 mod archive;
 mod db;
 mod delete;
+mod disclosure;
 mod documents;
 mod error;
 pub mod export;
@@ -54,8 +55,8 @@ mod shares;
 mod speech;
 
 pub use crate::archive::{
-    ArchiveOptions, ArchiveReport, Conflict, ImportReport, LIBRARY_SCHEMA, LibraryManifest,
-    PLAINTEXT_WARNING, Progress, Projection, archived_tables,
+    ArchiveOptions, ArchiveReport, Conflict, ImportReport, LEGACY_SWEEP_KEY, LIBRARY_SCHEMA,
+    LibraryManifest, PLAINTEXT_WARNING, Progress, Projection, archived_tables,
 };
 pub use crate::db::Db;
 pub use crate::delete::DeleteOutcome;
@@ -63,7 +64,7 @@ pub use crate::error::{Result, StoreError};
 pub use crate::export::{Blob, Clipboard, MEETING_SCHEMA, MeetingDoc};
 pub use crate::ids::{new_id, now_ms};
 pub use crate::key::DbKey;
-pub use crate::media::{AudioFile, AudioRow, NewRecording};
+pub use crate::media::{AudioFile, AudioRow, CAPTURE_REVIEW_PREFIX, NewRecording};
 pub use crate::migrations::{LATEST_SCHEMA_VERSION, OwnershipRepair};
 pub use crate::models::{
     Meeting, NewMeeting, NewSegment, NewSummary, NoteAnchor, StoredSegment, Summary,

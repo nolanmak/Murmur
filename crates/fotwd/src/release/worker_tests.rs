@@ -240,6 +240,7 @@ fn event(uid: &str, start: i64, attendees: Vec<Attendee>) -> ScheduledEvent {
         participation: Participation::Accepted,
         source: "eventkit",
         invitees: Vec::new(),
+        join_url: None,
         ical_uid: Some(format!("ical-{uid}")),
         attendees,
     }
@@ -1429,6 +1430,59 @@ async fn auto_unlocks_from_human_decisions_for_the_current_engine() {
     assert!(!r.control.settings().auto_unlocked);
 }
 
+#[test]
+fn decision_tallies_count_human_outcomes_across_engines() {
+    let db = Db::open_in_memory(&DbKey::from_bytes([9; 32])).unwrap();
+    let conn = db.conn();
+    let library = |approved_unchanged, approved_edited, dropped| store::DecisionTally {
+        engine_id: None,
+        approved_unchanged,
+        approved_edited,
+        dropped,
+    };
+    assert_eq!(
+        store::decision_tallies(conn).unwrap(),
+        vec![library(0, 0, 0)]
+    );
+
+    for (engine, outcome, count) in [
+        (ENGINE, decision::APPROVED_UNCHANGED, 20),
+        (ENGINE, decision::APPROVED_EDITED, 4),
+        (ENGINE, decision::DROPPED, 1),
+        ("other-engine", decision::APPROVED_UNCHANGED, 18),
+        ("other-engine", decision::APPROVED_EDITED, 2),
+        ("other-engine", decision::DROPPED, 4),
+        (ENGINE, decision::AUTO, 1),
+        ("other-engine", decision::SENT_AGAIN, 1),
+        ("excluded-engine", decision::WRONG_EVENT, 1),
+    ] {
+        for _ in 0..count {
+            store::record_decision(conn, "m", engine, outcome, 1).unwrap();
+        }
+    }
+
+    let tallies = store::decision_tallies(conn).unwrap();
+    assert_eq!(tallies[0], library(38, 6, 5));
+    assert_eq!(tallies[0].total(), 49);
+    store::record_decision(conn, "m", "other-engine", decision::DROPPED, 2).unwrap();
+    let tallies = store::decision_tallies(conn).unwrap();
+    assert_eq!(tallies[0].total(), store::AUTO_UNLOCK_REVIEW_MIN);
+    assert_eq!(
+        tallies,
+        vec![
+            library(38, 6, 6),
+            store::DecisionTally {
+                engine_id: Some(ENGINE.into()),
+                ..library(20, 4, 1)
+            },
+            store::DecisionTally {
+                engine_id: Some("other-engine".into()),
+                ..library(18, 2, 5)
+            },
+        ]
+    );
+}
+
 #[tokio::test]
 async fn the_fingerprint_ignores_notes_and_the_title() {
     let r = rig();
@@ -1658,7 +1712,7 @@ async fn the_outbox_lists_waiting_rows_oldest_first_with_the_badge() {
 }
 
 #[tokio::test]
-async fn saved_invitee_preference_controls_only_release_summary_spellings() {
+async fn saved_invitee_preference_controls_release_model_names() {
     use super::{cut::tests::Fake, render, review, summary};
     use serde_json::{Value, json};
 
@@ -1668,11 +1722,11 @@ async fn saved_invitee_preference_controls_only_release_summary_spellings() {
     let id = r.meeting_at(T0 - HOUR, 10, attendees);
     r.pass().await;
     let row = r.row(&id);
-    let mut baseline = None;
+    let mut baseline: Option<(Value, Value, Value, String)> = None;
 
     for (choice, bytes) in [
-        ("default", None),
         ("On", Some(&b"true"[..])),
+        ("default", None),
         ("Off", Some(&b"false"[..])),
         ("invalid", Some(&b"not a boolean"[..])),
         ("unreadable", Some(&b"false\xff"[..])),
@@ -1685,6 +1739,13 @@ async fn saved_invitee_preference_controls_only_release_summary_spellings() {
                     .execute(
                         "UPDATE settings SET value = CAST(?2 AS TEXT) WHERE key = ?1",
                         (crate::invitees::ENABLED_KEY, bytes),
+                    )
+                    .unwrap();
+            } else {
+                db.conn()
+                    .execute(
+                        "DELETE FROM settings WHERE key = ?1",
+                        [crate::invitees::ENABLED_KEY],
                     )
                     .unwrap();
             }
@@ -1718,8 +1779,12 @@ async fn saved_invitee_preference_controls_only_release_summary_spellings() {
         if let Some((baseline_names, baseline_review, baseline_summary, baseline_print)) = &baseline
         {
             assert_eq!(
-                &review_packet, baseline_review,
-                "{choice}: changed the review packet for the same release payload"
+                review_packet["review_packet"]["index_map"],
+                baseline_review["review_packet"]["index_map"]
+            );
+            assert!(
+                !review_packet.to_string().contains("Bea Example"),
+                "{choice}"
             );
             assert_eq!(&summary_notes, baseline_summary, "{choice}");
             assert_eq!(&print, baseline_print, "{choice}");
@@ -1727,6 +1792,14 @@ async fn saved_invitee_preference_controls_only_release_summary_spellings() {
                 assert_eq!(&names, baseline_names);
             } else {
                 assert_eq!(names, json!([]), "{choice}: summary received display names");
+                assert!(
+                    !summary_fake
+                        .request(0)
+                        .user_notes
+                        .unwrap()
+                        .contains("Bea Example"),
+                    "{choice}"
+                );
             }
         } else {
             assert!(names.as_array().unwrap().contains(&json!("Bea Example")));

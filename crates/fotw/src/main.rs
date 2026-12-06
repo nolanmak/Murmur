@@ -1,24 +1,13 @@
-//! `fotw` — a small capture-diagnostics CLI, separate from `fotwd`.
-//!
-//! It has two commands: `doctor`, below, and `record [seconds] [dir]`, which
-//! captures system audio into a session directory (`record.rs`). Everything a
-//! user configures or recovers — provider keys, the summary engine, the
-//! Recovery Key, exports — is a `fotwd` subcommand.
-//!
-//! `record` reads the app library audio-exclusion policy before opening taps;
-//! `--library` selects an existing library containing `db.sqlite3`.
-//!
-//! `doctor` matters more than it looks. There is **no public API** to query
-//! the macOS system-audio permission, and a denial delivers silence that is
-//! indistinguishable from a quiet room. A round-trip capture is the only
-//! truthful answer available, so that is what this does.
+//! Capture diagnostics, device-free recording, and manual session recovery.
 
+mod cli_summary;
+mod offline;
 mod record;
 mod record_options;
 
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use fotw_audio::{
@@ -26,10 +15,36 @@ use fotw_audio::{
     platform,
 };
 
+const USAGE: &str = "\
+Usage:
+  fotw doctor
+  fotw record [seconds] [dir] [--library directory]
+  fotw record --backend file --input <wav> [--duration 90m] [--speed 50x] [--output <dir>]
+  fotw transcribe <wav> --provider <whisper|mock> [--model <path>]
+  fotw recover <session-dir> [--provider <whisper|mock>] [--model <path>]
+
+File recording also accepts --provider and --model. Record and recover accept
+--summary-config <json> for a configured local summary runtime.";
+
 fn main() -> ExitCode {
+    #[cfg(target_os = "macos")]
+    if let Some(result) = fotwd::local_summary::run_worker_if_requested() {
+        return report(result);
+    }
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("doctor") => doctor(),
+        Some("doctor") if args.len() == 1 => doctor(),
+        Some("doctor") => report(Err("usage: fotw doctor".into())),
+        Some("transcribe") => report(offline::transcribe(&args[1..])),
+        Some("recover") => report(offline::recover(&args[1..])),
+        Some("record") if args.iter().any(|arg| arg == "--backend") => {
+            report(offline::record(&args[1..]))
+        }
+        Some("-h" | "--help" | "help") => {
+            println!("{USAGE}");
+            ExitCode::SUCCESS
+        }
         Some("record") => {
             let options = match record_options::RecordOptions::parse(&args[1..]) {
                 Ok(options) => options,
@@ -55,11 +70,21 @@ fn main() -> ExitCode {
         }
         Some(other) => {
             eprintln!("fotw: unknown command `{other}`");
-            eprintln!("usage: fotw <doctor|record [seconds] [dir] [--library directory]>");
+            eprintln!("{USAGE}");
             ExitCode::FAILURE
         }
         None => {
-            eprintln!("usage: fotw <doctor|record [seconds] [dir] [--library directory]>");
+            eprintln!("{USAGE}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn report(result: Result<(), String>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("fotw: {error}");
             ExitCode::FAILURE
         }
     }
@@ -72,6 +97,7 @@ struct Stats {
     nonzero: AtomicU64,
     silent_buffers: AtomicUsize,
     errors: AtomicUsize,
+    permission_denied: AtomicBool,
 }
 
 struct ProbeSink(Arc<Stats>);
@@ -82,14 +108,18 @@ impl FrameSink for ProbeSink {
         self.0
             .samples
             .fetch_add(pcm.len() as u64, Ordering::Relaxed);
-        let nz = pcm.iter().filter(|s| **s != 0.0).count() as u64;
-        self.0.nonzero.fetch_add(nz, Ordering::Relaxed);
         if flags.contains(FrameFlags::SILENT) {
             self.0.silent_buffers.fetch_add(1, Ordering::Relaxed);
+        } else {
+            let nonzero = pcm.iter().filter(|s| s.is_finite() && **s != 0.0).count() as u64;
+            self.0.nonzero.fetch_add(nonzero, Ordering::Relaxed);
         }
     }
 
-    fn on_error(&mut self, _e: TapError) {
+    fn on_error(&mut self, error: TapError) {
+        if error.is_permission() {
+            self.0.permission_denied.store(true, Ordering::Relaxed);
+        }
         self.0.errors.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -102,10 +132,12 @@ fn doctor() -> ExitCode {
         if in_bundle() {
             "yes"
         } else {
-            "NO — see below"
+            "no (capture may use the terminal’s permission)"
         }
     );
 
+    println!("  default output: {}", default_output());
+    println!("  daemon        : {}", daemon_status());
     let plat = platform::host();
     let caps = plat.caps();
     println!("  system mix    : {}", caps.system_mix);
@@ -118,31 +150,43 @@ fn doctor() -> ExitCode {
     let mut tap = match plat.open_system(SystemScope::DefaultOutputMix, FormatRequest::any()) {
         Ok(t) => t,
         Err(e) => {
-            println!("\n  ✗ could not create the tap: {e}");
-            return ExitCode::FAILURE;
+            println!("  tap creation  : failed ({e})");
+            return probe_error(&e);
         }
     };
 
+    println!("  tap creation  : succeeded");
     let stats = Arc::new(Stats::default());
     let format = match tap.start(Box::new(ProbeSink(Arc::clone(&stats)))) {
         Ok(f) => f,
         Err(e) => {
-            println!("\n  ✗ could not start the tap: {e}");
-            return ExitCode::FAILURE;
+            println!("  tap start     : failed ({e})");
+            return probe_error(&e);
         }
     };
     println!("  tap format    : {format}");
 
-    let probe = Duration::from_secs(3);
+    let probe = Duration::from_secs(1);
+    println!("\n  capturing the default output for {}s…", probe.as_secs());
+    #[cfg(target_os = "macos")]
+    let tone = fotwd::onboard::ToneSource::start();
+    #[cfg(target_os = "macos")]
+    let tone_started = tone.playing();
+    #[cfg(not(target_os = "macos"))]
+    let tone_started = false;
     println!(
-        "\n  capturing for {}s — play some audio now…",
-        probe.as_secs()
+        "  test tone     : {}",
+        if tone_started {
+            "started"
+        } else {
+            "unavailable; play audio manually"
+        }
     );
     let began = Instant::now();
     while began.elapsed() < probe {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let _ = tap.stop();
+    let stop = tap.stop();
 
     let callbacks = stats.callbacks.load(Ordering::Relaxed);
     let samples = stats.samples.load(Ordering::Relaxed);
@@ -163,29 +207,95 @@ fn doctor() -> ExitCode {
     );
     println!("  silent buffers: {silent}/{callbacks}");
 
-    println!();
-    if callbacks == 0 {
-        println!("  ✗ NO CALLBACKS. The IOProc never fired. Either the tap was not");
-        println!("    registered, or permission was denied — the two are");
-        println!("    indistinguishable from here.");
-        println!("    Try: tccutil reset AudioCapture com.flyonthewall.fotw");
-        return ExitCode::FAILURE;
-    }
-    if nonzero == 0 {
-        println!("  ✗ CALLBACKS BUT ONLY SILENCE.");
-        println!("    Three causes, in order of likelihood:");
-        println!("      1. nothing was playing — re-run with audio");
-        println!("      2. permission denied (a denial delivers silence, not an error)");
-        println!("      3. the macOS 26 all-zero-buffer defect (CAP-05)");
-        println!("    Grant: System Settings → Privacy & Security →");
-        println!("           Screen & System Audio Recording");
-        return ExitCode::FAILURE;
-    }
-    println!(
-        "  ✓ CAPTURING REAL AUDIO — {nonzero} non-zero samples in {}s",
-        probe.as_secs()
+    let errors = stats.errors.load(Ordering::Relaxed);
+    println!("  tap errors    : {errors}");
+    let result = probe_result(
+        stats.permission_denied.load(Ordering::Relaxed),
+        callbacks,
+        nonzero,
+        tone_started,
     );
-    ExitCode::SUCCESS
+    println!("  TCC probe     : {}", result.message());
+    if let Err(error) = stop {
+        println!("  tap stop      : failed ({error})");
+        return ExitCode::FAILURE;
+    }
+    if result == ProbeResult::Working && errors == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ProbeResult {
+    Working,
+    PermissionDenied,
+    NoCallbacks,
+    Silence,
+    SilentWithTone,
+}
+
+impl ProbeResult {
+    fn message(&self) -> &'static str {
+        match self {
+            Self::Working => "working (non-zero system audio received)",
+            Self::PermissionDenied => "permission denied by the capture backend",
+            Self::NoCallbacks => "inconclusive (no callbacks; check permission and output device)",
+            Self::SilentWithTone => {
+                "permission denial suspected (silence during the test tone; check the output device and System Settings > Privacy & Security > Screen & System Audio Recording)"
+            }
+            Self::Silence => {
+                "inconclusive (silence; play known audible audio and check System Settings > Privacy & Security > Screen & System Audio Recording)"
+            }
+        }
+    }
+}
+
+fn probe_result(denied: bool, callbacks: usize, nonzero: u64, tone_started: bool) -> ProbeResult {
+    if denied {
+        ProbeResult::PermissionDenied
+    } else if nonzero > 0 {
+        ProbeResult::Working
+    } else if callbacks == 0 {
+        ProbeResult::NoCallbacks
+    } else if tone_started {
+        ProbeResult::SilentWithTone
+    } else {
+        ProbeResult::Silence
+    }
+}
+
+fn probe_error(error: &TapError) -> ExitCode {
+    let result = if error.is_permission() {
+        ProbeResult::PermissionDenied.message()
+    } else {
+        "unavailable (tap could not run)"
+    };
+    println!("  TCC probe     : {result}");
+    ExitCode::FAILURE
+}
+
+fn default_output() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        platform::macos::default_output_uid().unwrap_or_else(|| "unavailable".into())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "unavailable on this platform".into()
+    }
+}
+
+fn daemon_status() -> &'static str {
+    match std::process::Command::new("pgrep")
+        .args(["-x", "fotwd"])
+        .output()
+    {
+        Ok(process) if process.status.success() => "fotwd process running",
+        Ok(process) if process.status.code() == Some(1) => "fotwd process not found",
+        _ => "unknown (process lookup unavailable)",
+    }
 }
 
 fn in_bundle() -> bool {
@@ -203,4 +313,36 @@ fn os_version() -> String {
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|| "unknown".into())
+}
+
+#[cfg(test)]
+mod doctor_tests {
+    use super::*;
+
+    #[test]
+    fn silence_and_missing_callbacks_do_not_prove_permission_denial() {
+        assert_eq!(probe_result(false, 10, 0, false), ProbeResult::Silence);
+        assert_eq!(
+            probe_result(false, 10, 0, true),
+            ProbeResult::SilentWithTone
+        );
+        assert_eq!(probe_result(false, 0, 0, true), ProbeResult::NoCallbacks);
+        assert_eq!(
+            probe_result(true, 0, 0, false),
+            ProbeResult::PermissionDenied
+        );
+        assert_eq!(probe_result(false, 10, 20, true), ProbeResult::Working);
+    }
+
+    #[test]
+    fn invalid_samples_and_buffers_marked_silent_are_not_signal() {
+        let stats = Arc::new(Stats::default());
+        let mut sink = ProbeSink(Arc::clone(&stats));
+        let stamp = CaptureTimestamp::new(0, 0);
+        sink.on_frames(&[0.0, f32::NAN, f32::INFINITY], stamp, FrameFlags::empty());
+        sink.on_frames(&[0.8], stamp, FrameFlags::SILENT);
+        assert_eq!(stats.nonzero.load(Ordering::Relaxed), 0);
+        sink.on_frames(&[-0.1], stamp, FrameFlags::empty());
+        assert_eq!(stats.nonzero.load(Ordering::Relaxed), 1);
+    }
 }

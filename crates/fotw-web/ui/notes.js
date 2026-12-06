@@ -344,6 +344,10 @@
       if(composing && section.isConnected!==false)editVisible();
       selection=null;cancelTimers();
     };
+    view.discard=()=>{
+      cancelTimers();composing=false;checkpoint=null;selection=null;
+      draft.composing=false;draft.view=null;input.value='';section.remove();
+    };
     view.release=()=>{
       if(draft.view!==view)return;
       view.prepare();composing=false;checkpoint=null;draft.view=null;draft.notify=()=>{};
@@ -459,7 +463,17 @@
     md.addEventListener('click',()=>download('md'));json.addEventListener('click',()=>download('json'));
     retry.addEventListener('click',load);load();return {load};
   }
-  root.FOTWNotes={Draft,RecordingClock,mount,flushAll,release,linkSession,finishSession,mountRecovery,mountRecovered,blocks,remapAnchors};
+  function discardSession(id) {
+    const key='session:'+id, draft=drafts.get(key);
+    if(!draft)return;
+    draft.view?.discard();
+    draft.readVersion++;
+    draft.body='';draft.anchors=[];draft.dirty=false;draft.loaded=false;
+    draft.notify=()=>{};
+    drafts.delete(key);
+  }
+
+  root.FOTWNotes={Draft,RecordingClock,mount,flushAll,release,linkSession,finishSession,discardSession,mountRecovery,mountRecovered,blocks,remapAnchors};
   if(typeof window!=='undefined' && window.addEventListener) {
     window.addEventListener('beforeunload',e=>{
       if([...drafts.values()].some(d=>d.dirty||d.pending||d.composing)) { e.preventDefault();e.returnValue=''; }

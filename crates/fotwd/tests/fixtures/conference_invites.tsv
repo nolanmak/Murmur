@@ -1,0 +1,62 @@
+Zoom	https://zoom.us/j/123456789?pwd=example	Join meeting\nhttps://zoom.us/j/123456789?pwd=example\nMeeting agenda follows.
+Zoom	https://zoom.us/w/123456789?tk=example	Dial-in details\nVideo: <https://zoom.us/w/123456789?tk=example>
+Zoom	https://zoom.us/my/example	Join us (https://zoom.us/my/example).
+Zoom	https://acme.zoom.us/j/12345678901	Join video call: https://acme.zoom.us/j/12345678901\nPasscode is in the invite.
+Zoom	https://acme.zoom.us/my/first.last	<a href="https://acme.zoom.us/my/first.last">Join meeting</a>
+Zoom	https://us02web.zoom.us/j/123456789?pwd=demo&from=invite	When: Wednesday\nWhere: https://us02web.zoom.us/j/123456789?pwd=demo&from=invite.
+Zoom	https://zoomgov.com/j/123456789	Video conference: https://zoomgov.com/j/123456789
+GoogleMeet	https://meet.google.com/abc-defg-hij	Join meeting\nhttps://meet.google.com/abc-defg-hij\nMeeting agenda follows.
+GoogleMeet	https://meet.google.com/xyz-abcd-efg?authuser=1	Dial-in details\nVideo: <https://meet.google.com/xyz-abcd-efg?authuser=1>
+GoogleMeet	https://meet.google.com/lookup/teamweekly	Join us (https://meet.google.com/lookup/teamweekly).
+GoogleMeet	https://meet.google.com/aaa-bbbb-ccc?hs=122	Join video call: https://meet.google.com/aaa-bbbb-ccc?hs=122\nPasscode is in the invite.
+Teams	https://teams.microsoft.com/l/meetup-join/19%3ameeting_example%40thread.v2/0?context=%7B%7D	Join meeting\nhttps://teams.microsoft.com/l/meetup-join/19%3ameeting_example%40thread.v2/0?context=%7B%7D\nMeeting agenda follows.
+Teams	https://teams.microsoft.com/l/meetup-join/19%3ameeting_demo/0	Dial-in details\nVideo: <https://teams.microsoft.com/l/meetup-join/19%3ameeting_demo/0>
+Teams	https://teams.live.com/meet/123456789?p=demo	Join us (https://teams.live.com/meet/123456789?p=demo).
+Teams	https://teams.live.com/l/invite/FEAexample	Join video call: https://teams.live.com/l/invite/FEAexample\nPasscode is in the invite.
+Teams	https://teams.microsoft.com/meet/123456789?p=example	<a href="https://teams.microsoft.com/meet/123456789?p=example">Join meeting</a>
+Webex	https://acme.webex.com/meet/jane	Join meeting\nhttps://acme.webex.com/meet/jane\nMeeting agenda follows.
+Webex	https://acme.webex.com/join/jane	Dial-in details\nVideo: <https://acme.webex.com/join/jane>
+Webex	https://acme.webex.com/acme/j.php?MTID=mexample	Join us (https://acme.webex.com/acme/j.php?MTID=mexample).
+Webex	https://acme.webex.com/wbxmjs/joinservice/sites/acme/meeting/download/abc	Join video call: https://acme.webex.com/wbxmjs/joinservice/sites/acme/meeting/download/abc\nPasscode is in the invite.
+Webex	https://acme.webex.com/weblink/join/r123	<a href="https://acme.webex.com/weblink/join/r123">Join meeting</a>
+Webex	https://acme.webex.com/webappng/sites/acme/meeting/info/123	When: Wednesday\nWhere: https://acme.webex.com/webappng/sites/acme/meeting/info/123.
+Slack	https://app.slack.com/huddle/T123/C456	Join meeting\nhttps://app.slack.com/huddle/T123/C456\nMeeting agenda follows.
+Slack	https://app.slack.com/huddle/TABCDE/D123?foo=bar	Dial-in details\nVideo: <https://app.slack.com/huddle/TABCDE/D123?foo=bar>
+Slack	https://app.slack.com/huddle/TABCDE/GABCDE	Join us (https://app.slack.com/huddle/TABCDE/GABCDE).
+Slack	https://app.slack.com/huddle/T000/C001	Join video call: https://app.slack.com/huddle/T000/C001\nPasscode is in the invite.
+Around	https://around.co/r/design	Join meeting\nhttps://around.co/r/design\nMeeting agenda follows.
+Around	https://www.around.co/r/team-sync	Dial-in details\nVideo: <https://www.around.co/r/team-sync>
+Around	https://around.co/r/example?guest=1	Join us (https://around.co/r/example?guest=1).
+Around	https://around.co/r/weekly-review	Join video call: https://around.co/r/weekly-review\nPasscode is in the invite.
+Whereby	https://whereby.com/team-sync	Join meeting\nhttps://whereby.com/team-sync\nMeeting agenda follows.
+Whereby	https://acme.whereby.com/weekly	Dial-in details\nVideo: <https://acme.whereby.com/weekly>
+Whereby	https://whereby.com/design-review?roomKey=example	Join us (https://whereby.com/design-review?roomKey=example).
+Whereby	https://whereby.com/example-room	Join video call: https://whereby.com/example-room\nPasscode is in the invite.
+Whereby	https://acme.whereby.com/standup	<a href="https://acme.whereby.com/standup">Join meeting</a>
+Discord	https://discord.gg/AbCd12	Join meeting\nhttps://discord.gg/AbCd12\nMeeting agenda follows.
+Discord	https://discord.com/invite/example	Dial-in details\nVideo: <https://discord.com/invite/example>
+Discord	https://discordapp.com/invite/example	Join us (https://discordapp.com/invite/example).
+Discord	https://discord.com/channels/123456789/987654321	Join video call: https://discord.com/channels/123456789/987654321\nPasscode is in the invite.
+Discord	https://discord.com/channels/@me/123456789	<a href="https://discord.com/channels/@me/123456789">Join meeting</a>
+-	-	Zoom 123 456 789, passcode example
+-	-	Use Teams or Slack for questions
+-	-	Google Meet link to follow
+-	-	See the notes on Whereby and Around
+-	-	Discord channel 123456789
+-	-	zoom.us/j/123456789 is plain text
+-	-	https://zoom.us.evil.test/j/123456789
+-	-	https://zoom.us@evil.test/j/123456789
+-	-	https://example.test/https://zoom.us/j/123456789
+-	-	https://meet.google.com/about/
+-	-	https://teams.microsoft.com/l/channel/123
+-	-	https://acme.webex.com/support
+-	-	https://app.slack.com/client/T123/C456
+-	-	https://around.co/pricing
+-	-	https://whereby.com/information/
+-	-	https://discord.com/channels/123/456/789
+-	-	xhttps://zoom.us/j/123456789
+-	-	https://example.test/?next=https://zoom.us/j/123456789
+-	-	https://discord.gg/
+-	-	https://notzoom.us/j/123456789
+-	-	https://acme.webex.com/acme/j.php?locale=en_US
+-	-	https://teams.microsoft.com/L/INVITE/AbCd123

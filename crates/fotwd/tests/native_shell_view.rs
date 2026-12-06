@@ -150,6 +150,42 @@ fn a_per_source_failure_is_actionable_without_an_aggregate_error() {
 }
 
 #[test]
+fn reconnect_and_local_fallback_keep_the_capture_clock_and_stop_available() {
+    use fotw_web::recorder::{CaptureSource, SpeechState};
+
+    for (elapsed_ms, provider, model, state, elapsed, detail) in [
+        (
+            10_000,
+            "deepgram",
+            "nova-3",
+            SpeechState::Reconnecting,
+            "00:10",
+            "System: deepgram (nova-3); reconnecting",
+        ),
+        (
+            11_000,
+            "whisper.cpp",
+            "small.en",
+            SpeechState::Local,
+            "00:11",
+            "System: whisper.cpp (small.en)",
+        ),
+    ] {
+        let status = RecordingStatus::recording(1000, elapsed_ms).with_speech_status(vec![speech(
+            CaptureSource::System,
+            provider,
+            model,
+            state,
+        )]);
+        let view = RecorderView::from_status(&status);
+        assert_eq!(view.state, RecordingState::Recording);
+        assert!(view.stop_enabled);
+        assert_eq!(view.elapsed_label.as_deref(), Some(elapsed));
+        assert_eq!(view.detail, format!("{detail}; 3 s pending"));
+    }
+}
+
+#[test]
 fn a_missing_backend_clock_stays_unknown_while_capture_remains_visible() {
     let mut status = RecordingStatus::recording(1000, 10000);
     status.elapsed_ms = None;

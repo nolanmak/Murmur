@@ -725,7 +725,12 @@ version = "0.1.0"
 dependencies = [
  "fotw-audio",
  "fotw-pipeline",
+ "fotw-stt",
+ "fotw-summarize",
  "fotwd",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -824,10 +829,13 @@ dependencies = [
 name = "fotw-stt"
 version = "0.1.0"
 dependencies = [
+ "cc",
+ "fotw-audio",
  "fotw-speechd-client",
  "futures-util",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "tempfile",
  "thiserror",
  "tokio",
@@ -874,6 +882,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "block2",
+ "cidre",
  "flate2",
  "fotw-audio",
  "fotw-pipeline",
@@ -892,8 +901,10 @@ dependencies = [
  "jiff",
  "libc",
  "objc2",
+ "objc2-app-kit",
  "objc2-event-kit",
  "objc2-foundation",
+ "regex",
  "reqwest",
  "rusqlite",
  "serde",
@@ -1721,6 +1732,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
 dependencies = [
  "bitflags",
+ "libc",
  "objc2",
  "objc2-core-foundation",
  "objc2-foundation",
@@ -1901,9 +1913,9 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"

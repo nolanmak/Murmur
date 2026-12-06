@@ -300,6 +300,14 @@ pub fn probe_indicator_frame(
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     let mut pill = Pill::new(mtm);
     pill.render(Some(view), mtm);
+    if !pill.visible_on_screen(mtm) {
+        return Err("owned indicator did not appear on a display".into());
+    }
+    pill.displace_for_probe(mtm);
+    if pill.visible_on_screen(mtm) {
+        return Err("could not displace the owned indicator".into());
+    }
+    pill.render(Some(view), mtm);
     let result = pill.capture_frame(path, mtm);
     pill.render(None, mtm);
     result
@@ -661,7 +669,10 @@ impl<H: SurfaceHost> MacShell<H> {
         } = self;
         let _ = render_surface(runtime, |view| {
             tray.render(&view.tray, &view.menu);
-            pill.render(view.pill.as_ref(), *mtm);
+            if pill.render(view.pill.as_ref(), *mtm) {
+                // Give the new position a full AppKit pump before admitting capture.
+                *frames = FrameAdmission::default();
+            }
             prompt.render(view.prompt.as_ref(), *mtm);
             if frames.observe(view.pill.as_ref(), pill.visible_on_screen(*mtm)) {
                 Ok(())

@@ -173,6 +173,41 @@ referenced tap), successful preparation without premature registration, and Drop
 before Start. These inject native results through the same lifecycle used by the
 macOS adapter; they do not open a real device or request permissions.
 
+### Concurrent process-tap reproduction on macOS
+
+On a test Mac with macOS 14.4 or later, stop other FlyOnTheWall recordings and
+keep a local audio file playing through the default output. Run from an
+interactive terminal where you can see any System Audio Recording prompt.
+
+```sh
+cargo test -p fotw-audio --test native_process_tap -- --ignored --exact single_process_tap --nocapture
+cargo test -p fotw-audio --test native_process_tap -- --ignored --exact concurrent_process_taps --nocapture
+```
+
+The probe uses the production system tap and discards samples after counting
+nonempty buffers. Run the one-process control and the two-process case separately.
+The two-process case releases both workers to start together. Each worker performs
+five capture windows with
+immediate stop → drop → open cycles. Each window must deliver buffers, report
+no callback errors, and acknowledge cleanup. The parent reports pending PIDs
+after 45 seconds per case and terminates remaining workers.
+
+Save the PID-tagged phase logs along with the macOS version, output route, and
+whether a permission prompt was pending. Compare runs with permission already
+granted and, where possible, run the two-process case first on a fresh test
+account to observe the initial permission prompt. Zero buffers before Stop and a last phase of `stopping`
+match the reported symptom. A process sample taken before the timeout can show
+whether the worker is blocked in `AudioDeviceStop`. If the log reaches
+`capture cessation confirmed` but stalls before `cleanup acknowledged`, the
+remaining teardown is still pending. A wedge can disrupt audio on the Mac,
+so use a machine where interrupting audio is acceptable.
+
+The probe isolates native system capture from the recorder and exercises the
+rebuild ordering without waiting for a watchdog trigger. Successful cycles
+show that the native calls returned and delivery resumed in that run. The
+probe cannot establish when Core Audio internally releases the aggregate or
+whether a pending permission prompt caused the original wedge.
+
 ## Local startup recovery after a requested Stop
 
 The saved-speech startup pass also discovers unindexed capture directories.

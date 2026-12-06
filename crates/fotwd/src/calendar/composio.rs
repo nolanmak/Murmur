@@ -348,6 +348,7 @@ fn as_event(value: &Value) -> Option<ScheduledEvent> {
         Some("tentative") => Participation::Tentative,
         _ => Participation::Unknown,
     };
+    let attendees = attendees_of(value);
     Some(ScheduledEvent {
         uid,
         title: value
@@ -361,26 +362,29 @@ fn as_event(value: &Value) -> Option<ScheduledEvent> {
         canceled: value.get("status").and_then(Value::as_str) == Some("cancelled"),
         participation,
         source: "composio",
-        invitees: value
-            .get("attendees")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|p| p.get("self").and_then(Value::as_bool) != Some(true))
-            .filter(|p| p.get("resource").and_then(Value::as_bool) != Some(true))
-            .filter_map(|p| {
-                crate::invitees::invitee_name(
-                    p.get("displayName").and_then(Value::as_str),
-                    p.get("email").and_then(Value::as_str),
-                )
+        invitees: super::attendee_names(&attendees),
+        join_url: value
+            .get("joinURL")
+            .or_else(|| value.get("hangoutLink"))
+            .and_then(Value::as_str)
+            .or_else(|| {
+                value
+                    .pointer("/conferenceData/entryPoints")?
+                    .as_array()?
+                    .iter()
+                    .find_map(|entry| {
+                        (entry.get("entryPointType")?.as_str()? == "video")
+                            .then(|| entry.get("uri")?.as_str())
+                            .flatten()
+                    })
             })
-            .collect(),
+            .map(str::to_owned),
         ical_uid: value
             .get("iCalUID")
             .and_then(Value::as_str)
             .filter(|u| !u.is_empty())
             .map(str::to_owned),
-        attendees: attendees_of(value),
+        attendees,
     })
 }
 
@@ -1050,6 +1054,14 @@ fn apple_access() -> String {
 }
 
 impl CalendarControl for CalendarSettingsControl {
+    fn review(
+        &self,
+        id: &str,
+        action: Option<fotw_web::calendar::ReviewAction>,
+    ) -> Result<Option<fotw_web::calendar::MeetingReview>, String> {
+        super::review::meeting_review(&mut self.lock(), id, action)
+    }
+
     fn read(&self) -> CalendarSettingsResponse {
         let settings = ComposioSettings::read(&self.lock());
         let invitee_names = crate::invitees::enabled(&self.lock());
@@ -1061,7 +1073,7 @@ impl CalendarControl for CalendarSettingsControl {
                 .unwrap_or(false),
             composio_acknowledged: settings.acknowledged_egress,
             google_accounts: settings.accounts,
-            invitee_names: matches!(invitee_names, Ok(None | Some(true))),
+            invitee_names: matches!(invitee_names, Ok(Some(true))),
             invitee_names_needs_repair: invitee_names.is_err(),
             notice: None,
             redirect_url: None,

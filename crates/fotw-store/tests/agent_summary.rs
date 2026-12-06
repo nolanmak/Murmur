@@ -9,6 +9,7 @@ fn summary(provider: &str, body: &str) -> NewSummary {
         provider: provider.into(),
         model: "fixture".into(),
         prompt_hash: String::new(),
+        map_reduced: None,
         body_md: body.into(),
         coverage: None,
         input_tokens: None,

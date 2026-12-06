@@ -1,5 +1,7 @@
 //! Read-only background activity samples for native consent prompts.
-use crate::detect::{Detection, Detector, DetectorConfig, NoCalendar};
+use crate::detect::{
+    CalendarEvent, CalendarSource, Detection, Detector, DetectorConfig, NoCalendar,
+};
 use fotw_audio::activity::ActivitySnapshot;
 use fotw_shell::Monotonic;
 use std::sync::mpsc::{Receiver, SyncSender};
@@ -13,6 +15,16 @@ pub struct ActivitySample {
     pub captured_at_ns: u64,
     /// Process activity metadata only; never audio or credentials.
     pub snapshot: Result<ActivitySnapshot, String>,
+    /// Local conference evidence keyed by the foreground app.
+    pub conference: Option<(String, String)>,
+    /// In-progress local calendar evidence, sampled off the UI thread.
+    pub calendar: Option<CalendarEvent>,
+}
+
+impl CalendarSource for ActivitySample {
+    fn current_event(&self, _now: Monotonic) -> Option<CalendarEvent> {
+        self.calendar.clone()
+    }
 }
 /// Bounded sample inbox and the existing pure detector. No native calls here.
 pub struct NativeDetection {
@@ -67,7 +79,15 @@ impl NativeDetection {
         let snapshot = observation.map_or(Err("activity unavailable"), |s| {
             s.snapshot.as_ref().map_err(String::as_str)
         });
-        let update = self.detector.poll(now, snapshot, &NoCalendar);
+        let calendar: &dyn CalendarSource =
+            observation.map_or(&NoCalendar as &dyn CalendarSource, |sample| sample);
+        let mut update = self.detector.poll(now, snapshot, calendar);
+        if let Detection::Arm(meeting) = &mut update
+            && let Some((app, url)) = observation.and_then(|sample| sample.conference.as_ref())
+            && app == &meeting.app_key
+        {
+            meeting.conference_url = Some(url.clone());
+        }
         if matches!(cleared, Some(Detection::Clear))
             && matches!(update, Detection::Idle | Detection::Hold)
         {
@@ -101,15 +121,31 @@ pub(crate) fn spawn(
             let query = probe.clone();
             // Exactly one outstanding query. Native Core Audio reads never run
             // on AppKit, and slow queries cannot produce fresh-looking samples.
-            let task =
-                tokio::task::spawn_blocking(move || query.snapshot().map_err(|e| e.to_string()));
-            let snapshot = tokio::select! {
+            let task = tokio::task::spawn_blocking(move || {
+                let snapshot = query.snapshot().map_err(|e| e.to_string());
+                #[cfg(target_os = "macos")]
+                let conference = snapshot
+                    .as_ref()
+                    .ok()
+                    .and_then(crate::calendar::foreground_conference_url);
+                #[cfg(not(target_os = "macos"))]
+                let conference = None;
+                #[cfg(target_os = "macos")]
+                let calendar = snapshot.as_ref().ok().and_then(current_calendar_event);
+                #[cfg(not(target_os = "macos"))]
+                let calendar = None;
+                ActivitySample {
+                    calendar,
+                    captured_at_ns,
+                    snapshot,
+                    conference,
+                }
+            });
+            let sample = tokio::select! {
                 () = stop.wait() => break,
-                result = task => result.unwrap_or_else(|_| Err("activity query failed".into())),
-            };
-            let sample = ActivitySample {
-                captured_at_ns,
-                snapshot,
+                result = task => result.unwrap_or_else(|_| ActivitySample {
+                    captured_at_ns, snapshot: Err("activity query failed".into()), conference: None, calendar: None,
+                }),
             };
             if matches!(
                 sender.try_send(sample),
@@ -125,6 +161,39 @@ pub(crate) fn spawn(
     });
     input
 }
+#[cfg(target_os = "macos")]
+fn current_calendar_event(snapshot: &ActivitySnapshot) -> Option<CalendarEvent> {
+    use crate::calendar::{CalendarLookup, conference, eventkit::EventKitCalendar};
+    use crate::detect::catalog;
+
+    let services: Vec<_> = snapshot
+        .clients
+        .iter()
+        .filter(|client| client.running_output && !client.running_input)
+        .filter_map(|client| catalog::lookup(client.bundle_id.as_deref()?))
+        .filter_map(catalog::ConferencingApp::conference_service)
+        .collect();
+    if services.is_empty() {
+        return None;
+    }
+    let now = i64::try_from(crate::recording::now_ms()).ok()?;
+    EventKitCalendar
+        .events_overlapping(now, now + 1)
+        .ok()?
+        .into_iter()
+        .filter(|event| event.eligible() && event.start_ms <= now && now < event.end_ms)
+        .filter_map(|event| {
+            let url = reqwest::Url::parse(event.join_url.as_deref()?).ok()?;
+            let service = conference::service(&url)?;
+            services.contains(&service).then_some((event, service))
+        })
+        .max_by_key(|(event, _)| event.start_ms)
+        .map(|(event, service)| CalendarEvent {
+            conference_service: Some(service),
+            ..CalendarEvent::new(event.title)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,11 +221,49 @@ mod tests {
     fn offer(sender: &SyncSender<ActivitySample>, at: u64) {
         sender
             .try_send(ActivitySample {
+                conference: None,
+                calendar: None,
                 captured_at_ns: at,
                 snapshot: Ok(call()),
             })
             .unwrap();
     }
+    #[test]
+    fn a_calendar_prior_needs_matching_app_activity() {
+        use crate::calendar::conference::Service;
+        use crate::detect::CalendarEvent;
+
+        for (service, output, arms) in [
+            (Some(Service::Zoom), true, true),
+            (Some(Service::Teams), true, false),
+            (Some(Service::Zoom), false, false),
+            (None, true, false),
+        ] {
+            let (mut input, sender) = setup();
+            for at in [0, 2] {
+                let wall = at * 1_000_000_000;
+                sender
+                    .try_send(ActivitySample {
+                        captured_at_ns: wall,
+                        conference: None,
+                        calendar: service.map(|service| CalendarEvent {
+                            conference_service: Some(service),
+                            ..CalendarEvent::new("Planning")
+                        }),
+                        snapshot: Ok(ActivitySnapshot {
+                            clients: vec![
+                                AudioClient::new(123, Some("us.zoom.xos")).with_output(output),
+                            ],
+                            default_input: None,
+                        }),
+                    })
+                    .unwrap();
+                let result = input.poll_at(Monotonic::from_secs(at), wall);
+                assert_eq!(matches!(result, Detection::Arm(_)), arms && at == 2);
+            }
+        }
+    }
+
     #[test]
     fn fresh_conjunction_arms_then_stale_or_failed_sampling_withdraws() {
         let (mut input, sender) = setup();
@@ -179,6 +286,8 @@ mod tests {
         );
         sender
             .try_send(ActivitySample {
+                conference: None,
+                calendar: None,
                 captured_at_ns: wall + 9_000_000_000,
                 snapshot: Err("synthetic probe error".into()),
             })

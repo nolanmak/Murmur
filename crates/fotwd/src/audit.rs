@@ -61,6 +61,13 @@ pub enum AuditKind {
         /// Whether that warning was blocking and had to be acknowledged.
         acknowledged_all_party: bool,
     },
+    /// A Stop request reached the recorder through the web API.
+    WebStopRequested {
+        /// Whether the request found a live attempt, including setup or cleanup.
+        active: bool,
+        /// The session directory's basename, if the attempt already had one.
+        session_id: Option<String>,
+    },
     /// A recording ended.
     SessionEnd {
         /// The session directory, so the log can be reconciled with disk.

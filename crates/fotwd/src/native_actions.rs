@@ -33,7 +33,9 @@ async fn open_action(
         NativeAction::OpenDashboard => state.launch_url(),
         NativeAction::OpenSettings => format!("{}#speech-settings", state.launch_url()),
         NativeAction::OpenDisclosure | NativeAction::OpenAbout => {
-            let content = info_page(action);
+            let kit = (action == NativeAction::OpenDisclosure)
+                .then(|| crate::disclosure::kit_for_library(root));
+            let content = info_page(action, kit.as_ref());
             let folder = root.parent().unwrap_or(root).join("native-info");
             std::fs::create_dir_all(&folder)
                 .map_err(|_| "could not prepare application information".to_owned())?;
@@ -66,9 +68,10 @@ async fn open_action(
         Err("could not open this view; open the dashboard or try again".into())
     }
 }
-fn info_page(action: NativeAction) -> String {
+fn info_page(action: NativeAction, kit: Option<&crate::consent::DisclosureKit>) -> String {
     let (title, text) = if action == NativeAction::OpenDisclosure {
-        let kit = crate::consent::DisclosureKit::default();
+        let default = crate::consent::DisclosureKit::default();
+        let kit = kit.unwrap_or(&default);
         (
             "Disclosure Kit",
             format!(
@@ -100,12 +103,12 @@ mod tests {
     use super::*;
     #[test]
     fn public_information_pages_contain_the_actual_disclosure_scripts_and_no_capture_action() {
-        let page = info_page(NativeAction::OpenDisclosure);
+        let page = info_page(NativeAction::OpenDisclosure, None);
         assert!(page.contains("Meeting chat"));
         assert!(page.contains("Calendar invite"));
         assert!(page.contains("Say aloud"));
         assert!(!page.contains("<script"));
         assert!(!page.contains("/api/record"));
-        assert!(info_page(NativeAction::OpenAbout).contains(env!("CARGO_PKG_VERSION")));
+        assert!(info_page(NativeAction::OpenAbout, None).contains(env!("CARGO_PKG_VERSION")));
     }
 }

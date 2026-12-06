@@ -17,7 +17,7 @@
 //! `fotwd engine` records the acknowledgement in the settings row, and the
 //! resolver refuses to use the CLI without it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use fotw_secrets::{KeyStore, Provider, SecretKey, SecretString};
 use fotw_store::Db;
@@ -147,6 +147,9 @@ pub struct SummarizeSettings {
     /// Explicit destination. `None` preserves legacy library behavior.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub policy: Option<fotw_web::SummaryPolicy>,
+    /// Selected pinned model for Local-only, retained across destination changes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_model: Option<String>,
     /// The user turned the CLI engine on.
     pub cli_enabled: bool,
     /// The user was shown, and accepted, that transcripts leave the machine
@@ -237,8 +240,13 @@ impl SummarizeSettings {
     }
 }
 
+pub(crate) const LOCAL_SETUP_REQUIRED: &str = "Local summary setup is required. Install a catalog model with `fotwd engine download-local MODEL` and select it with `fotwd engine local --model MODEL`.";
+
 /// A resolved engine, ready to build adapters from.
 pub enum Engine {
+    /// An app-owned runtime bound to an installed, pinned catalog model.
+    #[cfg(target_os = "macos")]
+    Local(Box<LocalEngine>),
     /// The Anthropic HTTP API, BYO key.
     Anthropic {
         /// The key, read once from the credential store.
@@ -262,10 +270,29 @@ pub enum Engine {
     },
 }
 
+/// Catalog-derived configuration bound to the policy revision that selected it.
+#[cfg(target_os = "macos")]
+pub struct LocalEngine {
+    config: crate::local_summary::RuntimeConfig,
+    settings_version: fotw_store::SettingVersion,
+}
+
+#[cfg(target_os = "macos")]
+impl LocalEngine {
+    pub(crate) fn config(&self) -> &crate::local_summary::RuntimeConfig {
+        &self.config
+    }
+}
+
 impl std::fmt::Debug for Engine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Never the key. §10's never-log rule does not stop at log files.
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Local(local) => f
+                .debug_tuple("Engine::Local")
+                .field(&local.config.model_id)
+                .finish(),
             Self::Anthropic { .. } => f.write_str("Engine::Anthropic(<redacted>)"),
             Self::ClaudeCli { binary, .. } => {
                 f.debug_tuple("Engine::ClaudeCli").field(binary).finish()
@@ -276,8 +303,21 @@ impl std::fmt::Debug for Engine {
 }
 
 impl Engine {
+    pub(crate) fn is_local(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            matches!(self, Self::Local(_))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
     pub(crate) fn settings_version(&self) -> Option<&fotw_store::SettingVersion> {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Local(local) => Some(&local.settings_version),
             Self::Anthropic {
                 settings_version, ..
             }
@@ -297,6 +337,8 @@ impl Engine {
     #[must_use]
     pub fn binary(&self) -> Option<&std::path::Path> {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Local(_) => None,
             Self::Anthropic { .. } => None,
             Self::ClaudeCli { binary, .. } | Self::Codex { binary, .. } => Some(binary),
         }
@@ -332,6 +374,8 @@ impl EngineResolution {
     #[must_use]
     pub fn label(&self) -> String {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::Engine(Engine::Local(local)) => format!("local:{}", local.config.model_id),
             Self::Engine(Engine::Anthropic { .. }) => "anthropic-api".to_owned(),
             Self::Engine(Engine::ClaudeCli { binary, .. }) => {
                 format!("claude-cli {}", binary.display())
@@ -360,6 +404,15 @@ pub fn resolve_engine_detailed(store: &dyn KeyStore, db: &Db) -> EngineResolutio
         return EngineResolution::NoneConfigured;
     };
     let settings = SummarizeSettings::from_snapshot(db, version.value());
+    #[cfg(target_os = "macos")]
+    if settings.policy == Some(fotw_web::SummaryPolicy::LocalOnly) {
+        return local_config(db, &settings).map_or(EngineResolution::NoneConfigured, |config| {
+            EngineResolution::Engine(Engine::Local(Box::new(LocalEngine {
+                config,
+                settings_version: version,
+            })))
+        });
+    }
     if settings.allows_api_key()
         && let Ok(key) = store.get(SecretKey::ApiKey(Provider::Anthropic))
     {
@@ -398,6 +451,23 @@ pub fn resolve_engine_detailed(store: &dyn KeyStore, db: &Db) -> EngineResolutio
     })
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn local_config(
+    db: &Db,
+    settings: &SummarizeSettings,
+) -> Option<crate::local_summary::RuntimeConfig> {
+    let model = settings.local_model.as_deref()?;
+    crate::local_summary::selection::installed(db.path()?.parent()?, model)
+}
+
+/// Check whether the selected pinned package is present. Full integrity and
+/// runtime isolation are checked again at launch.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn local_package_present(db: &Db, settings: &SummarizeSettings) -> bool {
+    local_config(db, settings).is_some()
+}
+
 /// [`resolve_engine_detailed`], for the callers that only need the engine.
 #[must_use]
 pub fn resolve_engine(store: &dyn KeyStore, db: &Db) -> Option<Engine> {
@@ -423,7 +493,12 @@ pub fn resolve_binary(configured: &str) -> Option<PathBuf> {
     refuse_test_egress(configured);
     let path_var = std::env::var_os("PATH");
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    probe(configured, path_var.as_deref(), home.as_deref())
+    probe(
+        configured,
+        path_var.as_deref(),
+        home.as_deref(),
+        global_install_dirs(),
+    )
 }
 
 /// Whether this process asked for real engines — #83's escape hatch.
@@ -548,14 +623,14 @@ fn refuse_test_egress(configured: &str) {
 /// reason summaries work at all on a LaunchServices-launched daemon. The
 /// candidate order below is production behaviour, in tests and out.
 ///
-/// Pure by construction — `path_var` and `home` are arguments — so the whole
-/// candidate order is testable without mutating process-global environment,
-/// and a test describing a machine is never a test touching one.
+/// The caller supplies PATH, HOME, and the system-wide install directories,
+/// so tests can exercise the full search order with fixture directories.
 #[must_use]
 pub fn probe(
     configured: &str,
     path_var: Option<&std::ffi::OsStr>,
-    home: Option<&std::path::Path>,
+    home: Option<&Path>,
+    global_dirs: [&Path; 3],
 ) -> Option<PathBuf> {
     if configured.is_empty() {
         return None;
@@ -581,9 +656,17 @@ pub fn probe(
         // For a daemon whose working directory is whatever LaunchServices
         // handed it, that is not a search path, it is an accident.
         .filter(|dir| !dir.as_os_str().is_empty())
-        .chain(candidate_dirs(home))
+        .chain(candidate_dirs(home, global_dirs))
         .map(|dir| dir.join(&name))
         .find(|candidate| is_executable(candidate))
+}
+
+fn global_install_dirs() -> [&'static Path; 3] {
+    [
+        Path::new("/opt/homebrew/bin"),
+        Path::new("/usr/local/bin"),
+        Path::new("/Applications/Codex.app/Contents/Resources"),
+    ]
 }
 
 /// Where the two CLIs actually install, searched after `$PATH`.
@@ -591,18 +674,24 @@ pub fn probe(
 /// Also the tail of the `PATH` handed to the spawned child (see
 /// [`TokioCliRunner`]), so the list is written once.
 ///
+/// The system-wide entries are the Homebrew bin directory, the local bin
+/// directory, and the Codex app resources, in that order.
+///
 /// `~/.claude/local` is the claude installer's own private prefix, `~/.bun/bin`
 /// is bun's, and `~/.nvm/versions/node/*/bin` is where an npm-installed
 /// `claude` lands — a directory name nothing could guess, which is why it is
 /// enumerated rather than assumed.
 #[must_use]
-pub fn candidate_dirs(home: Option<&std::path::Path>) -> Vec<PathBuf> {
+pub fn candidate_dirs(
+    home: Option<&Path>,
+    [homebrew_bin, local_bin, codex_app_resources]: [&Path; 3],
+) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(home) = home {
         dirs.push(home.join(".local/bin"));
     }
-    dirs.push(PathBuf::from("/opt/homebrew/bin"));
-    dirs.push(PathBuf::from("/usr/local/bin"));
+    dirs.push(homebrew_bin.to_path_buf());
+    dirs.push(local_bin.to_path_buf());
     if let Some(home) = home {
         dirs.push(home.join(".claude/local"));
         dirs.push(home.join(".bun/bin"));
@@ -610,7 +699,7 @@ pub fn candidate_dirs(home: Option<&std::path::Path>) -> Vec<PathBuf> {
     }
     // codex also ships as an app bundle, which puts its binary somewhere no
     // `bin` directory convention would find.
-    dirs.push(PathBuf::from("/Applications/Codex.app/Contents/Resources"));
+    dirs.push(codex_app_resources.to_path_buf());
     dirs
 }
 
@@ -784,7 +873,7 @@ fn child_path(binary: &std::path::Path) -> std::ffi::OsString {
         dirs.push(parent.to_path_buf());
     }
     dirs.extend(std::env::split_paths(&inherited));
-    dirs.extend(candidate_dirs(home.as_deref()));
+    dirs.extend(candidate_dirs(home.as_deref(), global_install_dirs()));
 
     let mut seen = std::collections::HashSet::new();
     dirs.retain(|dir| !dir.as_os_str().is_empty() && seen.insert(dir.clone()));
@@ -929,6 +1018,7 @@ mod tests {
     fn enable(db: &mut Db, kind: CliKind, binary: &str) {
         let settings = SummarizeSettings {
             policy: None,
+            local_model: None,
             cli_enabled: true,
             acknowledged_egress: true,
             cli_kind: kind,
@@ -1005,6 +1095,7 @@ mod tests {
         let mut db = db();
         let settings = SummarizeSettings {
             policy: None,
+            local_model: None,
             cli_enabled: true,
             acknowledged_egress: false, // enabled, but not acknowledged
             cli_kind: CliKind::Codex,

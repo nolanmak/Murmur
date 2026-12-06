@@ -251,9 +251,10 @@ So:
 - To reset permission state: `tccutil reset AudioCapture com.flyonthewall.fotw`
   (the service is `AudioCapture` — `SystemAudioCaptureRequests`, which appears in
   several 2026 blog posts, does not exist).
-- `fotw doctor` runs a real one-second tap and reports whether non-zero samples
-  arrived. There is no public API to query this permission, so a round-trip test
-  is the only truthful answer available.
+- `fotw doctor` reports the macOS version, default output device UID, daemon
+  process status, and tap creation result. It plays a test tone during a
+  one-second system tap. Non-zero samples confirm working capture. Silence
+  during the tone suggests permission denial or an output problem.
 - `fotwd onboard` does the same for both legs *and reads the environment it ran
   in*: it plays a test tone, counts what came back, and then tells you whether
   the result means anything. Run from a shell it will say **"THIS RESULT IS NOT
@@ -371,6 +372,32 @@ instructions for `fotwd recover` (run it as
 nothing either). [README.md](README.md) explains the Recovery Key and what to
 back up.
 
+### Device-free CLI and crash recovery
+
+Use a PCM16 or float32 WAV fixture to run capture, batch transcription, and
+summarization through the CLI. The mock provider uses deterministic fixture
+responses, so this workflow needs no audio device, model, or credentials.
+Substitute your fixture path in the examples below.
+
+```sh
+cargo run -p fotw -- record --backend file --input fixtures/meeting.wav --duration 90m --speed 50x --provider mock
+cargo run -p fotw -- transcribe fixtures/meeting.wav --provider mock
+cargo run -p fotw -- recover /path/to/session --provider mock
+```
+
+File recording stops at the requested duration or the end of the WAV and
+prints the session directory. Recovery reads complete records from
+`stt.jsonl`, batch-transcribes uncovered intervals with retained PCM, and
+writes `transcript.jsonl` and `summary.md` beside the original files. Recovery
+leaves the capture files and journal intact. One-shot transcription emits
+timestamped JSON lines to stdout.
+
+For real speech on macOS, use `--provider whisper` (the default) with the
+installed default Whisper model or pass `--model /path/to/ggml-model.bin`.
+The default summary uses timestamped transcript excerpts. To run inference
+with an installed local summary runtime, pass `--summary-config <json>`
+with a configuration matching `fotwd::local_summary::RuntimeConfig`.
+
 ## Tests
 
 New behavior comes with a test. Bug fixes come with a test that fails before the
@@ -409,6 +436,44 @@ On macOS, cargo's test binaries are not signed with the dev identity, and the
 code notes that such a binary writing to the login keychain can raise an
 interactive prompt. Run the tests from a desktop session where you can answer
 it, not over SSH.
+
+#### Keychain access across a release update
+
+Before 1.0, test the login Keychain ACL with two distinct FlyOnTheWall builds
+signed with the release Developer ID and notarized and stapled by the release
+pipeline. Use the same macOS architecture for both builds. Run this check on
+the bundled `fotwd`, which is the executable that opens the library:
+
+```sh
+bash scripts/check-keychain-update.sh /path/to/old.app /path/to/new.app
+```
+
+The check requires different CDHashes and verifies that the new executable
+satisfies the old executable's designated requirement. To test the ACL itself:
+
+1. In a disposable macOS user account or VM with an unlocked login Keychain
+   and no FlyOnTheWall data, install the old app. Use its bundled `fotwd list`
+   in a Terminal to complete the Recovery Key ceremony and create the test
+   library. Run it again and confirm the old build opens the library without a
+   Keychain prompt. Quit the old app and any running `fotwd` processes.
+2. Replace the app at the same install path, keeping the existing data directory
+   and Keychain item. Run the updated app's bundled `fotwd list` in a fresh
+   process against the same library. Require a successful exit without a
+   Keychain prompt or another Recovery Key ceremony. If a prompt appears,
+   record a failure without granting access, since granting access can change
+   the ACL that the test is measuring.
+3. Repeat the old-to-new test from a clean fixture with the update read running
+   in the intended unattended context, such as a per-user launchd job. Confirm
+   the old build can read the test library in that context before replacing it.
+   A timeout or a failed database open is a failure. Record the macOS version,
+   architecture, build versions, CDHashes, and result for each context.
+
+Run a clean fixture for each test so that earlier approvals cannot mask a
+failure. Self-signed development builds and same-build round trips cannot
+establish the release result. If the signature check passes but the live read
+requires approval, investigate the data-protection Keychain with a provisioned
+access group. Any change of backend must also preserve access to existing
+libraries whose keys are in the login Keychain.
 
 #### `FOTW_ENGINE_LIVE=1`: let a test reach your real `claude` or `codex`
 

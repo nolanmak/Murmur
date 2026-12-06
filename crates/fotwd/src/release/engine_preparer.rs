@@ -6,7 +6,10 @@
 //! release without a restart, and the engine id recorded with each decision
 //! (D11, D19) is the one that actually prepared the row.
 
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 use fotw_secrets::KeyStore;
 use fotw_summarize::Preset;
@@ -15,6 +18,8 @@ use crate::engine::Engine;
 use crate::release::types::{
     BoxFuture, Cut, Finding, Payload, PrepareError, PrepareInput, Preparer, ReleaseSummary,
 };
+use crate::summarize::EngineAdapters;
+use crate::summary_guard::{GuardedAdapter, PolicyStamp};
 
 /// Resolves the configured engine per call; see the module docs.
 pub struct EnginePreparer {
@@ -27,6 +32,31 @@ impl EnginePreparer {
     #[must_use]
     pub fn new(store: &'static dyn KeyStore, root: PathBuf) -> Self {
         Self { store, root }
+    }
+
+    async fn adapters(
+        &self,
+        input: &PrepareInput,
+    ) -> Result<(EngineAdapters, Mutex<fotw_store::Db>, PolicyStamp), PrepareError> {
+        let db = crate::open_library(&self.root).map_err(|_| PrepareError::ModelFailed)?;
+        let engine =
+            crate::engine::resolve_engine(self.store, &db).ok_or(PrepareError::PolicyRefused)?;
+        crate::invitees::check_egress(&db, input.include_summary_spellings)?;
+        let stamp = PolicyStamp::capture_typed(&db, &engine, &input.meeting_id)?;
+        let model = Preset::Balanced
+            .prose_model()
+            .ok_or(PrepareError::ModelFailed)?;
+        let transport = Arc::new(crate::transport::AllowlistedTransport::new());
+        let adapters = crate::summarize::engine_adapters(
+            &engine,
+            &transport,
+            model,
+            model,
+            crate::release::cut::DEADLINE,
+        )
+        .await
+        .map_err(|_| PrepareError::ModelFailed)?;
+        Ok((adapters, Mutex::new(db), stamp))
     }
 
     /// The engine configured right now. Policy refusal is the worker's
@@ -44,6 +74,8 @@ impl EnginePreparer {
 /// `default` rather than naming a model that may not have run.
 fn engine_id_for(engine: &Engine) -> String {
     match engine {
+        #[cfg(target_os = "macos")]
+        Engine::Local(local) => format!("local:{}", local.config().model_id),
         Engine::Anthropic { .. } => format!(
             "anthropic-api:{}",
             Preset::Balanced.prose_model().unwrap_or("default")
@@ -55,7 +87,22 @@ fn engine_id_for(engine: &Engine) -> String {
 
 impl Preparer for EnginePreparer {
     fn cut<'a>(&'a self, input: &'a PrepareInput) -> BoxFuture<'a, Result<Cut, PrepareError>> {
-        Box::pin(async move { crate::release::cut::run(&self.engine()?, input).await })
+        Box::pin(async move {
+            let (adapters, db, stamp) = self.adapters(input).await?;
+            let check = || {
+                let db = db.lock().map_err(|_| crate::summary_guard::changed())?;
+                crate::invitees::check_egress(&db, input.include_summary_spellings)
+                    .map_err(|_| crate::summary_guard::changed())?;
+                stamp.check(&db)
+            };
+            let guarded = GuardedAdapter::new(adapters.prose.as_ref(), &check);
+            let result = crate::release::cut::run_with(&guarded, &adapters.model, input).await;
+            adapters.finish().await;
+            let db = db.into_inner().map_err(|_| PrepareError::ModelFailed)?;
+            crate::invitees::check_egress(&db, input.include_summary_spellings)?;
+            stamp.check_typed(&db)?;
+            result
+        })
     }
 
     fn summarize<'a>(
@@ -63,9 +110,23 @@ impl Preparer for EnginePreparer {
         input: &'a PrepareInput,
         retained: &'a [usize],
     ) -> BoxFuture<'a, Result<ReleaseSummary, PrepareError>> {
-        Box::pin(
-            async move { crate::release::summary::run(&self.engine()?, input, retained).await },
-        )
+        Box::pin(async move {
+            let (adapters, db, stamp) = self.adapters(input).await?;
+            let check = || {
+                let db = db.lock().map_err(|_| crate::summary_guard::changed())?;
+                crate::invitees::check_egress(&db, input.include_summary_spellings)
+                    .map_err(|_| crate::summary_guard::changed())?;
+                stamp.check(&db)
+            };
+            let guarded = GuardedAdapter::new(adapters.prose.as_ref(), &check);
+            let result =
+                crate::release::summary::run_with(&guarded, &adapters.model, input, retained).await;
+            adapters.finish().await;
+            let db = db.into_inner().map_err(|_| PrepareError::ModelFailed)?;
+            crate::invitees::check_egress(&db, input.include_summary_spellings)?;
+            stamp.check_typed(&db)?;
+            result
+        })
     }
 
     fn render(
@@ -84,7 +145,27 @@ impl Preparer for EnginePreparer {
         payload: &'a Payload,
     ) -> BoxFuture<'a, Result<Vec<Finding>, PrepareError>> {
         Box::pin(async move {
-            crate::release::review::run(&self.engine()?, input, retained, payload).await
+            let (adapters, db, stamp) = self.adapters(input).await?;
+            let check = || {
+                let db = db.lock().map_err(|_| crate::summary_guard::changed())?;
+                crate::invitees::check_egress(&db, input.include_summary_spellings)
+                    .map_err(|_| crate::summary_guard::changed())?;
+                stamp.check(&db)
+            };
+            let guarded = GuardedAdapter::new(adapters.prose.as_ref(), &check);
+            let result = crate::release::review::run_with(
+                &guarded,
+                &adapters.model,
+                input,
+                retained,
+                payload,
+            )
+            .await;
+            adapters.finish().await;
+            let db = db.into_inner().map_err(|_| PrepareError::ModelFailed)?;
+            crate::invitees::check_egress(&db, input.include_summary_spellings)?;
+            stamp.check_typed(&db)?;
+            result
         })
     }
 

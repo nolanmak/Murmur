@@ -620,7 +620,7 @@ impl SurfaceHost for NativeHost {
             tray: TrayView {
                 state: phase,
                 title: if status.is_active() || pending {
-                    Some(elapsed.unwrap_or_else(|| title.into()))
+                    Some(status_label.clone())
                 } else {
                     None
                 },

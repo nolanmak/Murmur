@@ -33,7 +33,17 @@ The indicator follows actual preparing/starting/recording/finishing state,
 capture time, source health and active speech engine/model/lag/errors. Unknown
 clock or measured audio level stays unknown; it does not invent a timer or meter.
 Opening old meetings or closing the browser does not change its recorder state.
-Native Stop remains pending until recorder state acknowledges it.
+The macOS menu bar shows the current phase and, when available, the elapsed
+time. Its Stop control works with the dashboard closed and remains pending until
+the recorder acknowledges it. The dashboard requests a browser leave warning
+while Start is pending or capture may be active. Leaving the page does not send
+a Stop request.
+
+For investigations, `web_stop_requested` in the local `audit.jsonl` records that
+a Stop request reached the recorder through the web API, whether it found a live
+attempt, and the session ID when available. `session_end` records the end of
+capture. A missing Stop event cannot distinguish closing a tab from a click
+whose request never reached the recorder.
 
 ## Ownership, reentry and Quit
 
@@ -141,7 +151,6 @@ and now report the waiting call site to aid diagnosis on hosted runners.
   fullscreen/spaces, scaling and screen-share behavior remain unvalidated.
 - Actual microphone/system audio, USB/Bluetooth/sleep recovery, long meetings,
   provider/local fallback and concurrent-app laptop acceptance remain open.
-- Persistent per-app Never suppression, decline auditing and EventKit/Bluetooth
-  calendar fallback for native detection remain follow-up.
+- EventKit/Bluetooth calendar fallback for native detection remains follow-up.
 - Genuine AEC and broader model/provider quality/resource qualification remain
   separate roadmap work. No new models or user recordings were used here.

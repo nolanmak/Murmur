@@ -46,6 +46,25 @@ use fotw_store::{Db, NewRecording};
 
 /// The `settings` key the budget and window live under (§9.3).
 pub const SETTINGS_KEY: &str = "retention";
+const MEETING_DAYS_KEY: &str = "meeting_retention_days";
+
+/// Read the explicitly configured lifetime for new meetings.
+pub fn configured_meeting_days(db: &Db) -> Result<u32, String> {
+    db.get_setting(MEETING_DAYS_KEY)
+        .map_err(|error| error.to_string())?
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|days| *days > 0)
+        .ok_or_else(|| "Set how long to keep meetings with `fotwd retention --meeting-days <n>` before recording.".into())
+}
+
+/// Save the lifetime to use for future recordings.
+pub fn set_meeting_days(db: &mut Db, days: u32) -> Result<(), String> {
+    if days == 0 {
+        return Err("Meeting retention requires a positive number of days.".into());
+    }
+    db.put_setting(MEETING_DAYS_KEY, &days.to_string())
+        .map_err(|error| error.to_string())
+}
 
 /// Issue #41: "background sweeper on app start and hourly".
 pub const SWEEP_INTERVAL: Duration = Duration::from_secs(3_600);
@@ -90,6 +109,8 @@ pub struct SweepReport {
     pub now_ms: u64,
     /// The settings in force.
     pub settings: RetentionSettings,
+    /// Complete meetings due for deletion.
+    pub expired_meetings: Vec<String>,
     /// Disk accounting before the sweep.
     pub usage: DiskUsage,
     /// What the sweeper decided.
@@ -128,11 +149,7 @@ impl SweepReport {
             human(self.settings.budget_bytes),
             self.usage.budget_fraction(self.settings.budget_bytes) * 100.0
         );
-        let _ = writeln!(
-            s,
-            "  transcripts: {} — never subject to retention",
-            human(self.usage.transcript_bytes)
-        );
+        let _ = writeln!(s, "  transcripts: {}", human(self.usage.transcript_bytes));
         let _ = writeln!(
             s,
             "  protected  : {} kept forever, {} not yet transcribed",
@@ -146,8 +163,15 @@ impl SweepReport {
         );
         let _ = writeln!(s);
 
+        if !self.expired_meetings.is_empty() {
+            let _ = writeln!(s, "  whole meetings due for deletion:");
+            for id in &self.expired_meetings {
+                let _ = writeln!(s, "    {id}");
+            }
+        }
+
         if self.plan.evictions.is_empty() {
-            let _ = writeln!(s, "  Nothing is due. No audio would be deleted.");
+            let _ = writeln!(s, "  No separate audio evictions are due.");
         } else {
             let verb = if self.mode.deletes() {
                 "deleted"
@@ -527,11 +551,21 @@ pub fn sweep(
     mode: SweepMode,
 ) -> Result<SweepReport, String> {
     let settings = settings(db).map_err(|error| error.to_string())?;
+    let expired_meetings = db
+        .expired_meetings(i64::try_from(now_ms).unwrap_or(i64::MAX))
+        .map_err(|error| error.to_string())?;
+    let mut errors = Vec::new();
+    if mode.deletes() {
+        for id in &expired_meetings {
+            if let Err(error) = db.delete_meeting(id) {
+                errors.push(format!("deleting expired meeting {id}: {error}"));
+            }
+        }
+    }
     let meetings = inventory(db, data_root)?;
     let usage = usage(&meetings);
     let plan = plan_sweep(now_ms, &meetings, &settings);
 
-    let mut errors = Vec::new();
     let (mut bytes_reclaimed, mut files_removed) = (0u64, 0usize);
     if mode.deletes() {
         // Apply refreshes the deadline shown in the library.
@@ -571,6 +605,7 @@ pub fn sweep(
         mode,
         now_ms,
         settings,
+        expired_meetings,
         usage,
         plan,
         bytes_reclaimed,

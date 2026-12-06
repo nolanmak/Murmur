@@ -267,6 +267,33 @@ impl SavedSpeechRecovery {
             let Some(session) = session.to_str() else {
                 continue;
             };
+            let dir = entry.path();
+            let objected = self.db().capture_was_objected_to(session);
+            match objected {
+                // A partial unlink can remove the marker or owner file.
+                // The database tombstone survives both.
+                Ok(true) => {
+                    if crate::disclosure::remove_capture(&dir).is_err() {
+                        needs_reconciliation = true;
+                    }
+                    continue;
+                }
+                Ok(false) => {}
+                Err(_) => {
+                    needs_reconciliation = true;
+                    continue;
+                }
+            }
+            if dir.join(crate::disclosure::OBJECTION).exists() {
+                // Acquire the capture lease before deleting a marked session.
+                if let Ok(_owner) = fotw_pipeline::capture_clock::CaptureOwner::recover(&dir)
+                    && (self.db().discard_capture_notes(session).is_err()
+                        || crate::disclosure::remove_capture(&dir).is_err())
+                {
+                    needs_reconciliation = true;
+                }
+                continue;
+            }
             let lookup = {
                 let db = self.db();
                 db.capture_session_was_deleted(session).and_then(|deleted| {

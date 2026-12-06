@@ -161,6 +161,12 @@ pub struct MeetingDetail {
     /// it reaches the DOM through `textContent` and never `innerHTML`
     /// (ING-11).
     pub enrich_detail: Option<String>,
+    /// Final capture health, if the recorder saved a report.
+    #[serde(default)]
+    pub capture_status: Option<String>,
+    /// The saved capture warnings, one per line.
+    #[serde(default)]
+    pub capture_detail: Option<String>,
     /// The user's own notes, if they typed any.
     ///
     /// Search has always indexed notes, so a user could match their own note,

@@ -63,6 +63,39 @@ pub struct MeetingRepo<'a> {
 }
 
 impl Db {
+    /// Insert one derived capture with its transcript and tracks. The caller
+    /// commits both parts and the split receipt under one write transaction.
+    ///
+    /// # Errors
+    /// The caller has no write transaction, or a library write fails.
+    pub fn insert_capture_part(
+        &self,
+        meeting: NewMeeting,
+        ended_at_ms: i64,
+        transcript: Option<(&str, &str, &[NewSegment])>,
+        tracks: &[crate::NewRecording],
+    ) -> Result<String> {
+        let conn = self.conn();
+        if conn.is_autocommit() {
+            return Err(StoreError::InvalidArgument(
+                "capture split requires a transaction".into(),
+            ));
+        }
+        let id = insert_meeting(conn, meeting)?;
+        conn.execute(
+            "UPDATE meetings SET ended_at_ms = ?2, duration_ms = ?2 - started_at_ms WHERE id = ?1",
+            params![id, ended_at_ms],
+        )?;
+        if let Some((provider, model, segments)) = transcript {
+            let transcript_id = insert_transcript(conn, &id, provider, model, true)?;
+            insert_segments(conn, &transcript_id, segments)?;
+        }
+        for track in tracks {
+            crate::media::upsert_recording(conn, &id, track)?;
+        }
+        Ok(id)
+    }
+
     /// The primary transcript id, distinguishing absence from a failed read.
     ///
     /// # Errors
@@ -143,7 +176,10 @@ impl MeetingRepo<'_> {
 
     /// Insert a meeting and return its id.
     pub fn create(&mut self, m: NewMeeting) -> Result<String> {
-        insert_meeting(self.db.conn(), m)
+        let tx = self.db.conn_mut().transaction()?;
+        let id = insert_meeting(&tx, m)?;
+        tx.commit()?;
+        Ok(id)
     }
 
     /// Fetch one meeting.
@@ -264,20 +300,8 @@ impl MeetingRepo<'_> {
     /// possibly successful report with a local failure. The column is derived
     /// state that happens to live on the row.
     ///
-    /// # It also rewrites the title's FTS entry, and that is left alone
-    ///
-    /// `meetings_fts_au` is `AFTER UPDATE ON meetings` for *any* column, so
-    /// this statement — which touches neither `title` nor `rowid` — costs a
-    /// full FTS delete-and-reinsert of an unchanged title. Correct, just
-    /// redundant, and deliberately not fixed (#89): scoping the trigger to
-    /// `AFTER UPDATE OF title` means a migration 0004, and a bumped
-    /// [`LATEST_SCHEMA_VERSION`](crate::LATEST_SCHEMA_VERSION) makes every
-    /// already-shipped binary refuse the library on sight — see
-    /// `migrations::migrate`'s refusal and why it is not optional. Paying that
-    /// to save three redundant index writes an hour is the wrong trade, and a
-    /// mis-scoped trigger on an external-content index desynchronises search
-    /// silently rather than loudly. Worth revisiting only alongside a migration
-    /// that is earning its keep some other way.
+    /// This update leaves both the indexed title and the rowid intact, so the
+    /// amended `meetings_fts_au` trigger skips reindexing.
     ///
     /// # Errors
     ///
@@ -802,6 +826,7 @@ impl MeetingRepo<'_> {
                         provider: current.provider,
                         model: current.model,
                         prompt_hash: current.prompt_hash,
+                        map_reduced: current.map_reduced,
                         template_id: current.template_id,
                         transcript_id: current.transcript_id,
                         coverage: current.coverage,
@@ -899,8 +924,8 @@ fn append_summary(conn: &Transaction<'_>, meeting_id: &str, s: NewSummary) -> Re
                  id, meeting_id, version, template_id, transcript_id,
                  provider, model, prompt_hash, body_md, coverage,
                  input_tokens, output_tokens, cost_micros,
-                 is_current, created_at, origin_device_id
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14, ?15)",
+                 is_current, created_at, origin_device_id, map_reduced
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14, ?15, ?16)",
         params![
             id,
             meeting_id,
@@ -917,6 +942,7 @@ fn append_summary(conn: &Transaction<'_>, meeting_id: &str, s: NewSummary) -> Re
             s.cost_micros,
             now,
             s.origin_device_id,
+            s.map_reduced,
         ],
     )?;
 
@@ -942,8 +968,8 @@ pub(crate) fn insert_meeting(conn: &rusqlite::Connection, m: NewMeeting) -> Resu
                  id, title, started_at_ms, tz, folder_id, template_id,
                  calendar_uid, calendar_source, meeting_url, app_hint,
                  state, language, disclosed,
-                 created_at, updated_at, lamport, origin_device_id
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, 0, ?15)",
+                 created_at, updated_at, lamport, origin_device_id, capture_status, capture_detail, delete_after_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, 0, ?15, ?16, ?17, ?18)",
         params![
             id,
             m.title,
@@ -960,13 +986,19 @@ pub(crate) fn insert_meeting(conn: &rusqlite::Connection, m: NewMeeting) -> Resu
             i64::from(m.disclosed),
             now,
             m.origin_device_id,
+            m.capture_status,
+            m.capture_detail,
+            m.delete_after_ms,
         ],
     )?;
+    if let Some(at) = m.disclosure_acknowledged_at_ms {
+        crate::disclosure::record_acknowledgement(conn, &id, &m.origin_device_id, at)?;
+    }
     Ok(id)
 }
 
 pub(crate) fn insert_transcript(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &Connection,
     meeting_id: &str,
     provider: &str,
     model: &str,
@@ -1012,7 +1044,7 @@ pub(crate) fn insert_transcript(
 }
 
 pub(crate) fn insert_segments(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &Connection,
     transcript_id: &str,
     segments: &[NewSegment],
 ) -> Result<()> {

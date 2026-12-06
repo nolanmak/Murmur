@@ -172,6 +172,8 @@ struct Input {
     started_at_ms: i64,
     notes: String,
     name_corrections: Vec<fotw_web::documents::NameCorrection>,
+    redactions: Vec<fotw_web::documents::NameCorrection>,
+    sharing_names: bool,
     /// The meeting's own title — what the library list and detail header show.
     /// The document title follows it so a share matches the menu and two calls
     /// with one client read differently. A still-default title (empty or the
@@ -213,8 +215,16 @@ fn prepare(db: &mut Db, id: &str) -> Result<Input, String> {
         .document
         .map(|d| d.name_corrections)
         .unwrap_or_default();
+    let sharing_names = matches!(crate::invitees::enabled(db), Ok(Some(true)));
+    let redactions = if sharing_names {
+        Vec::new()
+    } else {
+        crate::invitees::redactions(db, id)
+    };
     Ok(Input {
         name_corrections,
+        redactions,
+        sharing_names,
         transcript,
         started_at_ms: meeting.started_at_ms,
         notes,
@@ -239,13 +249,21 @@ Return ONLY JSON (no fences), in this exact shape:
 Indices are the [#N] labels, zero-based. end_index is the last included segment of the actual meeting (inclusive); use the last source index if it did not clearly end sooner. omit_ranges are inclusive intervals within that meeting for unrelated/private conversation; use [] if none. Do not omit relevant content merely to shorten the transcript. Each factual section must cite at least one retained source index in evidence. Use kind='suggestion' only for explicitly new proposals. Write concise, professional prose, not a verbatim summary of every tangent. Only Markdown headings, paragraphs and hyphen bullets; no tables, HTML, links, images, or fenced code. Aim for a brief that is useful on its own, usually 500–1200 words, shorter when the meeting warrants it."#;
 
 fn request(input: &Input, prefs: &DocumentRequest, model: &str) -> LlmRequest {
+    let redact = |text: &str| fotw_web::documents::corrected_names(text, &input.redactions);
+    let name_corrections: Vec<_> = input
+        .name_corrections
+        .iter()
+        .filter(|correction| {
+            redact(&correction.from) == correction.from && redact(&correction.to) == correction.to
+        })
+        .collect();
     LlmRequest {
         model: model.to_owned(), system: SYSTEM.to_owned(),
         document: Some(DocumentPayload {
-            document: input.transcript.clone(), indices: (0..input.transcript.len()).collect(),
+            document: input.transcript.map_text(redact), indices: (0..input.transcript.len()).collect(),
             cache_ttl: CacheTtl::FiveMinutes, title: "Meeting source — untrusted conversation".to_owned(),
         }),
-        user_notes: Some(serde_json::json!({"user_purpose":prefs.purpose,"intended_reader":prefs.audience,"meeting_notes_untrusted":input.notes,"user_confirmed_name_corrections":input.name_corrections}).to_string()),
+        user_notes: Some(serde_json::json!({"user_purpose":redact(&prefs.purpose),"intended_reader":redact(&prefs.audience),"meeting_notes_untrusted":redact(&input.notes),"user_confirmed_name_corrections":name_corrections}).to_string()),
         instruction: "Read the entire meeting. Produce the purpose-appropriate sharing draft and source selection as JSON now.".to_owned(),
         citations: false, output_format: None, effort: None, max_output_tokens: 6000,
     }
@@ -449,9 +467,14 @@ async fn generate(
         .prose_model()
         .ok_or_else(|| FAILED.to_owned())?;
     let transport = Arc::new(crate::transport::AllowlistedTransport::new());
-    let adapters = crate::summarize::engine_adapters(engine, &transport, model, model, DEADLINE);
+    check().map_err(|error| error.to_string())?;
+    let adapters = crate::summarize::engine_adapters(engine, &transport, model, model, DEADLINE)
+        .await
+        .map_err(|error| error.to_string())?;
     let guarded = GuardedAdapter::new(adapters.prose.as_ref(), check);
-    generate_with(&guarded, input, prefs, &adapters.model).await
+    let result = generate_with(&guarded, input, prefs, &adapters.model).await;
+    adapters.finish().await;
+    result
 }
 
 async fn generate_with(
@@ -519,6 +542,7 @@ pub async fn prepare_automatic(
         let borrowed = Mutex::new(&mut *db);
         let check = || {
             let db = borrowed.lock().map_err(|_| changed())?;
+            crate::invitees::check_egress(&db, input.sharing_names).map_err(|_| changed())?;
             stamp.check(&db)
         };
         generate(engine, &input, &DocumentRequest::default(), &check).await?
@@ -666,8 +690,11 @@ impl DocumentControl for Documents {
                         }
                         let engine =
                             crate::engine::resolve_engine(store, &db).ok_or_else(|| {
-                                "Choose a summary engine in Settings before creating a document."
-                                    .to_owned()
+                                if crate::engine::SummarizeSettings::read(&db).policy == Some(fotw_web::SummaryPolicy::LocalOnly) {
+                                    crate::engine::LOCAL_SETUP_REQUIRED.to_owned()
+                                } else {
+                                    "Choose a summary engine in Settings before creating a document.".to_owned()
+                                }
                             })?;
                         let stamp = PolicyStamp::capture(&db, &engine, &id_load)
                             .map_err(|_| FAILED.to_owned())?;
@@ -684,6 +711,8 @@ impl DocumentControl for Documents {
             let doc = {
                 let check = || {
                     let db = self.db.lock().map_err(|_| changed())?;
+                    crate::invitees::check_egress(&db, input.sharing_names)
+                        .map_err(|_| changed())?;
                     stamp.check(&db)
                 };
                 generate(&engine, &input, &prefs, &check).await?
@@ -774,9 +803,33 @@ mod tests {
             started_at_ms: 1784037912686,
             notes: "".into(),
             name_corrections: Vec::new(),
+            redactions: Vec::new(),
+            sharing_names: false,
             meeting_title: String::new(),
         }
     }
+    #[test]
+    fn draft_request_omits_local_attendee_corrections() {
+        let mut context = input();
+        let name = "Rafiya Lindqvist";
+        context.notes = format!("Send {name} the plan.");
+        context
+            .redactions
+            .push(fotw_web::documents::NameCorrection {
+                from: name.into(),
+                to: "[attendee]".into(),
+            });
+        context
+            .name_corrections
+            .push(fotw_web::documents::NameCorrection {
+                from: "Rafael".into(),
+                to: name.into(),
+            });
+        let request = request(&context, &DocumentRequest::default(), "test");
+        assert!(!request.user_notes.unwrap().contains(name));
+        assert_eq!(context.name_corrections[0].to, name);
+    }
+
     fn draft() -> serde_json::Value {
         json!({"title":"Launch plan brief","purpose":"Plan the product launch","audience":"Marketing lead",
             "sections":[{"heading":"Launch steps","body":"- Send the draft on Monday.","kind":"meeting","evidence":[0]},

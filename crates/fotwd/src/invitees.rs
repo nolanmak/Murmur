@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 pub const SETTINGS_KEY: &str = "meeting_invitees";
 
 /// Whether invitee names are sent to the summary engine. A missing setting
-/// defaults to on. An unreadable setting disables sharing.
+/// defaults to off. An unreadable setting disables sharing.
 pub const ENABLED_KEY: &str = "invitee_names_in_summaries";
 
 /// Most invitees kept for one meeting.
@@ -308,6 +308,21 @@ pub fn store_names(db: &mut Db, meeting_id: &str, names: &[String]) -> Result<()
     .map_err(update_error)
 }
 
+/// Replace attendee context inside a caller's existing write transaction.
+pub(crate) fn replace_names(db: &Db, meeting_id: &str, names: &[String]) -> Result<(), String> {
+    let current = db.get_setting(SETTINGS_KEY).map_err(|e| e.to_string())?;
+    let mut all = decode_all(current.as_deref())?;
+    all.insert(
+        meeting_id.to_owned(),
+        MeetingInvitees {
+            names: normalized_names(names),
+            corrections: Vec::new(),
+        },
+    );
+    db.put_setting_in_transaction(SETTINGS_KEY, &encode_all(&all)?)
+        .map_err(|e| e.to_string())
+}
+
 /// Find corrections for `meeting_id` from its stored transcript, keep them,
 /// and apply them to the current summary.
 ///
@@ -429,13 +444,41 @@ pub fn for_summary(db: &Db, meeting_id: &str) -> Vec<String> {
 
 pub(crate) fn summary_inputs(db: &Db, meeting_id: &str) -> (Vec<String>, Option<String>) {
     match enabled(db) {
-        Ok(None | Some(true)) => (read(db, meeting_id).names, None),
-        Ok(Some(false)) => (Vec::new(), None),
+        Ok(Some(true)) => (read(db, meeting_id).names, None),
+        Ok(None | Some(false)) => (Vec::new(), None),
         Err(error) => {
             crate::journal::record(&format!("summary: {error}"));
             (Vec::new(), Some(error))
         }
     }
+}
+
+pub(crate) fn redactions(db: &Db, meeting_id: &str) -> Vec<NameCorrection> {
+    let context = read(db, meeting_id);
+    context
+        .names
+        .into_iter()
+        .chain(
+            context
+                .corrections
+                .into_iter()
+                .map(|correction| correction.to),
+        )
+        .map(|name| NameCorrection {
+            from: name,
+            to: "[attendee]".into(),
+        })
+        .collect()
+}
+
+pub(crate) fn check_egress(
+    db: &Db,
+    sharing_names: bool,
+) -> Result<(), crate::summary_guard::PolicyError> {
+    if sharing_names && !matches!(enabled(db), Ok(Some(true))) {
+        return Err(crate::summary_guard::PolicyError::SettingsChanged);
+    }
+    Ok(())
 }
 
 /// The saved choice about including invitee names in summary requests.

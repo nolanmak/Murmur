@@ -863,4 +863,69 @@ fn a_refused_second_channel_rolls_back_both_playback_rows() {
     assert!(retention::promote_session(&mut db, root, &dir, &meeting, NOW).is_err());
     assert!(dir.exists());
     assert!(db.audio_inventory().unwrap()[0].audio.is_empty());
+
+    db.conn().execute_batch("DROP TRIGGER refuse_mic").unwrap();
+    let resumed = retention::resume_promotions(&mut db, root);
+    assert_eq!(resumed.len(), 1);
+    assert!(resumed[0].is_ok(), "{resumed:?}");
+    assert_eq!(db.audio_inventory().unwrap()[0].audio.len(), 2);
+    assert!(!dir.exists());
+}
+
+#[test]
+fn a_skipped_playback_update_keeps_the_source_and_rolls_back_the_other_track() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let dir = finished_session(root);
+    let mut db = db_at(root);
+    let meeting = db
+        .meetings()
+        .create(NewMeeting::new("fixture", "UTC"))
+        .unwrap();
+    db.upsert_recording(
+        &meeting,
+        &NewRecording {
+            channel: "mic".into(),
+            rel_path: "media/stale-mic.ogg".into(),
+            bytes: 1,
+            duration_ms: 1,
+            sample_rate_hz: RATE,
+        },
+    )
+    .unwrap();
+    db.conn()
+        .execute_batch(
+            "CREATE TEMP TRIGGER skip_mic BEFORE UPDATE ON recordings WHEN new.channel='mic'
+             BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .unwrap();
+
+    assert!(retention::promote_session(&mut db, root, &dir, &meeting, NOW).is_err());
+    assert!(dir.exists());
+    let inventory = db.audio_inventory().unwrap();
+    assert_eq!(inventory[0].audio.len(), 1);
+    assert_eq!(inventory[0].audio[0].rel_path, "media/stale-mic.ogg");
+}
+
+#[test]
+fn an_explicit_meeting_lifetime_is_frozen_and_expires_the_entire_meeting() {
+    let root = tmpdir("meeting-lifetime");
+    let mut db = db_at(&root);
+    assert!(retention::configured_meeting_days(&db).is_err());
+    retention::set_meeting_days(&mut db, 7).unwrap();
+    assert_eq!(retention::configured_meeting_days(&db).unwrap(), 7);
+    let mut meeting = NewMeeting::new("fixture", "UTC");
+    meeting.delete_after_ms = Some(NOW as i64);
+    let id = db.meetings().create(meeting).unwrap();
+    db.record_disclosure(&id, "verbal", "Recording this call", "Host", 1)
+        .unwrap();
+    retention::set_meeting_days(&mut db, 90).unwrap();
+    let report = retention::sweep(&mut db, &root, NOW, SweepMode::DryRun).unwrap();
+    assert_eq!(report.expired_meetings, std::slice::from_ref(&id));
+    assert!(db.export_meeting(&id).is_ok());
+    retention::sweep(&mut db, &root, NOW - 1, SweepMode::Apply).unwrap();
+    assert!(db.export_meeting(&id).is_ok());
+    retention::sweep(&mut db, &root, NOW, SweepMode::Apply).unwrap();
+    assert!(db.export_meeting(&id).is_err());
+    assert!(db.meeting_was_deleted(&id).unwrap());
 }

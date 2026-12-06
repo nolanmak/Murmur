@@ -75,10 +75,10 @@ pub struct PlatformCaps {
     /// Can capture everything *except* named applications (how we exclude our
     /// own output).
     pub exclude_scope: bool,
-    /// Delivers callbacks even when nothing is playing.
+    /// System capture delivers callbacks even when nothing is playing.
     ///
-    /// `false` on Windows endpoint loopback, which stops delivering entirely
-    /// while the endpoint is idle. When this is false the layer above **must**
+    /// System taps on macOS and Windows endpoint loopback can deliver nothing
+    /// while output is idle. When this is false the layer above **must**
     /// synthesise the gap from `host_ns`, or 30 seconds of silence at the
     /// start of a meeting shifts the whole recording.
     pub emits_silence_when_idle: bool,

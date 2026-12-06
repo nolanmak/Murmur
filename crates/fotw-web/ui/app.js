@@ -49,6 +49,7 @@ const el = {
   consent: document.getElementById("consent"),
   consentLabel: document.getElementById("consent-label"),
   record: document.getElementById("record"),
+  objection: document.getElementById("record-objection"),
   returnLive: document.getElementById("return-live"),
   noteDrafts: document.getElementById("note-drafts"),
   recording: document.getElementById("recording"),
@@ -456,6 +457,7 @@ function renderDetail(detail) {
   clearDetail();
   el.detail.appendChild(renderTitleHeader(detail));
   el.detail.appendChild(text("p", when(detail.meeting.started_at_ms), "meta"));
+  mountCaptureReview(detail, el.detail);
 
   const actions = actionsRow(detail);
   if (actions) el.detail.appendChild(actions);
@@ -530,6 +532,17 @@ function renderDetail(detail) {
     }
   }
 
+  if (detail.capture_status === "degraded" && detail.capture_detail) {
+    const section = document.createElement("section");
+    section.appendChild(text("h3", "Capture diagnostics"));
+    const warnings = document.createElement("ul");
+    for (const warning of detail.capture_detail.split("\n")) {
+      warnings.appendChild(text("li", warning));
+    }
+    section.appendChild(warnings);
+    el.detail.appendChild(section);
+  }
+
   const transcript = document.createElement("section");
   transcript.className = "transcript";
   transcript.appendChild(text("h3", "Transcript"));
@@ -541,6 +554,128 @@ function renderDetail(detail) {
   transcript.appendChild(body);
   el.detail.appendChild(transcript);
   paintLiveNavigation();
+}
+
+async function mountCaptureReview(detail, parent) {
+  const id = detail.meeting.id;
+  const path = "/api/meetings/" + encodeURIComponent(id) + "/calendar";
+  const panel = text("section", "", "capture-review");
+  parent.appendChild(panel);
+  const post = (url, body) => api(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const apply = async (url, action) => {
+    try {
+      const response = await post(url, action);
+      if (response.error) return say(response.error);
+      refreshLibrary(id);
+    } catch (_) {
+      say("Could not save the meeting change.");
+    }
+  };
+  let review;
+  try { review = await api(path); } catch (_) { return; }
+  if (!panel.isConnected || !Array.isArray(review.events)) return;
+
+  if (review.events.length) {
+    const picker = text("details");
+    picker.appendChild(text("summary", "Change linked event"));
+    const options = document.createElement("select");
+    options.setAttribute("aria-label", "Linked event");
+    const none = text("option", "No linked event");
+    none.value = "";
+    options.appendChild(none);
+    review.events.forEach((event, index) => {
+      const option = text("option", event.title + " · " + when(event.start_ms));
+      option.value = String(index);
+      options.appendChild(option);
+    });
+    options.value = review.selected == null ? "" : String(review.selected);
+    const save = text("button", "Save linked event");
+    save.addEventListener("click", () => apply(path, {
+      action: "link", event: options.value === "" ? null : Number(options.value),
+    }));
+    picker.appendChild(options);
+    picker.appendChild(save);
+    panel.appendChild(picker);
+  }
+  if (review.selected == null && review.suggested_title && detail.meeting.title.startsWith("Untitled call — ")) {
+    const suggestion = text("p", "Suggested title — " + review.suggested_title + " ");
+    const accept = text("button", "Use suggested title");
+    accept.addEventListener("click", () => apply(
+      "/api/meetings/" + encodeURIComponent(id) + "/document",
+      { action: "rename", title: review.suggested_title },
+    ));
+    suggestion.appendChild(accept);
+    panel.appendChild(suggestion);
+  }
+  if (review.split_meetings) {
+    const parts = text("p", "Split meetings ");
+    review.split_meetings.forEach((meetingId, index) => {
+      const open = text("button", index === 0 ? "First meeting" : "Second meeting");
+      open.addEventListener("click", () => openMeeting(meetingId));
+      parts.appendChild(open);
+    });
+    panel.appendChild(parts);
+  } else if (review.split_ms != null) {
+    const row = text("p", "Calendar boundary at " + when(review.split_ms) + ". Your original recording is kept. ");
+    const split = text("button", "Split into two meetings");
+    split.addEventListener("click", async () => {
+      split.disabled = true;
+      await apply(path, { action: "split" });
+      split.disabled = false;
+    });
+    row.appendChild(split);
+    panel.appendChild(row);
+  }
+  const speakers = new Set(detail.segments.filter(seg => seg.channel === "system" && seg.speaker)
+    .map(seg => seg.speaker));
+  if (!speakers.size) return;
+  const rename = text("details");
+  rename.appendChild(text("summary", "Rename speakers"));
+  const suggestions = document.createElement("datalist");
+  suggestions.id = "attendee-names";
+  for (const name of review.speaker_candidates) {
+    const candidate = document.createElement("option");
+    candidate.value = name;
+    suggestions.appendChild(candidate);
+  }
+  rename.appendChild(suggestions);
+  const labels = new Map(Object.entries(review.speaker_labels));
+  for (const speaker of speakers) {
+    const row = text("p");
+    const label = text("label", speaker + " ");
+    const input = document.createElement("input");
+    input.setAttribute("list", suggestions.id);
+    input.value = labels.get(speaker) || "";
+    const utterances = detail.segments
+      .filter(seg => seg.channel === "system" && seg.speaker === speaker)
+      .map(seg => seg.text.toLowerCase());
+    const hints = review.speaker_candidates.filter(name => {
+      const introductions = ["i'm ", "i’m ", "i am ", "my name is "];
+      return utterances.some(utterance => introductions.some(prefix => {
+        const start = prefix + name.toLowerCase();
+        return utterance.startsWith(start) && /^[.,!?:;]?$/.test(utterance.slice(start.length).split(" ")[0]);
+      }));
+    });
+    if (hints.length === 1 && !input.value) input.placeholder = hints[0];
+    label.appendChild(input);
+    const save = text("button", "Save");
+    save.addEventListener("click", () => apply(path, { action: "label", speaker, name: input.value }));
+    row.appendChild(label);
+    row.appendChild(save);
+    rename.appendChild(row);
+  }
+  panel.appendChild(rename);
+  const body = parent.querySelector("#segments");
+  if (body && labels.size) {
+    const transcript = body.parentElement;
+    const pages = transcript.querySelector(".transcript-pages");
+    if (pages) pages.remove();
+    mountSavedTranscript(transcript, body, detail.segments, detail.meeting.started_at_ms, labels);
+  }
 }
 
 // Recorded engine history is independent of the next recording's settings.
@@ -647,7 +782,7 @@ function segmentRow(channel, stamp, speaker, words, lastSpeaker) {
 // Page saved history rather than attaching a whole meeting to the layout tree.
 // The complete immutable detail still backs copy/export; each page uses the
 // same first-speech origin. Stable controls preserve keyboard focus on changes.
-function mountSavedTranscript(section, body, segments, captureStart) {
+function mountSavedTranscript(section, body, segments, captureStart, labels = new Map()) {
   const ordered = orderedSegments(segments), origin = ordered[0]?.start_ms ?? 0;
   const pageSize = 200, pages = Math.ceil(ordered.length / pageSize);
   let page = 0, controls, field, previous, next, range;
@@ -658,8 +793,9 @@ function mountSavedTranscript(section, body, segments, captureStart) {
     for (let index = start; index < end; index++) {
       const seg = ordered[index];
       const stamp = transcriptTimestamp(seg.start_ms - origin, captureStart, seg.start_ms);
-      body.appendChild(segmentRow(seg.channel, stamp, seg.speaker, seg.text, lastSpeaker));
-      lastSpeaker = seg.speaker || lastSpeaker;
+      const speaker = seg.channel === "mic" ? "You" : labels.get(seg.speaker) || seg.speaker;
+      body.appendChild(segmentRow(seg.channel, stamp, speaker, seg.text, lastSpeaker));
+      lastSpeaker = speaker || lastSpeaker;
     }
     if (controls) {
       field.value = String(page + 1);
@@ -848,6 +984,11 @@ function handleStreamFrame(frame) {
   if (frame.kind === "resync") {
     recoverLiveHistory();
     refreshLibrary();
+  } else if (frame.kind === "capture_discarded") {
+    if (discardLiveCapture(frame.session_id)) {
+      say("Recording stopped and deleted.");
+      pollRecording();
+    }
   } else if (frame.kind === "meeting_ready") {
     if (frame.reason === "persisted" && frame.session_id && typeof FOTWNotes !== "undefined") {
       FOTWNotes.finishSession(frame.session_id, frame.meeting_id);
@@ -1080,6 +1221,7 @@ let recordingSince = null;
 let autoStopAt = null;
 let clockTimer = null;
 let finishingTimer = null;
+let recordingLeaveWarning = false;
 // How long the last meeting ran. Kept after the state falls back to idle: the
 // clock used to go from ticking to gone, so the one number a user wants at the
 // end — how long that was — was the one they never saw.
@@ -1164,6 +1306,23 @@ function showRecordingControls(visible) {
   }
 }
 
+function captureMayContinue() {
+  return recState === "preparing" || recState === "starting" || recState === "recording";
+}
+
+function warnBeforeLeavingRecording(event) {
+  event.preventDefault();
+  event.returnValue = true;
+}
+
+function syncRecordingLeaveWarning() {
+  const warn = captureMayContinue() || (recState === "idle" && captureStartPending);
+  if (warn === recordingLeaveWarning) return;
+  recordingLeaveWarning = warn;
+  if (warn) window.addEventListener("beforeunload", warnBeforeLeavingRecording);
+  else window.removeEventListener("beforeunload", warnBeforeLeavingRecording);
+}
+
 // The one place the button's label and enabled state are decided, so the
 // consent handler cannot contradict the poll.
 //
@@ -1171,7 +1330,12 @@ function showRecordingControls(visible) {
 // other two are what #77 got wrong — a box ticked *during* finishing used to
 // re-enable a button with nothing to do, and Stop must never be gated on the
 // box, because a user who cannot stop a recording is the worse failure.
+let objectionPending = false;
+let objectedSession = null;
 function paintRecordButton() {
+  syncRecordingLeaveWarning();
+  el.objection.hidden = recState !== "recording" || !liveSessionId;
+  el.objection.disabled = captureStopPending;
   if (captureStopPending) { el.record.disabled = true; return; }
   el.record.textContent = recState === "starting" ? (preparationCancelRequested ? "Stopping…" : "Stop")
     : recState === "preparing" ? (preparationCancelRequested ? "Cancelling…" : "Cancel")
@@ -1188,7 +1352,7 @@ let autoOpenedSession = null;
 
 function renderRecording(body) {
   noteClock?.update(body);
-  if (body.session_id) {
+  if (body.session_id && body.session_id !== objectedSession) {
     selectLiveSession(body.session_id);
     if (Number.isFinite(body.started_at_ms) && liveCaptureStart !== body.started_at_ms) {
       liveCaptureStart = body.started_at_ms;
@@ -1259,11 +1423,12 @@ function renderRecording(body) {
   // The tick box is the control CON-01 asks for, so it is only meaningful
   // before a recording exists.
   el.consentLabel.hidden = recState !== "idle";
+  if (recState !== "idle") el.consent.checked = false;
   paintRecordButton();
 
   // finishing → idle is the moment the meeting reached the library, and the
   // moment to say so.
-  if (was === "finishing" && recState === "idle") {
+  if (was === "finishing" && recState === "idle" && !objectionPending && (!objectedSession || liveSessionId !== null)) {
     say(lastFinalMs === null ? "Saved to your library." : "Saved — " + formatElapsed(lastFinalMs) + ".");
   }
   // Belt and braces for #78. The `meeting_ready` frame is what normally
@@ -1618,9 +1783,48 @@ function liveIsShowing() {
   return document.getElementById("live-pane") !== null;
 }
 
+function discardLiveCapture(id) {
+  objectedSession = id;
+  if (typeof FOTWNotes !== "undefined") FOTWNotes.discardSession(id);
+  if (liveSessionId !== id) return false;
+  liveSessionId = null;
+  liveSegments = [];
+  liveFinals.clear();
+  livePartials.clear();
+  liveCovered.clear();
+  if (liveIsShowing()) clearDetail();
+  paintLiveNavigation();
+  return true;
+}
+
+async function onObjection() {
+  const id = liveSessionId;
+  if (!id || recState !== "recording" || captureStopPending) return;
+  const action = ++recordingAction;
+  captureStopPending = true;
+  objectionPending = true;
+  paintRecordButton();
+  try {
+    const body = await api("/api/recording/object?session_id=" + encodeURIComponent(id), {method: "POST"});
+    if (!body.error) discardLiveCapture(id);
+    if (action === recordingAction) renderRecording(body);
+    say(body.error || "Recording stopped and deleted.");
+  } catch {
+    say("Could not confirm deletion. Check the recording status.");
+    pollRecording();
+  } finally {
+    objectionPending = false;
+    captureStopPending = false;
+    paintRecordButton();
+  }
+}
+
 async function onRecord() {
   if (recState === "finishing" || captureStopPending || ((recState === "preparing" || recState === "starting") && preparationCancelRequested)) return;
-  const stopping = recState === "recording" || recState === "preparing" || recState === "starting";
+  const stopping = captureMayContinue();
+  if (!stopping && !el.consent.checked) return;
+  if (!stopping) el.consent.checked = false;
+  const unconfirmedStop = "Could not confirm Stop. Audio may still be recording.";
   const path = stopping ? "/api/recording/stop" : "/api/recording/start?ack=all-party";
   const action = ++recordingAction;
   el.record.disabled = true;
@@ -1641,12 +1845,14 @@ async function onRecord() {
     // A delayed Start answer must never undo Cancel or restore its clock.
     if (action !== recordingAction) return;
     renderRecording(body);
-    if (body.error === "consent_required") {
+    if (stopping && captureMayContinue() && !preparationCancelRequested) {
+      say(unconfirmedStop + (body.error ? " The recorder said: " + body.error : ""));
+    } else if (body.error === "consent_required") {
       say("Tick the box first: everyone on the call has to have consented.");
     } else if (body.error) {
       say("The recorder said: " + body.error);
     } else if (body.state === "recording") {
-      say("Recording. Tell the other participants.");
+      say("Recording.");
       showLive();
     } else if (body.state === "starting") {
       say(body.preparation_cancel_requested ? "Stopping capture. Any buffered audio is being saved." : "Starting capture. Audio may already be buffered; Stop to end it.");
@@ -1662,7 +1868,7 @@ async function onRecord() {
     if (action !== recordingAction) return;
     noteClock?.retry();
     pollRecording();
-    say("Could not reach the recorder.");
+    say(stopping && captureMayContinue() ? unconfirmedStop : "Could not reach the recorder.");
     paintRecordButton();
   } finally {
     if (action === recordingAction) {
@@ -1670,7 +1876,7 @@ async function onRecord() {
       captureStopPending = false;
       captureStartPending = false;
       paintRecordButton();
-      if (stopped && (recState === "recording" || recState === "preparing" || recState === "starting")) pollRecording();
+      if (stopped && captureMayContinue()) pollRecording();
     }
   }
 }
@@ -1974,8 +2180,12 @@ function summarizeStatusLine(status) {
   if (status.engine === "off") {
     return "Summaries are off. Stored hosted keys are not used.";
   }
+  if (status.engine === "local-installed") {
+    return "Summary: On this Mac. " + status.local_model + " is installed.";
+  }
   if (status.engine === "local-setup-required") {
-    return "Summary destination: On this Mac. Local model setup required; no cloud fallback.";
+    const model = status.local_model ? " Selected model: " + status.local_model + "." : "";
+    return "Summary destination: On this Mac. Local model setup required; no cloud fallback." + model;
   }
   if (status.engine === "none") {
     if (status.configured_binary && !status.binary_resolves) {
@@ -2040,8 +2250,8 @@ async function onSummarizeSave() {
     renderSummarizeForm(body);
     // The open meeting's "no summary" line depends on the engine, so redraw.
     if (currentDetail) renderDetail(currentDetail);
-    if (body.status.engine === "local-setup-required") {
-      say("Saved. On-device summaries: local model setup required; no cloud fallback.");
+    if (body.settings.policy === "off" || body.settings.policy === "local_only") {
+      say(summarizeStatusLine(body.status) + " Hosted requests already sent cannot be recalled.");
     } else if (body.status.engine === "anthropic") {
       say("Saved. Summaries use the hosted Anthropic API.");
     } else if (body.settings.cli_enabled && body.status.binary_resolves) {
@@ -2428,6 +2638,7 @@ async function main() {
   }
   el.search.addEventListener("input", onSearch);
   el.record.addEventListener("click", onRecord);
+  el.objection.addEventListener("click", onObjection);
   el.returnLive.addEventListener("click", showLive);
   el.noteDrafts?.addEventListener("click", showNoteDrafts);
   // Re-evaluates the disabled state; the box gates Start and nothing else.

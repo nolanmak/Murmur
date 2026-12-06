@@ -232,6 +232,14 @@ async fn stopping_when_idle_says_so() {
     let root = root_dir.path();
     let rec = recorder(&root.join("sessions"), Arc::new(AtomicU64::new(0)));
     assert!(matches!(rec.stop(), Err(RecorderError::NotRecording)));
+    let log = fotwd::audit::AuditLog::at(&root.join("sessions"))
+        .read()
+        .unwrap();
+    let event =
+        serde_json::to_value(log.first().expect("idle Stop request must be audited")).unwrap();
+    assert_eq!(event["event"], "web_stop_requested");
+    assert_eq!(event["active"], false);
+    assert!(event["session_id"].is_null());
 }
 
 /// Stop trips the finishing signal, the slot frees when capture is safe, and
@@ -244,10 +252,23 @@ async fn a_stopped_session_finishes_and_frees_the_slot() {
     let finished = Arc::new(AtomicU64::new(0));
     let rec = recorder(&root.join("sessions"), Arc::clone(&finished));
 
-    rec.start().expect("start");
+    let started = rec.start().expect("start");
     assert!(until(|| rec.status().state == RecordingState::Recording).await);
 
     let stopping = rec.stop().expect("stop");
+    let log = fotwd::audit::AuditLog::at(&root.join("sessions"))
+        .read()
+        .unwrap();
+    let event = log
+        .iter()
+        .map(|event| serde_json::to_value(event).unwrap())
+        .find(|event| event["event"] == "web_stop_requested")
+        .expect("Stop requests reaching the recorder must leave an audit entry");
+    assert_eq!(event["active"], true);
+    assert_eq!(
+        event["session_id"].as_str().expect("audited session ID"),
+        started.session_id.as_deref().expect("started session ID")
+    );
     assert_eq!(
         stopping.state,
         RecordingState::Finishing,
@@ -1047,4 +1068,54 @@ async fn recovery_leaves_a_session_alone_while_its_live_finisher_is_saving() {
     assert_eq!(during.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     assert!(until(|| CaptureOwner::recover(&dir).is_ok()).await);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn objection_discards_the_active_capture_without_running_the_finisher() {
+    let root = scratch("object-discard");
+    let finished = Arc::new(AtomicU64::new(0));
+    let recorder = Arc::new(recorder(root.path(), finished.clone()));
+    let start = recorder.clone();
+    let status = tokio::task::spawn_blocking(move || start.start())
+        .await
+        .unwrap()
+        .unwrap();
+    let session = status.session_id.unwrap();
+    assert!(recorder.object("stale-session").is_err());
+    recorder.object(&session).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while recorder.status().state != RecordingState::Idle {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(finished.load(Ordering::Relaxed), 0);
+    assert!(!root.path().join(session).exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accepted_start_saves_a_disclosure_acknowledgement_with_the_meeting() {
+    let root = scratch("confirmed-disclosure");
+    let (saved, result) = std::sync::mpsc::sync_channel(1);
+    let recorder = recorder_with(
+        root.path(),
+        Box::new(move |_root, outcome| {
+            let mut db =
+                fotw_store::Db::open_in_memory(&fotw_store::DbKey::from_bytes([7; 32])).unwrap();
+            let id = fotwd::persist::persist_session(&mut db, outcome, "Confirmed").unwrap();
+            saved.send(db.export_meeting(&id).unwrap()).unwrap();
+            None
+        }),
+    );
+    recorder.start_with_acknowledgement().unwrap();
+    recorder.stop().unwrap();
+    let doc =
+        tokio::task::spawn_blocking(move || result.recv_timeout(Duration::from_secs(10)).unwrap())
+            .await
+            .unwrap();
+    assert_eq!(doc.meeting.disclosed, 1);
+    assert_eq!(doc.disclosures.len(), 1);
+    assert_eq!(doc.disclosures[0].channel, "acknowledgement");
+    assert!(doc.disclosures[0].disclosed_at_ms <= doc.meeting.started_at_ms);
 }

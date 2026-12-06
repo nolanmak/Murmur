@@ -185,6 +185,10 @@ fn routes(state: AppState) -> Router {
         .route("/api/meetings", get(api::list_meetings))
         .route("/api/meetings/{id}", get(api::get_meeting))
         .route(
+            "/api/meetings/{id}/calendar",
+            get(crate::calendar::review_get).post(crate::calendar::review_post),
+        )
+        .route(
             "/api/meetings/{id}/speech-recovery",
             get(crate::speech_recovery::read),
         )
@@ -239,6 +243,7 @@ fn routes(state: AppState) -> Router {
         .route("/api/recording/transcript", get(api::recording_transcript))
         .route("/api/recording/start", post(api::recording_start))
         .route("/api/recording/stop", post(api::recording_stop))
+        .route("/api/recording/object", post(api::recording_object))
         .route("/api/recording/retry", post(api::recording_retry))
         .route(
             "/api/settings/github",

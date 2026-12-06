@@ -58,10 +58,11 @@ impl SummarizeControl for FakeSummarize {
             } else {
                 "none".to_owned()
             },
+            local_model: None,
             binary_resolves: !settings.binary.is_empty(),
             configured_binary: settings.binary.clone(),
             resolved_binary: (!settings.binary.is_empty())
-                .then(|| format!("/opt/homebrew/bin/{}", settings.binary)),
+                .then(|| format!("/fixture/bin/{}", settings.binary)),
             api_key_present: false,
             api_key_checked: true,
             disclosures: SummarizeStatus::all_disclosures(),
@@ -321,7 +322,7 @@ async fn the_status_reports_what_the_daemon_resolves_not_what_was_configured() {
     assert_eq!(v["status"]["binary_resolves"], true);
     assert_eq!(v["status"]["configured_binary"], "claude");
     assert_eq!(
-        v["status"]["resolved_binary"], "/opt/homebrew/bin/claude",
+        v["status"]["resolved_binary"], "/fixture/bin/claude",
         "a status that prints only the configured name describes a binary the \
          daemon is not running"
     );
@@ -409,6 +410,7 @@ async fn no_secret_field_exists_on_this_api() {
             "configured_binary",
             "disclosures",
             "engine",
+            "local_model",
             "resolved_binary",
         ],
         "a field appeared on the status document"
