@@ -58,7 +58,7 @@ async fn run(
         .map_err(|error| error.to_string())
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 fn local(document: &TranscriptDocument, config: &Path) -> Result<String, String> {
     use fotwd::local_summary::LocalAdapter;
     let file = std::fs::File::open(config).map_err(|error| error.to_string())?;
@@ -75,7 +75,7 @@ fn local(document: &TranscriptDocument, config: &Path) -> Result<String, String>
         })
 }
 
-#[cfg(not(unix))]
+#[cfg(not(target_os = "macos"))]
 fn local(_: &TranscriptDocument, _: &Path) -> Result<String, String> {
     Err("the local summary runtime is unavailable on this platform".into())
 }

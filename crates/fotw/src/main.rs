@@ -27,7 +27,7 @@ File recording also accepts --provider and --model. Record and recover accept
 --summary-config <json> for a configured local summary runtime.";
 
 fn main() -> ExitCode {
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     if let Some(result) = fotwd::local_summary::run_worker_if_requested() {
         return report(result);
     }
