@@ -94,3 +94,6 @@ pub mod conformance;
 
 #[cfg(any(target_os = "macos", test))]
 mod system_exclusions;
+
+#[cfg(any(target_os = "macos", test))]
+pub mod tap_level;
