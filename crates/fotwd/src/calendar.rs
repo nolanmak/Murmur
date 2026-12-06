@@ -1,39 +1,6 @@
-//! Naming a recording after the calendar event it overlaps (#295).
+//! Match captures to calendar events and retain local review candidates.
 //!
-//! When a recording overlaps an event on the user's calendar, the meeting is
-//! saved under that event's title. Otherwise nothing changes: the dated
-//! placeholder goes in, and enrichment names it from the transcript as before.
-//!
-//! # Why a calendar title is never replaced by enrichment
-//!
-//! Nothing here touches `enrich`. A title that is not empty, not the
-//! `Untitled recording` placeholder and not the receipt's `minted_title` is
-//! already "a name a person chose" to enrichment's guard, so a calendar title
-//! is kept exactly as a rename would be, and a later rename of it is kept too.
-//! The receipt is deliberately left without the calendar title: writing it
-//! there would make the title replaceable.
-//!
-//! # What is read, and what is kept
-//!
-//! A lookup reads the title, times, all-day flag, status and attendee list
-//! for events near the recording, from Apple Calendar and, when the user
-//! connected one, Google accounts through Composio (see [`composio`] for what
-//! that sends off the machine). The chosen event's title, identifier and
-//! invitee *names* are kept: names fix misheard names
-//! (`crate::invitees`). For naming, addresses are only used to derive a name
-//! and are never stored. Notes, location and links are never read.
-//!
-//! Attendee release (#326) is the one exception: with it turned on, the
-//! addresses of the chosen event's attendees in an allowed domain, with their
-//! response, are stored with the meeting's release so it can be emailed to
-//! them ([`release`]). Addresses outside the allowed domains are never stored.
-//! With release off, nothing changes.
-//!
-//! # A calendar never holds up a save
-//!
-//! The lookup runs on its own thread with a deadline ([`LOOKUP_TIMEOUT`]). A
-//! calendar that hangs, errors or is not authorised costs the meeting its
-//! calendar name and nothing else.
+//! Calendar lookups have a deadline so a slow provider cannot prevent a save.
 
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -42,7 +9,14 @@ use std::time::Duration;
 pub mod composio;
 #[cfg(target_os = "macos")]
 pub mod eventkit;
+#[cfg(target_os = "macos")]
+mod foreground;
 pub mod release;
+mod review;
+mod split;
+#[cfg(target_os = "macos")]
+pub(crate) use foreground::foreground_conference_url;
+pub(crate) use split::capture_gaps;
 
 /// How long before an event's start a recording may begin and still be
 /// counted as that event.
@@ -132,6 +106,8 @@ pub struct ScheduledEvent {
     pub start_ms: i64,
     /// End, epoch milliseconds UTC.
     pub end_ms: i64,
+    /// The parsed conference join link, when available.
+    pub join_url: Option<String>,
     /// All-day events are never chosen: they are days, not meetings.
     pub all_day: bool,
     /// Canceled events are never chosen.
@@ -148,7 +124,8 @@ pub struct ScheduledEvent {
     /// different calendars. Not the same thing as [`Self::uid`].
     pub ical_uid: Option<String>,
     /// Everyone on the invite, with addresses, including the user and the
-    /// organiser. Only attendee release reads this; naming uses `invitees`.
+    /// organiser. Attendee release uses addresses, and speaker suggestions
+    /// use the derived names in `invitees`.
     pub attendees: Vec<Attendee>,
 }
 
@@ -171,25 +148,22 @@ impl ScheduledEvent {
 
     /// Real overlap with the recording, without the grace windows.
     fn overlap(&self, start_ms: i64, end_ms: i64) -> i64 {
-        (self.end_ms.min(end_ms) - self.start_ms.max(start_ms)).max(0)
+        self.end_ms
+            .min(end_ms)
+            .saturating_sub(self.start_ms.max(start_ms))
+            .max(0)
     }
 
     /// A block many times longer than a recording of `recorded_ms` (a day of
     /// "Code & Coffee", a focus block): never the meeting that was recorded.
     pub(crate) fn is_long_block(&self, recorded_ms: i64) -> bool {
-        let length = self.end_ms - self.start_ms;
+        let length = self.end_ms.saturating_sub(self.start_ms);
         length > LONG_BLOCK_MS && length > recorded_ms.saturating_mul(4)
-    }
-
-    /// Overlap over the combined span of event and recording, in millionths.
-    fn fit(&self, start_ms: i64, end_ms: i64) -> i64 {
-        let union = (self.end_ms.max(end_ms) - self.start_ms.min(start_ms)).max(1);
-        self.overlap(start_ms, end_ms).saturating_mul(1_000_000) / union
     }
 }
 
 /// What a matched meeting is saved with.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CalendarLink {
     /// The cleaned event title: the meeting's title.
     pub title: String,
@@ -403,54 +377,102 @@ pub enum LookupError {
     Failed(String),
 }
 
-/// The event that names a recording spanning `[start_ms, end_ms]`, if any.
-///
-/// Candidates are eligible events whose `[start − 10 min, end + 30 min]` window
-/// touches the recording, leaving out blocks over two hours and four times the
-/// recording. The best fit (overlap over combined span) wins, then the most
-/// real overlap; ties go to
-/// the nearest start, then a copy that lists invitees, then an accepted
-/// invitation, then the earliest start,
-/// then the identifier, so the same calendar always gives the same answer.
+/// The eligible event with the greatest overlap in the tolerance window.
 #[must_use]
 pub fn match_event(
     events: &[ScheduledEvent],
     start_ms: i64,
     end_ms: i64,
 ) -> Option<&ScheduledEvent> {
+    match_event_with_url(events, start_ms, end_ms, None)
+}
+
+fn parsed_join_url(raw: &str) -> Option<reqwest::Url> {
+    let mut url = reqwest::Url::parse(raw).ok()?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    if url.host_str() == Some("meet.google.com") {
+        url.set_query(None);
+    }
+    Some(url)
+}
+
+/// Match a recording using the foreground conference link as the first tie-break.
+#[must_use]
+pub fn match_event_with_url<'a>(
+    events: &'a [ScheduledEvent],
+    start_ms: i64,
+    end_ms: i64,
+    foreground_url: Option<&str>,
+) -> Option<&'a ScheduledEvent> {
     let end_ms = end_ms.max(start_ms);
-    let recorded = (end_ms - start_ms).max(1);
+    let recorded = end_ms.saturating_sub(start_ms).max(1);
+    let foreground_url = foreground_url.and_then(parsed_join_url);
+    let conference_matches = |event: &ScheduledEvent| {
+        foreground_url.as_ref().is_some_and(|url| {
+            event.join_url.as_deref().and_then(parsed_join_url).as_ref() == Some(url)
+        })
+    };
     events
         .iter()
-        .filter(|e| e.eligible() && e.near(start_ms, end_ms))
-        // A block many times longer than the recording (a day of "Code &
-        // Coffee", a focus block) is not the meeting that was recorded.
-        .filter(|e| !e.is_long_block(recorded))
-        .min_by(|a, b| {
-            // How well the event and the recording line up: overlap over
-            // their combined span. A 30-minute invite fits a 43-minute call
-            // far better than the 8-hour block it sits inside.
-            b.fit(start_ms, end_ms)
-                .cmp(&a.fit(start_ms, end_ms))
-                .then_with(|| {
-                    b.overlap(start_ms, end_ms)
-                        .cmp(&a.overlap(start_ms, end_ms))
-                })
-                .then_with(|| {
-                    (a.start_ms - start_ms)
-                        .unsigned_abs()
-                        .cmp(&(b.start_ms - start_ms).unsigned_abs())
-                })
-                // The same meeting in two calendars: the copy that knows who
-                // was invited (Google's own, not Apple's mirror of it).
-                .then_with(|| a.invitees.is_empty().cmp(&b.invitees.is_empty()))
-                .then_with(|| {
-                    let accepted = |e: &ScheduledEvent| e.participation != Participation::Accepted;
-                    accepted(a).cmp(&accepted(b))
-                })
-                .then_with(|| a.start_ms.cmp(&b.start_ms))
-                .then_with(|| a.uid.cmp(&b.uid))
+        .filter(|e| e.eligible() && e.near(start_ms, end_ms) && !e.is_long_block(recorded))
+        .min_by_key(|e| {
+            (
+                std::cmp::Reverse(e.overlap(start_ms, end_ms)),
+                !conference_matches(e),
+                e.start_ms.abs_diff(start_ms),
+                e.participation != Participation::Accepted,
+                e.start_ms,
+                e.source,
+                &e.uid,
+            )
         })
+}
+
+/// Find an event boundary inside a shared audio gap longer than 90 seconds.
+/// Gap bounds and event times use the same wall-clock millisecond axis.
+#[must_use]
+pub fn split_at_event(
+    events: &[ScheduledEvent],
+    start_ms: i64,
+    end_ms: i64,
+    mic_gaps: &[(i64, i64)],
+    system_gaps: &[(i64, i64)],
+) -> Option<i64> {
+    events
+        .iter()
+        .filter(|e| e.eligible() && start_ms < e.start_ms && e.start_ms < end_ms)
+        .map(|e| e.start_ms)
+        .filter(|&boundary| {
+            mic_gaps.iter().any(|&(mic_start, mic_end)| {
+                system_gaps.iter().any(|&(system_start, system_end)| {
+                    let start = mic_start.max(system_start).max(start_ms);
+                    let end = mic_end.min(system_end).min(end_ms);
+                    start <= boundary && boundary <= end && end.saturating_sub(start) > 90_000
+                })
+            })
+        })
+        .filter(|&boundary| {
+            match_event(events, start_ms, boundary)
+                .zip(match_event(events, boundary, end_ms))
+                .is_some_and(|(first, second)| {
+                    first.uid != second.uid && second.start_ms == boundary
+                })
+        })
+        .min()
+}
+
+/// Local speaker candidates from the people who accepted or replied tentatively.
+pub(crate) fn attendee_names(attendees: &[Attendee]) -> Vec<String> {
+    attendees
+        .iter()
+        .filter(|p| !p.is_self && p.kind == AttendeeKind::Person)
+        .filter(|p| matches!(p.response, Response::Accepted | Response::Tentative))
+        .filter_map(|p| {
+            crate::invitees::invitee_name(p.display_name.as_deref(), p.address.as_deref())
+        })
+        .collect()
 }
 
 /// An event title made safe to store as a meeting title.
@@ -485,6 +507,58 @@ pub fn lookup_match(
     end_ms: i64,
     timeout: Duration,
 ) -> Result<Option<CalendarLink>, LookupError> {
+    lookup_capture(calendar, start_ms, end_ms, timeout, None, |_| {
+        Default::default()
+    })
+    .map(|review| review.selected.map(|index| review.links[index].clone()))
+}
+
+/// Placeholder for a capture without a calendar event.
+pub(crate) fn untitled_call(start_ms: i64) -> String {
+    crate::enrich::dated_fallback_title(start_ms).replacen(
+        crate::enrich::FALLBACK_PREFIX,
+        "Untitled call",
+        1,
+    )
+}
+
+/// The recording's local event choices and a detected split boundary.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CaptureReview {
+    pub links: Vec<CalendarLink>,
+    pub selected: Option<usize>,
+    pub starts_ms: Vec<i64>,
+    pub speaker_labels: std::collections::BTreeMap<String, String>,
+    pub split_ms: Option<i64>,
+    pub split_events: Option<[usize; 2]>,
+    pub split_meetings: Option<[String; 2]>,
+    pub derived: bool,
+}
+
+/// A split creates local editions without doubling automatic delivery of the
+/// source recording or its contents.
+pub(crate) fn release_is_suppressed(db: &fotw_store::Db, id: &str) -> bool {
+    match db.get_setting(&review_key(id)) {
+        Ok(None) => false,
+        Ok(Some(raw)) => serde_json::from_str::<CaptureReview>(&raw).map_or(true, |review| {
+            review.derived || review.split_meetings.is_some()
+        }),
+        Err(_) => true,
+    }
+}
+
+pub(crate) fn review_key(id: &str) -> String {
+    format!("{}{id}", fotw_store::CAPTURE_REVIEW_PREFIX)
+}
+
+pub(crate) fn lookup_capture(
+    calendar: Arc<dyn CalendarLookup>,
+    start_ms: i64,
+    end_ms: i64,
+    timeout: Duration,
+    foreground_url: Option<&str>,
+    capture_gaps: impl FnOnce(&[ScheduledEvent]) -> (Vec<(i64, i64)>, Vec<(i64, i64)>),
+) -> Result<CaptureReview, LookupError> {
     let end_ms = end_ms.max(start_ms);
     let source = calendar.source();
     let (tx, rx) = mpsc::sync_channel(1);
@@ -513,15 +587,41 @@ pub fn lookup_match(
     // to the matcher; an emptier rival must not win because of it. Nor is one
     // that starts like the placeholder: enrichment reads that prefix as
     // replaceable, so it would be silently overwritten later.
-    let usable: Vec<ScheduledEvent> = events
+    let recorded = end_ms.saturating_sub(start_ms).max(1);
+    let mut usable: Vec<ScheduledEvent> = events
         .into_iter()
         .filter_map(|mut e| {
             e.title = clean_event_title(&e.title)?;
-            (!e.title.starts_with(crate::enrich::FALLBACK_PREFIX)).then_some(e)
+            (e.eligible()
+                && e.near(start_ms, end_ms)
+                && !e.is_long_block(recorded)
+                && !e.title.starts_with(crate::enrich::FALLBACK_PREFIX))
+            .then_some(e)
         })
         .collect();
-    Ok(
-        match_event(&usable, start_ms, end_ms).map(|e| CalendarLink {
+    usable.sort_by(|a, b| (a.start_ms, a.source, &a.uid).cmp(&(b.start_ms, b.source, &b.uid)));
+    let index_of = |event: &ScheduledEvent| {
+        usable
+            .iter()
+            .position(|candidate| std::ptr::eq(event, candidate))
+    };
+    let selected =
+        match_event_with_url(&usable, start_ms, end_ms, foreground_url).and_then(index_of);
+    let split_ms = if usable.len() > 1 {
+        let (mic_gaps, system_gaps) = capture_gaps(&usable);
+        split_at_event(&usable, start_ms, end_ms, &mic_gaps, &system_gaps)
+    } else {
+        None
+    };
+    let split_events = split_ms.and_then(|boundary| {
+        Some([
+            index_of(match_event(&usable, start_ms, boundary)?)?,
+            index_of(match_event(&usable, boundary, end_ms)?)?,
+        ])
+    });
+    let links = usable
+        .iter()
+        .map(|e| CalendarLink {
             title: e.title.clone(),
             uid: e.uid.clone(),
             source: if e.source.is_empty() {
@@ -531,8 +631,16 @@ pub fn lookup_match(
             }
             .to_owned(),
             invitees: pooled_invitees(&usable, e),
-        }),
-    )
+        })
+        .collect();
+    Ok(CaptureReview {
+        links,
+        selected,
+        split_ms,
+        split_events,
+        starts_ms: usable.iter().map(|event| event.start_ms).collect(),
+        ..CaptureReview::default()
+    })
 }
 
 /// The longest a save waits when a Google account is connected through
@@ -558,44 +666,24 @@ pub fn for_library_root(root: &std::path::Path) -> (Arc<dyn CalendarLookup>, Dur
     }
 }
 
-/// The chosen event's invitees, plus those of the same event as another
-/// calendar store has it (same title and start, or the same span). A Google invite shown in Apple
-/// Calendar often has no usable names; Google's own copy does.
+/// Merge only copies with the same calendar identity and occurrence.
 fn pooled_invitees(events: &[ScheduledEvent], chosen: &ScheduledEvent) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    // Same title and start, or exactly the same span: the same meeting as
-    // another calendar store has it, possibly under its own title.
-    let same = events.iter().filter(|e| {
-        e.start_ms == chosen.start_ms && (e.title == chosen.title || e.end_ms == chosen.end_ms)
-    });
-    for name in std::iter::once(chosen)
-        .chain(same)
+    let mut names = chosen.invitees.clone();
+    for name in events
+        .iter()
+        .filter(|e| {
+            chosen.ical_uid.is_some()
+                && e.ical_uid == chosen.ical_uid
+                && e.start_ms == chosen.start_ms
+        })
         .flat_map(|e| &e.invitees)
     {
         if !names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
             names.push(name.clone());
         }
     }
-    if names.is_empty() {
-        // The chosen event knows nobody (an Apple block for a meeting whose
-        // invite lives in Google, often with a different end). Borrow from
-        // an event that starts within a few minutes of it and does list
-        // invitees: the same meeting as another calendar has it.
-        if let Some(twin) = events
-            .iter()
-            .filter(|e| !e.invitees.is_empty())
-            .filter(|e| (e.start_ms - chosen.start_ms).abs() <= SAME_MEETING_START_MS)
-            .min_by_key(|e| (e.start_ms - chosen.start_ms).abs())
-        {
-            names.clone_from(&twin.invitees);
-        }
-    }
     names
 }
-
-/// How close two events' starts must be to count as the same meeting when
-/// borrowing invitees.
-const SAME_MEETING_START_MS: i64 = 5 * 60_000;
 
 /// The calendar this machine can read right now.
 ///

@@ -32,6 +32,9 @@ use crate::db::Db;
 use crate::error::{Result, StoreError};
 use crate::ids::{new_id, now_ms};
 
+/// Per-meeting settings for the local calendar and speaker review.
+pub const CAPTURE_REVIEW_PREFIX: &str = "capture_calendar_review:";
+
 /// One Opus track, as promotion hands it over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewRecording {
@@ -310,6 +313,19 @@ impl Db {
         Ok(result)
     }
 
+    /// Write a related setting under an existing transaction.
+    ///
+    /// # Errors
+    /// A transaction is required. SQLite write failures are propagated.
+    pub fn put_setting_in_transaction(&self, key: &str, value: &str) -> Result<()> {
+        if self.conn().is_autocommit() {
+            return Err(StoreError::InvalidArgument(
+                "setting write requires a transaction".into(),
+            ));
+        }
+        self.write_setting(key, value)
+    }
+
     fn write_setting(&self, key: &str, value: &str) -> Result<()> {
         let now = now_ms();
         self.conn().execute(
@@ -361,7 +377,7 @@ fn check_rel_path(rel: &str) -> Result<()> {
     Ok(())
 }
 
-fn upsert_recording(
+pub(crate) fn upsert_recording(
     conn: &rusqlite::Connection,
     meeting_id: &str,
     rec: &NewRecording,

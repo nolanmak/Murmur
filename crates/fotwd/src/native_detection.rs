@@ -13,6 +13,8 @@ pub struct ActivitySample {
     pub captured_at_ns: u64,
     /// Process activity metadata only; never audio or credentials.
     pub snapshot: Result<ActivitySnapshot, String>,
+    /// Local conference evidence keyed by the foreground app.
+    pub conference: Option<(String, String)>,
 }
 /// Bounded sample inbox and the existing pure detector. No native calls here.
 pub struct NativeDetection {
@@ -67,7 +69,13 @@ impl NativeDetection {
         let snapshot = observation.map_or(Err("activity unavailable"), |s| {
             s.snapshot.as_ref().map_err(String::as_str)
         });
-        let update = self.detector.poll(now, snapshot, &NoCalendar);
+        let mut update = self.detector.poll(now, snapshot, &NoCalendar);
+        if let Detection::Arm(meeting) = &mut update
+            && let Some((app, url)) = observation.and_then(|sample| sample.conference.as_ref())
+            && app == &meeting.app_key
+        {
+            meeting.conference_url = Some(url.clone());
+        }
         if matches!(cleared, Some(Detection::Clear))
             && matches!(update, Detection::Idle | Detection::Hold)
         {
@@ -101,15 +109,26 @@ pub(crate) fn spawn(
             let query = probe.clone();
             // Exactly one outstanding query. Native Core Audio reads never run
             // on AppKit, and slow queries cannot produce fresh-looking samples.
-            let task =
-                tokio::task::spawn_blocking(move || query.snapshot().map_err(|e| e.to_string()));
-            let snapshot = tokio::select! {
+            let task = tokio::task::spawn_blocking(move || {
+                let snapshot = query.snapshot().map_err(|e| e.to_string());
+                #[cfg(target_os = "macos")]
+                let conference = snapshot
+                    .as_ref()
+                    .ok()
+                    .and_then(crate::calendar::foreground_conference_url);
+                #[cfg(not(target_os = "macos"))]
+                let conference = None;
+                ActivitySample {
+                    captured_at_ns,
+                    snapshot,
+                    conference,
+                }
+            });
+            let sample = tokio::select! {
                 () = stop.wait() => break,
-                result = task => result.unwrap_or_else(|_| Err("activity query failed".into())),
-            };
-            let sample = ActivitySample {
-                captured_at_ns,
-                snapshot,
+                result = task => result.unwrap_or_else(|_| ActivitySample {
+                    captured_at_ns, snapshot: Err("activity query failed".into()), conference: None,
+                }),
             };
             if matches!(
                 sender.try_send(sample),
@@ -152,6 +171,7 @@ mod tests {
     fn offer(sender: &SyncSender<ActivitySample>, at: u64) {
         sender
             .try_send(ActivitySample {
+                conference: None,
                 captured_at_ns: at,
                 snapshot: Ok(call()),
             })
@@ -179,6 +199,7 @@ mod tests {
         );
         sender
             .try_send(ActivitySample {
+                conference: None,
                 captured_at_ns: wall + 9_000_000_000,
                 snapshot: Err("synthetic probe error".into()),
             })

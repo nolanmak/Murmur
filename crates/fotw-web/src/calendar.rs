@@ -162,6 +162,18 @@ pub trait CalendarControl: std::fmt::Debug + Send + Sync {
     /// A message for the user.
     fn act(&self, action: CalendarAction) -> Result<Option<String>, String>;
 
+    /// Read or update local calendar and speaker metadata for a meeting.
+    ///
+    /// # Errors
+    /// A message for the user when the change cannot be saved.
+    fn review(
+        &self,
+        _id: &str,
+        _action: Option<ReviewAction>,
+    ) -> Result<Option<MeetingReview>, String> {
+        Ok(None)
+    }
+
     /// Fix misheard names in recent calendar-named meetings from their
     /// invites; returns how many meetings changed. May take a while: one
     /// calendar lookup per meeting.
@@ -223,6 +235,85 @@ pub async fn post(
     .await
     {
         Ok(doc) => crate::api::json(&state, &doc),
+        Err(_) => crate::api::server_error(),
+    }
+}
+
+/// A local calendar choice exposed to the meeting review panel.
+#[derive(Debug, Serialize)]
+pub struct EventChoice {
+    /// Event title.
+    pub title: String,
+    /// Event start, in epoch milliseconds.
+    pub start_ms: i64,
+}
+
+/// Local review data for a finished capture.
+#[derive(Debug, Default, Serialize)]
+pub struct MeetingReview {
+    /// Events that could be linked.
+    pub events: Vec<EventChoice>,
+    /// Current selection in the event list.
+    pub selected: Option<usize>,
+    /// Suggested split point, in epoch milliseconds.
+    pub split_ms: Option<i64>,
+    /// Local meetings created from a confirmed split.
+    pub split_meetings: Option<[String; 2]>,
+    /// Locally generated title for an unlinked capture.
+    pub suggested_title: Option<String>,
+    /// Attendee names available for speaker labeling.
+    pub speaker_candidates: Vec<String>,
+    /// Confirmed display labels keyed by the original diarization label.
+    pub speaker_labels: std::collections::BTreeMap<String, String>,
+}
+
+/// A user's change to local meeting metadata.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ReviewAction {
+    /// Create the two meetings identified by the split proposal.
+    Split,
+    /// Select an event, or remove the link.
+    Link {
+        /// Position in the saved event list.
+        event: Option<usize>,
+    },
+    /// Set or clear a speaker display label.
+    Label {
+        /// Original diarization label.
+        speaker: String,
+        /// Display name. Empty clears the override.
+        name: String,
+    },
+}
+
+pub(crate) async fn review_get(
+    axum::extract::State(state): axum::extract::State<crate::AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> axum::response::Response {
+    respond_review(state, id, None).await
+}
+
+pub(crate) async fn review_post(
+    axum::extract::State(state): axum::extract::State<crate::AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    axum::Json(action): axum::Json<ReviewAction>,
+) -> axum::response::Response {
+    respond_review(state, id, Some(action)).await
+}
+
+async fn respond_review(
+    state: crate::AppState,
+    id: String,
+    action: Option<ReviewAction>,
+) -> axum::response::Response {
+    let Some(control) = state.calendar() else {
+        return crate::ingress::not_found();
+    };
+    match tokio::task::spawn_blocking(move || control.review(&id, action)).await {
+        Ok(Ok(Some(review))) => crate::api::json(&state, &review),
+        Ok(Ok(None)) => crate::ingress::not_found(),
+        Ok(Err(error)) => crate::api::json(&state, &serde_json::json!({ "error": error })),
         Err(_) => crate::api::server_error(),
     }
 }

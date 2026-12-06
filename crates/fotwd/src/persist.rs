@@ -100,6 +100,35 @@ pub fn persist_live_session(
     persist_session_linked(db, outcome, fallback_title, link().as_ref()).map(Some)
 }
 
+/// Save a live capture with its local calendar review and an untitled-call
+/// placeholder when no event matches.
+pub fn persist_capture_for_review(
+    db: &mut Db,
+    outcome: &SessionOutcome,
+    foreground_url: Option<&str>,
+) -> StoreResult<Option<String>> {
+    let started = i64::try_from(outcome.started_at_ms).unwrap_or_else(|_| fotw_store::now_ms());
+    let title = crate::calendar::untitled_call(started);
+    let root = outcome.dir.parent().unwrap_or(&outcome.dir);
+    let mut review = crate::calendar::CaptureReview::default();
+    let saved = persist_live_session(db, outcome, &title, || {
+        review =
+            crate::recording::calendar_review(root, outcome, foreground_url).unwrap_or_default();
+        review.selected.map(|index| review.links[index].clone())
+    })?;
+    if let Some(id) = saved.as_deref()
+        && let Err(error) = serde_json::to_string(&review)
+            .map_err(|e| e.to_string())
+            .and_then(|json| {
+                db.put_setting(&crate::calendar::review_key(id), &json)
+                    .map_err(|e| e.to_string())
+            })
+    {
+        crate::diag!("  ! could not save calendar review: {error}");
+    }
+    Ok(saved)
+}
+
 pub(crate) fn has_session_notes(db: &mut Db, session: &str) -> StoreResult<bool> {
     Ok(db
         .session_note(session)?

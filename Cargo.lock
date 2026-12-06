@@ -875,6 +875,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "block2",
+ "cidre",
  "flate2",
  "fotw-audio",
  "fotw-pipeline",
@@ -893,6 +894,7 @@ dependencies = [
  "jiff",
  "libc",
  "objc2",
+ "objc2-app-kit",
  "objc2-event-kit",
  "objc2-foundation",
  "reqwest",
@@ -1722,6 +1724,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
 dependencies = [
  "bitflags",
+ "libc",
  "objc2",
  "objc2-core-foundation",
  "objc2-foundation",

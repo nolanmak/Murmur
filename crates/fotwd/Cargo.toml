@@ -111,6 +111,8 @@ futures-util = { workspace = true, features = ["sink", "std"] }
 # Same objc2 0.6 / objc2-* 0.3 graph as fotw-shell, so `just tree-dup` holds.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.4"
+cidre = { version = "=0.20.0", default-features = false, features = ["ax"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSWorkspace"] }
 block2 = "0.6"
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
   "std",

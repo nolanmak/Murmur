@@ -185,6 +185,10 @@ fn routes(state: AppState) -> Router {
         .route("/api/meetings", get(api::list_meetings))
         .route("/api/meetings/{id}", get(api::get_meeting))
         .route(
+            "/api/meetings/{id}/calendar",
+            get(crate::calendar::review_get).post(crate::calendar::review_post),
+        )
+        .route(
             "/api/meetings/{id}/speech-recovery",
             get(crate::speech_recovery::read),
         )

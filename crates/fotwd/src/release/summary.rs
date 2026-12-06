@@ -80,6 +80,7 @@ pub(crate) async fn run_with(
     let corrections: Vec<serde_json::Value> = input
         .corrections
         .iter()
+        .filter(|_| input.include_summary_spellings)
         .map(|c| serde_json::json!({ "from": c.from, "to": c.to }))
         .collect();
     let req = LlmRequest {

@@ -625,6 +625,7 @@ fn many_calendars_merge_and_keep_each_events_source() {
             participation: Participation::Unknown,
             source: "eventkit",
             invitees: Vec::new(),
+            join_url: None,
             ical_uid: None,
             attendees: Vec::new(),
         }],
@@ -867,6 +868,7 @@ fn a_slow_google_account_does_not_cost_the_apple_answer() {
             participation: Participation::Unknown,
             source: "eventkit",
             invitees: Vec::new(),
+            join_url: None,
             ical_uid: None,
             attendees: Vec::new(),
         }],
@@ -1157,7 +1159,7 @@ fn invitees_come_from_the_attendee_list_by_name() {
         "attendees": [
             {"email": "me@example.test", "self": true, "responseStatus": "accepted"},
             {"email": "rafiya@example.test", "responseStatus": "accepted"},
-            {"email": "kit.marlow@example.test", "displayName": "Kit Marlow"},
+            {"email": "kit.marlow@example.test", "displayName": "Kit Marlow", "responseStatus": "tentative"},
             {"email": "c_123@resource.calendar.google.com", "resource": true, "displayName": "Room 4"},
         ],
     }]});
@@ -1172,7 +1174,7 @@ fn the_matched_link_carries_the_invitees() {
         json!({"successful": true, "data": {"items": [{
             "id": "e1", "summary": "Weekly review",
             "start": {"dateTime": "2026-11-12T18:00:00Z"}, "end": {"dateTime": "2026-11-12T18:30:00Z"},
-            "attendees": [{"email": "rafiya@example.test"}],
+            "attendees": [{"email": "rafiya@example.test", "responseStatus": "accepted"}],
         }]}}),
     )]);
     let lookup: Arc<dyn CalendarLookup> = Arc::new(ComposioCalendar::new(
@@ -1191,7 +1193,10 @@ fn the_matched_link_carries_the_invitees() {
 #[test]
 fn the_invitee_names_switch_is_saved() {
     let (c, _) = control(FakeComposio::replying(vec![]));
-    assert!(c.read().invitee_names, "on by default");
+    assert!(!c.read().invitee_names, "off by default");
+    c.act(CalendarAction::SetInviteeNames { enabled: true })
+        .unwrap();
+    assert!(c.read().invitee_names);
     c.act(CalendarAction::SetInviteeNames { enabled: false })
         .unwrap();
     assert!(!c.read().invitee_names);
@@ -1281,7 +1286,7 @@ fn fixing_recent_names_looks_up_each_calendar_meetings_invite() {
         "id": "evt-1", "summary": "Weekly review",
         "start": {"dateTime": composio::rfc3339_utc(now - 3_600_000)},
         "end": {"dateTime": composio::rfc3339_utc(now - 1_800_000)},
-        "attendees": [{"email": "rafiya@example.test"}, {"email": "me@example.test", "self": true}],
+        "attendees": [{"email": "rafiya@example.test", "responseStatus": "accepted"}, {"email": "me@example.test", "self": true}],
     }]}});
     let http = FakeComposio::replying(vec![(200, event)]);
     let c = composio::CalendarSettingsControl::new(db, store, http);
@@ -1343,7 +1348,7 @@ fn fixing_recent_names_adds_new_invitees_to_a_partial_list() {
         "id": "evt-1", "summary": "Weekly review",
         "start": {"dateTime": composio::rfc3339_utc(now - 3_600_000)},
         "end": {"dateTime": composio::rfc3339_utc(now - 1_800_000)},
-        "attendees": [{"email": "rafiya@example.test"}, {"email": "matt@example.test", "displayName": "Pat Rivera"}],
+        "attendees": [{"email": "rafiya@example.test", "responseStatus": "accepted"}, {"email": "matt@example.test", "displayName": "Pat Rivera", "responseStatus": "accepted"}],
     }]}});
     let c = composio::CalendarSettingsControl::new(
         db,

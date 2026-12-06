@@ -140,7 +140,7 @@ pub type Finisher = Box<dyn Fn(&Path, &SessionOutcome) -> Option<String> + Send 
 
 // An intentional skip resolves the save obligation just like a saved meeting.
 type SessionFinisher =
-    Box<dyn Fn(&Path, &SessionOutcome) -> Result<Option<String>, ()> + Send + Sync>;
+    Box<dyn Fn(&Path, &SessionOutcome, Option<&str>) -> Result<Option<String>, ()> + Send + Sync>;
 
 /// How a session decides whether, and how, to transcribe.
 ///
@@ -599,6 +599,7 @@ impl DaemonRecorder {
             pending.work.take().expect("accepted work owner"),
             self.post_pass.get().cloned(),
             self.production_library,
+            detected.and_then(|meeting| meeting.conference_url),
         ));
         pending.armed = false;
 
@@ -662,7 +663,9 @@ impl DaemonRecorder {
                 clock: Arc::new(HostClock),
             },
             Box::new(move || configured_transcription(&transcription_root)),
-            Box::new(move |root, outcome| persist_and_promote(root, outcome, &finish_ready)),
+            Box::new(move |root, outcome, conference_url| {
+                persist_and_promote(root, outcome, &finish_ready, conference_url)
+            }),
             UI_CEILING,
             READY_DEADLINE,
         )
@@ -696,7 +699,7 @@ impl DaemonRecorder {
             on_ready,
             CaptureMode::Prebuilt(Arc::new(open_taps)),
             transcription,
-            Box::new(move |root, outcome| finish(root, outcome).map(Some).ok_or(())),
+            Box::new(move |root, outcome, _| finish(root, outcome).map(Some).ok_or(())),
             ceiling,
             ready_deadline,
         )
@@ -934,7 +937,11 @@ fn keychain_transcription() -> Transcription {
 /// Never fails the save: a calendar that is off, slow or broken costs the
 /// meeting its calendar name and nothing else. The log line never names the
 /// event.
-fn calendar_link(root: &Path, outcome: &SessionOutcome) -> Option<crate::calendar::CalendarLink> {
+pub(crate) fn calendar_review(
+    root: &Path,
+    outcome: &SessionOutcome,
+    foreground_url: Option<&str>,
+) -> Option<crate::calendar::CaptureReview> {
     let started = i64::try_from(outcome.started_at_ms)
         .ok()
         .filter(|&s| s > 0)?;
@@ -942,19 +949,19 @@ fn calendar_link(root: &Path, outcome: &SessionOutcome) -> Option<crate::calenda
         .capture_ended_at_ms
         .and_then(|e| i64::try_from(e).ok())
         .unwrap_or_else(fotw_store::now_ms);
-    // Only the signed `.app` holds the calendar grant. A bare binary run from
-    // a terminal could inherit the terminal's grant and name a test meeting
-    // after a real event.
     if !DaemonRecorder::launched_as_app() {
         return None;
     }
     let (calendar, deadline) = crate::calendar::for_library_root(root);
-    match crate::calendar::lookup_match(calendar, started, ended, deadline) {
-        Ok(Some(link)) => {
-            journal::record("calendar : named the meeting after its calendar event");
-            Some(link)
-        }
-        Ok(None) => None,
+    match crate::calendar::lookup_capture(
+        calendar,
+        started,
+        ended,
+        deadline,
+        foreground_url,
+        |events| crate::calendar::capture_gaps(&outcome.dir, started, ended, events),
+    ) {
+        Ok(review) => Some(review),
         Err(e) => {
             journal::record(&format!("calendar : {e}; using the usual title"));
             None
@@ -982,6 +989,7 @@ fn persist_and_promote(
     root: &Path,
     outcome: &SessionOutcome,
     ready: &ReadyTap,
+    foreground_url: Option<&str>,
 ) -> Result<Option<String>, ()> {
     if !outcome.segments.is_empty()
         && let Err(e) = session::append_segments(&outcome.dir, &outcome.segments)
@@ -990,27 +998,13 @@ fn persist_and_promote(
     }
 
     let data_root = root.parent().unwrap_or(root).to_path_buf();
-    // A dated placeholder, not an epoch second: enrichment replaces it within
-    // seconds when there is speech to name, and a meeting recorded in silence
-    // keeps this forever (#76, and #67's transcript-less acceptance).
-    //
-    // The date it carries is UTC and says so, which reads as wrong to anyone
-    // not on it. That is a constraint, not an oversight: the workspace has no
-    // timezone database at all, so UTC is the only clock it can name honestly,
-    // and rendering true local time is a dependency decision. Read
-    // `dated_fallback_title`'s doc before reaching for a conversion here (#89).
-    let title = crate::enrich::dated_fallback_title(fotw_store::now_ms());
-    let persist = |db: &mut fotw_store::Db| {
-        crate::persist::persist_live_session(db, outcome, &title, || calendar_link(root, outcome))
-    };
-
     // The session's capture lease is held until here (see
     // `session::CaptureLease`): start-up recovery cannot index this meeting
     // while it is being saved. Released once the save has returned, because
     // archiving takes the lease itself, and a failed save is left to recovery.
     let library = crate::open_library(root);
     let saved = library.map(|mut db| {
-        let saved = persist(&mut db);
+        let saved = crate::persist::persist_capture_for_review(&mut db, outcome, foreground_url);
         (db, saved)
     });
     outcome.capture_lease.release();
@@ -1203,6 +1197,7 @@ async fn spawn_session(
     mut work: crate::recorder_lifecycle::WorkLease,
     post_pass: Option<Arc<crate::post_pass::controller::Controller>>,
     production_library: bool,
+    conference_url: Option<String>,
 ) {
     // Prebuilt taps run the session that hands them over pre-started; the
     // supervised backend runs the one that builds a per-leg supervisor and
@@ -1348,7 +1343,7 @@ async fn spawn_session(
             // Blocking work — Opus encoding and SQLite — off the runtime.
             let root2 = root.clone();
             tokio::task::spawn_blocking(move || {
-                let persisted = (finish)(&root2, &outcome);
+                let persisted = (finish)(&root2, &outcome, conference_url.as_deref());
                 if persisted.is_ok() {
                     work.saved();
                 }

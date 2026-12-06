@@ -153,8 +153,8 @@ pub struct RawEvent {
     pub canceled: bool,
     /// The current user's attendee status, when they are an attendee.
     pub my_status: Option<Participation>,
-    /// Other attendees' names, as the calendar shows them.
-    pub invitees: Vec<String>,
+    /// Calendar event URL.
+    pub join_url: Option<String>,
     /// Every attendee, the user included, for attendee release.
     pub attendees: Vec<RawAttendee>,
     /// `event.organizer`, which EventKit may leave out of `attendees`.
@@ -244,21 +244,6 @@ fn raw(event: &EKEvent) -> RawEvent {
                 }
             })
         });
-        // Other people by name; rooms and resources are not people.
-        let invitees = event
-            .attendees()
-            .map(|people| {
-                people
-                    .iter()
-                    .filter(|p| !p.isCurrentUser())
-                    .filter(|p| {
-                        let kind = p.participantType();
-                        kind != EKParticipantType::Room && kind != EKParticipantType::Resource
-                    })
-                    .filter_map(|p| p.name().map(|n| n.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default();
         RawEvent {
             external_id: event
                 .calendarItemExternalIdentifier()
@@ -271,7 +256,10 @@ fn raw(event: &EKEvent) -> RawEvent {
             all_day: event.isAllDay(),
             canceled: event.status() == EKEventStatus::Canceled,
             my_status,
-            invitees,
+            join_url: event
+                .URL()
+                .and_then(|url| url.absoluteString())
+                .map(|url| url.to_string()),
             attendees,
             organizer,
         }
@@ -288,6 +276,7 @@ pub fn from_raw(raw: &RawEvent) -> ScheduledEvent {
         .find(|s| !s.is_empty())
         .cloned()
         .unwrap_or_else(|| raw.item_id.clone());
+    let attendees = attendees_of(raw);
     ScheduledEvent {
         uid,
         title: raw.title.clone(),
@@ -297,13 +286,10 @@ pub fn from_raw(raw: &RawEvent) -> ScheduledEvent {
         canceled: raw.canceled,
         participation: raw.my_status.unwrap_or(Participation::Unknown),
         source: "eventkit",
-        invitees: raw
-            .invitees
-            .iter()
-            .filter_map(|n| crate::invitees::invitee_name(Some(n), None))
-            .collect(),
+        invitees: super::attendee_names(&attendees),
+        join_url: raw.join_url.clone(),
         ical_uid: raw.external_id.clone().filter(|s| !s.is_empty()),
-        attendees: attendees_of(raw),
+        attendees,
     }
 }
 
@@ -366,8 +352,17 @@ mod tests {
             all_day: false,
             canceled: false,
             my_status: Some(Participation::Accepted),
-            invitees: vec!["Rafiya Lindqvist".into(), "Room <B2>".into()],
-            attendees: Vec::new(),
+            join_url: None,
+            attendees: vec![
+                RawAttendee {
+                    name: Some("Rafiya Lindqvist".into()),
+                    ..person("mailto:rafiya@example.test", Response::Accepted)
+                },
+                RawAttendee {
+                    name: Some("Room <B2>".into()),
+                    ..person("tel:+15550100", Response::Accepted)
+                },
+            ],
             organizer: None,
         }
     }

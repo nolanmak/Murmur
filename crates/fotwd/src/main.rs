@@ -992,8 +992,7 @@ async fn record(root: PathBuf, seconds: u64, acknowledged: bool) -> ExitCode {
             // The session's capture lease is held until the meeting is saved,
             // so a daemon's start-up recovery cannot index it first.
             let library = open_db(&root).map(|mut db| {
-                let saved =
-                    persist::persist_live_session(&mut db, &outcome, &default_title(), || None);
+                let saved = persist::persist_capture_for_review(&mut db, &outcome, None);
                 (db, saved)
             });
             outcome.capture_lease.release();
@@ -1548,15 +1547,6 @@ fn release_unlock_review(root: &std::path::Path) -> ExitCode {
         );
     }
     ExitCode::SUCCESS
-}
-
-/// The placeholder a meeting is persisted under, before enrichment names it.
-///
-/// The same mint as the daemon's (`recording::persist_and_promote`) and
-/// deliberately so: two spellings of "untitled" would be two guards to keep in
-/// step with [`fotwd::enrich`]'s replaceability test.
-fn default_title() -> String {
-    fotwd::enrich::dated_fallback_title(fotw_store::now_ms())
 }
 
 fn list(root: PathBuf) -> ExitCode {

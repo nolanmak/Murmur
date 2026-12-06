@@ -97,6 +97,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .with_detection(input)
                 .with_detection_preferences(preferences);
             sender.try_send(fotwd::native_detection::ActivitySample {
+                conference: None,
                 captured_at_ns: fotw_audio::clock::host_ns(),
                 snapshot: Ok(ActivitySnapshot {
                     clients: vec![
