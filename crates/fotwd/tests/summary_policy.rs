@@ -260,6 +260,8 @@ fn local_only_reports_the_selected_model_even_before_its_package_is_installed() 
     assert_eq!(store.reads.load(Ordering::SeqCst), 0);
 }
 
+// The fixture engine is a shell script marked executable with Unix permissions.
+#[cfg(unix)]
 #[tokio::test]
 async fn offline_choices_block_hosted_dispatch_across_meeting_entry_points() {
     use fotw_summarize::{template::TemplateSet, testing::MockTransport};
