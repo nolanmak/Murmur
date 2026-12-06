@@ -206,10 +206,15 @@ fn packet(input: &PrepareInput, retained: &[usize], payload: &Payload) -> serde_
             json!({"section": section_name(*section), "ordinal": ordinal, "citations": citations})
         })
         .collect();
+    let redactions = super::cut::recipient_redactions(input);
     let recipients: Vec<_> = input
         .recipients
         .iter()
-        .map(|r| {
+        .enumerate()
+        .map(|(index, r)| {
+            if !input.include_summary_spellings {
+                return json!({ "display_name": format!("Recipient {}", index + 1), "transcript_speaker": r.is_self.then_some("me") });
+            }
             json!({
                 "display_name": r.display_name,
                 "first_name": r.display_name.as_deref().and_then(|n| n.split_whitespace().next()),
@@ -218,7 +223,7 @@ fn packet(input: &PrepareInput, retained: &[usize], payload: &Payload) -> serde_
             })
         })
         .collect();
-    json!({"review_packet": {
+    let mut packet = json!({"review_packet": {
         "recipients": recipients,
         "retained_indices": retained,
         "email": {
@@ -229,7 +234,32 @@ fn packet(input: &PrepareInput, retained: &[usize], payload: &Payload) -> serde_
         },
         "index_map": {"attachment_segments": segments, "body_bullets": bullets},
         "attachment_excerpts_by_index": excerpts,
-    }})
+    }});
+    if !redactions.is_empty() {
+        let content = &mut packet["review_packet"];
+        redact_packet(&mut content["email"], &redactions);
+        redact_packet(&mut content["attachment_excerpts_by_index"], &redactions);
+    }
+    packet
+}
+
+fn redact_packet(value: &mut serde_json::Value, names: &[fotw_web::documents::NameCorrection]) {
+    match value {
+        serde_json::Value::String(text) => {
+            *text = fotw_web::documents::corrected_names(text, names);
+        }
+        serde_json::Value::Array(values) => {
+            for value in values {
+                redact_packet(value, names);
+            }
+        }
+        serde_json::Value::Object(fields) => {
+            for value in fields.values_mut() {
+                redact_packet(value, names);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn request(model: &str, input: &PrepareInput, retained: &[usize], payload: &Payload) -> LlmRequest {

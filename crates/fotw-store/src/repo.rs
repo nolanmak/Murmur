@@ -63,6 +63,39 @@ pub struct MeetingRepo<'a> {
 }
 
 impl Db {
+    /// Insert one derived capture with its transcript and tracks. The caller
+    /// commits both parts and the split receipt under one write transaction.
+    ///
+    /// # Errors
+    /// The caller has no write transaction, or a library write fails.
+    pub fn insert_capture_part(
+        &self,
+        meeting: NewMeeting,
+        ended_at_ms: i64,
+        transcript: Option<(&str, &str, &[NewSegment])>,
+        tracks: &[crate::NewRecording],
+    ) -> Result<String> {
+        let conn = self.conn();
+        if conn.is_autocommit() {
+            return Err(StoreError::InvalidArgument(
+                "capture split requires a transaction".into(),
+            ));
+        }
+        let id = insert_meeting(conn, meeting)?;
+        conn.execute(
+            "UPDATE meetings SET ended_at_ms = ?2, duration_ms = ?2 - started_at_ms WHERE id = ?1",
+            params![id, ended_at_ms],
+        )?;
+        if let Some((provider, model, segments)) = transcript {
+            let transcript_id = insert_transcript(conn, &id, provider, model, true)?;
+            insert_segments(conn, &transcript_id, segments)?;
+        }
+        for track in tracks {
+            crate::media::upsert_recording(conn, &id, track)?;
+        }
+        Ok(id)
+    }
+
     /// The primary transcript id, distinguishing absence from a failed read.
     ///
     /// # Errors
@@ -965,7 +998,7 @@ pub(crate) fn insert_meeting(conn: &rusqlite::Connection, m: NewMeeting) -> Resu
 }
 
 pub(crate) fn insert_transcript(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &Connection,
     meeting_id: &str,
     provider: &str,
     model: &str,
@@ -1011,7 +1044,7 @@ pub(crate) fn insert_transcript(
 }
 
 pub(crate) fn insert_segments(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &Connection,
     transcript_id: &str,
     segments: &[NewSegment],
 ) -> Result<()> {

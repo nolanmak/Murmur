@@ -288,7 +288,7 @@ fn an_unreadable_opt_out_keeps_invitee_names_out_of_summary_inputs() {
     let key = invitees::ENABLED_KEY;
     invitees::store_names(&mut db, &id, &invitees).unwrap();
 
-    assert_eq!(invitees::for_summary(&db, &id), invitees);
+    assert!(invitees::for_summary(&db, &id).is_empty());
     invitees::set_enabled(&mut db, true).unwrap();
     assert_eq!(invitees::for_summary(&db, &id), invitees);
     invitees::set_enabled(&mut db, false).unwrap();

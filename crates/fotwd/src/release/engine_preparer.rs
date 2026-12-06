@@ -41,6 +41,7 @@ impl EnginePreparer {
         let db = crate::open_library(&self.root).map_err(|_| PrepareError::ModelFailed)?;
         let engine =
             crate::engine::resolve_engine(self.store, &db).ok_or(PrepareError::PolicyRefused)?;
+        crate::invitees::check_egress(&db, input.include_summary_spellings)?;
         let stamp = PolicyStamp::capture_typed(&db, &engine, &input.meeting_id)?;
         let model = Preset::Balanced
             .prose_model()
@@ -90,12 +91,16 @@ impl Preparer for EnginePreparer {
             let (adapters, db, stamp) = self.adapters(input).await?;
             let check = || {
                 let db = db.lock().map_err(|_| crate::summary_guard::changed())?;
+                crate::invitees::check_egress(&db, input.include_summary_spellings)
+                    .map_err(|_| crate::summary_guard::changed())?;
                 stamp.check(&db)
             };
             let guarded = GuardedAdapter::new(adapters.prose.as_ref(), &check);
             let result = crate::release::cut::run_with(&guarded, &adapters.model, input).await;
             adapters.finish().await;
-            stamp.check_typed(&db.into_inner().map_err(|_| PrepareError::ModelFailed)?)?;
+            let db = db.into_inner().map_err(|_| PrepareError::ModelFailed)?;
+            crate::invitees::check_egress(&db, input.include_summary_spellings)?;
+            stamp.check_typed(&db)?;
             result
         })
     }
@@ -109,13 +114,17 @@ impl Preparer for EnginePreparer {
             let (adapters, db, stamp) = self.adapters(input).await?;
             let check = || {
                 let db = db.lock().map_err(|_| crate::summary_guard::changed())?;
+                crate::invitees::check_egress(&db, input.include_summary_spellings)
+                    .map_err(|_| crate::summary_guard::changed())?;
                 stamp.check(&db)
             };
             let guarded = GuardedAdapter::new(adapters.prose.as_ref(), &check);
             let result =
                 crate::release::summary::run_with(&guarded, &adapters.model, input, retained).await;
             adapters.finish().await;
-            stamp.check_typed(&db.into_inner().map_err(|_| PrepareError::ModelFailed)?)?;
+            let db = db.into_inner().map_err(|_| PrepareError::ModelFailed)?;
+            crate::invitees::check_egress(&db, input.include_summary_spellings)?;
+            stamp.check_typed(&db)?;
             result
         })
     }
@@ -139,6 +148,8 @@ impl Preparer for EnginePreparer {
             let (adapters, db, stamp) = self.adapters(input).await?;
             let check = || {
                 let db = db.lock().map_err(|_| crate::summary_guard::changed())?;
+                crate::invitees::check_egress(&db, input.include_summary_spellings)
+                    .map_err(|_| crate::summary_guard::changed())?;
                 stamp.check(&db)
             };
             let guarded = GuardedAdapter::new(adapters.prose.as_ref(), &check);
@@ -151,7 +162,9 @@ impl Preparer for EnginePreparer {
             )
             .await;
             adapters.finish().await;
-            stamp.check_typed(&db.into_inner().map_err(|_| PrepareError::ModelFailed)?)?;
+            let db = db.into_inner().map_err(|_| PrepareError::ModelFailed)?;
+            crate::invitees::check_egress(&db, input.include_summary_spellings)?;
+            stamp.check_typed(&db)?;
             result
         })
     }

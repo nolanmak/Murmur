@@ -457,6 +457,7 @@ function renderDetail(detail) {
   clearDetail();
   el.detail.appendChild(renderTitleHeader(detail));
   el.detail.appendChild(text("p", when(detail.meeting.started_at_ms), "meta"));
+  mountCaptureReview(detail, el.detail);
 
   const actions = actionsRow(detail);
   if (actions) el.detail.appendChild(actions);
@@ -553,6 +554,128 @@ function renderDetail(detail) {
   transcript.appendChild(body);
   el.detail.appendChild(transcript);
   paintLiveNavigation();
+}
+
+async function mountCaptureReview(detail, parent) {
+  const id = detail.meeting.id;
+  const path = "/api/meetings/" + encodeURIComponent(id) + "/calendar";
+  const panel = text("section", "", "capture-review");
+  parent.appendChild(panel);
+  const post = (url, body) => api(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const apply = async (url, action) => {
+    try {
+      const response = await post(url, action);
+      if (response.error) return say(response.error);
+      refreshLibrary(id);
+    } catch (_) {
+      say("Could not save the meeting change.");
+    }
+  };
+  let review;
+  try { review = await api(path); } catch (_) { return; }
+  if (!panel.isConnected || !Array.isArray(review.events)) return;
+
+  if (review.events.length) {
+    const picker = text("details");
+    picker.appendChild(text("summary", "Change linked event"));
+    const options = document.createElement("select");
+    options.setAttribute("aria-label", "Linked event");
+    const none = text("option", "No linked event");
+    none.value = "";
+    options.appendChild(none);
+    review.events.forEach((event, index) => {
+      const option = text("option", event.title + " · " + when(event.start_ms));
+      option.value = String(index);
+      options.appendChild(option);
+    });
+    options.value = review.selected == null ? "" : String(review.selected);
+    const save = text("button", "Save linked event");
+    save.addEventListener("click", () => apply(path, {
+      action: "link", event: options.value === "" ? null : Number(options.value),
+    }));
+    picker.appendChild(options);
+    picker.appendChild(save);
+    panel.appendChild(picker);
+  }
+  if (review.selected == null && review.suggested_title && detail.meeting.title.startsWith("Untitled call — ")) {
+    const suggestion = text("p", "Suggested title — " + review.suggested_title + " ");
+    const accept = text("button", "Use suggested title");
+    accept.addEventListener("click", () => apply(
+      "/api/meetings/" + encodeURIComponent(id) + "/document",
+      { action: "rename", title: review.suggested_title },
+    ));
+    suggestion.appendChild(accept);
+    panel.appendChild(suggestion);
+  }
+  if (review.split_meetings) {
+    const parts = text("p", "Split meetings ");
+    review.split_meetings.forEach((meetingId, index) => {
+      const open = text("button", index === 0 ? "First meeting" : "Second meeting");
+      open.addEventListener("click", () => openMeeting(meetingId));
+      parts.appendChild(open);
+    });
+    panel.appendChild(parts);
+  } else if (review.split_ms != null) {
+    const row = text("p", "Calendar boundary at " + when(review.split_ms) + ". Your original recording is kept. ");
+    const split = text("button", "Split into two meetings");
+    split.addEventListener("click", async () => {
+      split.disabled = true;
+      await apply(path, { action: "split" });
+      split.disabled = false;
+    });
+    row.appendChild(split);
+    panel.appendChild(row);
+  }
+  const speakers = new Set(detail.segments.filter(seg => seg.channel === "system" && seg.speaker)
+    .map(seg => seg.speaker));
+  if (!speakers.size) return;
+  const rename = text("details");
+  rename.appendChild(text("summary", "Rename speakers"));
+  const suggestions = document.createElement("datalist");
+  suggestions.id = "attendee-names";
+  for (const name of review.speaker_candidates) {
+    const candidate = document.createElement("option");
+    candidate.value = name;
+    suggestions.appendChild(candidate);
+  }
+  rename.appendChild(suggestions);
+  const labels = new Map(Object.entries(review.speaker_labels));
+  for (const speaker of speakers) {
+    const row = text("p");
+    const label = text("label", speaker + " ");
+    const input = document.createElement("input");
+    input.setAttribute("list", suggestions.id);
+    input.value = labels.get(speaker) || "";
+    const utterances = detail.segments
+      .filter(seg => seg.channel === "system" && seg.speaker === speaker)
+      .map(seg => seg.text.toLowerCase());
+    const hints = review.speaker_candidates.filter(name => {
+      const introductions = ["i'm ", "i’m ", "i am ", "my name is "];
+      return utterances.some(utterance => introductions.some(prefix => {
+        const start = prefix + name.toLowerCase();
+        return utterance.startsWith(start) && /^[.,!?:;]?$/.test(utterance.slice(start.length).split(" ")[0]);
+      }));
+    });
+    if (hints.length === 1 && !input.value) input.placeholder = hints[0];
+    label.appendChild(input);
+    const save = text("button", "Save");
+    save.addEventListener("click", () => apply(path, { action: "label", speaker, name: input.value }));
+    row.appendChild(label);
+    row.appendChild(save);
+    rename.appendChild(row);
+  }
+  panel.appendChild(rename);
+  const body = parent.querySelector("#segments");
+  if (body && labels.size) {
+    const transcript = body.parentElement;
+    const pages = transcript.querySelector(".transcript-pages");
+    if (pages) pages.remove();
+    mountSavedTranscript(transcript, body, detail.segments, detail.meeting.started_at_ms, labels);
+  }
 }
 
 // Recorded engine history is independent of the next recording's settings.
@@ -659,7 +782,7 @@ function segmentRow(channel, stamp, speaker, words, lastSpeaker) {
 // Page saved history rather than attaching a whole meeting to the layout tree.
 // The complete immutable detail still backs copy/export; each page uses the
 // same first-speech origin. Stable controls preserve keyboard focus on changes.
-function mountSavedTranscript(section, body, segments, captureStart) {
+function mountSavedTranscript(section, body, segments, captureStart, labels = new Map()) {
   const ordered = orderedSegments(segments), origin = ordered[0]?.start_ms ?? 0;
   const pageSize = 200, pages = Math.ceil(ordered.length / pageSize);
   let page = 0, controls, field, previous, next, range;
@@ -670,8 +793,9 @@ function mountSavedTranscript(section, body, segments, captureStart) {
     for (let index = start; index < end; index++) {
       const seg = ordered[index];
       const stamp = transcriptTimestamp(seg.start_ms - origin, captureStart, seg.start_ms);
-      body.appendChild(segmentRow(seg.channel, stamp, seg.speaker, seg.text, lastSpeaker));
-      lastSpeaker = seg.speaker || lastSpeaker;
+      const speaker = seg.channel === "mic" ? "You" : labels.get(seg.speaker) || seg.speaker;
+      body.appendChild(segmentRow(seg.channel, stamp, speaker, seg.text, lastSpeaker));
+      lastSpeaker = speaker || lastSpeaker;
     }
     if (controls) {
       field.value = String(page + 1);

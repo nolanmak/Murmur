@@ -327,14 +327,28 @@ where
         return Err(SummarizeRunError::NoTranscript(meeting_id.to_owned()));
     };
 
-    let segments = load_segments(db, meeting_id, &transcript_id)?;
+    let mut segments = load_segments(db, meeting_id, &transcript_id)?;
     if segments.is_empty() {
         return Err(SummarizeRunError::NoTranscript(meeting_id.to_owned()));
     }
     // The user's typed notes, if any. They are a *saliency signal*, not just
     // another input: the prompt contract treats each line as a pointer to
     // expand from the transcript, never as a claim to accept (§8.3).
-    let notes = db.note_document(meeting_id)?;
+    let mut notes = db.note_document(meeting_id)?;
+    let (invitees, invitee_warning) = crate::invitees::summary_inputs(db, meeting_id);
+    let redactions = if invitees.is_empty() {
+        crate::invitees::redactions(db, meeting_id)
+    } else {
+        Vec::new()
+    };
+    let redact = |text: &str| fotw_web::documents::corrected_names(text, &redactions);
+    if !redactions.is_empty() {
+        for segment in &mut segments {
+            segment.text = redact(&segment.text);
+            segment.speaker = segment.speaker.as_deref().map(redact);
+        }
+        notes.body_md = redact(&notes.body_md);
+    }
     let anchors: Vec<fotw_summarize::note_context::Anchor> = notes
         .anchors
         .iter()
@@ -345,7 +359,7 @@ where
             Ok(fotw_summarize::note_context::Anchor {
                 id: a.id.clone(),
                 block_idx: usize::try_from(a.block_idx).map_err(|_| invalid())?,
-                text: a.block_text.clone(),
+                text: redact(&a.block_text),
                 typed_at_ms: u64::try_from(a.typed_at_ms).map_err(|_| invalid())?,
             })
         })
@@ -413,12 +427,12 @@ where
             })
         })
         .collect::<Result<Vec<_>, fotw_store::StoreError>>()?;
-    // The invite's spellings, unless turned off in Settings › Calendars.
-    let (invitees, invitee_warning) = crate::invitees::summary_inputs(db, meeting_id);
+    let sharing_names = !invitees.is_empty();
     let outcome = {
         let borrowed = Mutex::new(&mut *db);
         let check = || {
             let db = borrowed.lock().map_err(|_| changed())?;
+            crate::invitees::check_egress(&db, sharing_names).map_err(|_| changed())?;
             stamp.check(&db)
         };
         let prose = GuardedAdapter::new(built.prose.as_ref(), &check);
@@ -721,6 +735,7 @@ where
     if segments.is_empty() {
         return Err(SummarizeRunError::NoTranscript(meeting_id.to_owned()));
     }
+    let redactions = crate::invitees::redactions(db, meeting_id);
     let model = Preset::Cheap
         .extraction_model()
         .unwrap_or("claude-haiku-4-5");
@@ -732,7 +747,8 @@ where
     };
     let adapter = GuardedAdapter::new(built.prose.as_ref(), &check);
 
-    let document = TranscriptDocument::from_segments(&segments);
+    let document = TranscriptDocument::from_segments(&segments)
+        .map_text(|text| fotw_web::documents::corrected_names(text, &redactions));
     let request = title::title_request(
         &document,
         title::head_indices(&document),

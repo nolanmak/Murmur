@@ -31,6 +31,7 @@ fn event(uid: &str, title: &str, start: i64, end: i64) -> ScheduledEvent {
         participation: Participation::Accepted,
         source: "",
         invitees: Vec::new(),
+        join_url: None,
         ical_uid: None,
         attendees: Vec::new(),
     }
@@ -379,6 +380,8 @@ fn the_same_event_from_two_calendars_pools_its_invitees() {
     let mut google = event("google-uid", "Weekly review", T10, T10 + 30 * MIN);
     google.source = "composio";
     google.invitees = vec!["Rafiya".into(), "Kai".into()];
+    apple.ical_uid = Some("shared".into());
+    google.ical_uid = apple.ical_uid.clone();
     let calendar: Arc<dyn CalendarLookup> = Arc::new(Fixed::new("test", vec![apple, google]));
     let link = lookup_match(calendar, T10, T10 + 30 * MIN, Duration::from_secs(2))
         .unwrap()
@@ -393,6 +396,8 @@ fn a_differently_titled_copy_at_the_same_time_still_lends_its_invitees() {
     let mut google = event("google-uid", "Weekly sync call", T10, T10 + 30 * MIN);
     google.participation = Participation::Unknown;
     google.invitees = vec!["Rafiya".into()];
+    apple.ical_uid = Some("shared".into());
+    google.ical_uid = apple.ical_uid.clone();
     let calendar: Arc<dyn CalendarLookup> = Arc::new(Fixed::new("test", vec![apple, google]));
     let link = lookup_match(calendar, T10, T10 + 30 * MIN, Duration::from_secs(2))
         .unwrap()
@@ -401,7 +406,7 @@ fn a_differently_titled_copy_at_the_same_time_still_lends_its_invitees() {
 }
 
 #[test]
-fn an_event_without_invitees_borrows_them_from_one_starting_at_the_same_time() {
+fn unrelated_events_at_the_same_start_keep_attendees_separate() {
     // Apple: an hour block with no invitees. Google: the 30-minute invite.
     let apple = event("apple-uid", "Team weekly", T10, T10 + 60 * MIN);
     let mut google = event("google-uid", "Weekly sync call", T10, T10 + 30 * MIN);
@@ -414,7 +419,7 @@ fn an_event_without_invitees_borrows_them_from_one_starting_at_the_same_time() {
         link.title, "Team weekly",
         "the better-overlapping event still names it"
     );
-    assert_eq!(link.invitees, ["Rafiya", "Kai"]);
+    assert!(link.invitees.is_empty());
 }
 
 #[test]
@@ -427,4 +432,21 @@ fn an_unrelated_event_later_lends_nothing() {
         .unwrap()
         .unwrap();
     assert!(link.invitees.is_empty());
+}
+
+#[test]
+fn a_live_capture_without_an_event_keeps_an_untitled_call() {
+    let (dir, mut db) = library();
+    let capture_dir = dir.path().join("capture");
+    std::fs::create_dir(&capture_dir).unwrap();
+    let mut capture = outcome(&capture_dir);
+    capture.started_at_ms = 1_800_000_000_000;
+    capture.capture_ended_at_ms = Some(capture.started_at_ms + 60_000);
+    capture.system_buffers.total = 1;
+    let id = fotwd::persist::persist_capture_for_review(&mut db, &capture, None)
+        .unwrap()
+        .unwrap();
+    let title = db.meetings().get(&id).unwrap().title;
+    assert!(title.starts_with("Untitled call — "));
+    assert!(title.ends_with(" UTC"));
 }

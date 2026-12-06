@@ -238,6 +238,7 @@ fn event(uid: &str, start: i64, attendees: Vec<Attendee>) -> ScheduledEvent {
         participation: Participation::Accepted,
         source: "eventkit",
         invitees: Vec::new(),
+        join_url: None,
         ical_uid: Some(format!("ical-{uid}")),
         attendees,
     }
@@ -1698,7 +1699,7 @@ async fn the_outbox_lists_waiting_rows_oldest_first_with_the_badge() {
 }
 
 #[tokio::test]
-async fn saved_invitee_preference_controls_only_release_summary_spellings() {
+async fn saved_invitee_preference_controls_release_model_names() {
     use super::{cut::tests::Fake, render, review, summary};
     use serde_json::{Value, json};
 
@@ -1708,11 +1709,11 @@ async fn saved_invitee_preference_controls_only_release_summary_spellings() {
     let id = r.meeting_at(T0 - HOUR, 10, attendees);
     r.pass().await;
     let row = r.row(&id);
-    let mut baseline = None;
+    let mut baseline: Option<(Value, Value, Value, String)> = None;
 
     for (choice, bytes) in [
-        ("default", None),
         ("On", Some(&b"true"[..])),
+        ("default", None),
         ("Off", Some(&b"false"[..])),
         ("invalid", Some(&b"not a boolean"[..])),
         ("unreadable", Some(&b"false\xff"[..])),
@@ -1725,6 +1726,13 @@ async fn saved_invitee_preference_controls_only_release_summary_spellings() {
                     .execute(
                         "UPDATE settings SET value = CAST(?2 AS TEXT) WHERE key = ?1",
                         (crate::invitees::ENABLED_KEY, bytes),
+                    )
+                    .unwrap();
+            } else {
+                db.conn()
+                    .execute(
+                        "DELETE FROM settings WHERE key = ?1",
+                        [crate::invitees::ENABLED_KEY],
                     )
                     .unwrap();
             }
@@ -1758,8 +1766,12 @@ async fn saved_invitee_preference_controls_only_release_summary_spellings() {
         if let Some((baseline_names, baseline_review, baseline_summary, baseline_print)) = &baseline
         {
             assert_eq!(
-                &review_packet, baseline_review,
-                "{choice}: changed the review packet for the same release payload"
+                review_packet["review_packet"]["index_map"],
+                baseline_review["review_packet"]["index_map"]
+            );
+            assert!(
+                !review_packet.to_string().contains("Bea Example"),
+                "{choice}"
             );
             assert_eq!(&summary_notes, baseline_summary, "{choice}");
             assert_eq!(&print, baseline_print, "{choice}");
@@ -1767,6 +1779,14 @@ async fn saved_invitee_preference_controls_only_release_summary_spellings() {
                 assert_eq!(&names, baseline_names);
             } else {
                 assert_eq!(names, json!([]), "{choice}: summary received display names");
+                assert!(
+                    !summary_fake
+                        .request(0)
+                        .user_notes
+                        .unwrap()
+                        .contains("Bea Example"),
+                    "{choice}"
+                );
             }
         } else {
             assert!(names.as_array().unwrap().contains(&json!("Bea Example")));

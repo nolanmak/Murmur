@@ -148,6 +148,10 @@ pub(crate) fn delete_meeting_in(
         // in a later migration would be silently missed, whereas a missing
         // cascade is caught by tests/delete.rs.
         tx.execute("DELETE FROM meetings WHERE id = ?1", params![meeting_id])?;
+        tx.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            [format!("{}{meeting_id}", crate::CAPTURE_REVIEW_PREFIX)],
+        )?;
         // The enrichment pass token (#335) is keyed by id in `app_meta`, which
         // no cascade reaches.
         tx.execute(
