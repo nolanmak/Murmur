@@ -265,6 +265,31 @@ fn local_only_reports_the_selected_model_even_before_its_package_is_installed() 
     assert_eq!(store.reads.load(Ordering::SeqCst), 0);
 }
 
+/// A ready meeting with one synthetic transcript segment.
+fn ready_meeting(db: &mut fotw_store::Db) -> String {
+    let id = db
+        .meetings()
+        .create(fotw_store::NewMeeting::new("fixture", "UTC"))
+        .unwrap();
+    let transcript = db
+        .meetings()
+        .create_transcript(&id, "fixture", "fixture", true)
+        .unwrap();
+    db.meetings()
+        .append_segments(
+            &transcript,
+            &[fotw_store::NewSegment::new(
+                0,
+                0,
+                1200,
+                "Synthetic budget review.",
+            )],
+        )
+        .unwrap();
+    db.meetings().set_state(&id, "ready").unwrap();
+    id
+}
+
 /// A runnable engine stand-in that leaves `fixture-engine.spawned` beside
 /// itself if anything launches it, then fails.
 fn marking_engine(directory: &std::path::Path) -> std::path::PathBuf {
@@ -305,6 +330,28 @@ async fn offline_choices_block_hosted_dispatch_across_meeting_entry_points() {
     let templates = TemplateSet::builtin();
     let template = templates.get("general").unwrap();
 
+    // Control: when a CLI destination is allowed, the same entry point does
+    // launch the stand-in, so the marker below can detect a dispatch.
+    {
+        let mut db = configured_db("codex_cli");
+        let id = ready_meeting(&mut db);
+        let allowed = Engine::Codex {
+            binary: binary.clone(),
+            settings_version: None,
+        };
+        assert!(
+            documents::prepare_automatic(&mut db, &allowed, &id)
+                .await
+                .is_err(),
+            "the stand-in engine fails once launched"
+        );
+        assert!(
+            marker.exists(),
+            "an allowed CLI destination was not launched"
+        );
+        std::fs::remove_file(&marker).unwrap();
+    }
+
     for policy in ["local_only", "off"] {
         let mut db = configured_db(policy);
         db.put_setting(
@@ -319,26 +366,7 @@ async fn offline_choices_block_hosted_dispatch_across_meeting_entry_points() {
             .to_string(),
         )
         .unwrap();
-        let id = db
-            .meetings()
-            .create(fotw_store::NewMeeting::new("fixture", "UTC"))
-            .unwrap();
-        let transcript = db
-            .meetings()
-            .create_transcript(&id, "fixture", "fixture", true)
-            .unwrap();
-        db.meetings()
-            .append_segments(
-                &transcript,
-                &[fotw_store::NewSegment::new(
-                    0,
-                    0,
-                    1200,
-                    "Synthetic budget review.",
-                )],
-            )
-            .unwrap();
-        db.meetings().set_state(&id, "ready").unwrap();
+        let id = ready_meeting(&mut db);
 
         assert!(
             summarize::summarize_meeting_manually(&mut db, store, &id, template)
