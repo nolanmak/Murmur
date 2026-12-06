@@ -1452,8 +1452,12 @@ mod capture_retry_tests {
 
     #[tokio::test]
     async fn retry_is_fenced_by_session_identity_source_health_and_stop() {
+        // Stop writes an audit event beside the sessions root, so the root
+        // needs a parent this test owns.
+        let scratch = tempfile::tempdir().unwrap();
+        let sessions = scratch.path().join("sessions");
         let recorder = DaemonRecorder::with_parts(
-            PathBuf::from("unused-capture-health-fixture"),
+            sessions.clone(),
             tokio::runtime::Handle::current(),
             SegmentTap::default(),
             ReadyTap::default(),
@@ -1517,6 +1521,20 @@ mod capture_retry_tests {
         assert!(
             !monitor.take_retry(CaptureSource::Mic),
             "Stop cancels a queued retry"
+        );
+        let audited: Vec<_> = AuditLog::at(&sessions)
+            .read()
+            .unwrap()
+            .into_iter()
+            .map(|event| event.kind)
+            .collect();
+        assert_eq!(
+            audited,
+            [AuditKind::WebStopRequested {
+                active: true,
+                session_id: Some("current-fixture".into()),
+            }],
+            "Stop is audited beside this test's sessions root"
         );
         assert!(
             recorder
