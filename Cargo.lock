@@ -725,7 +725,12 @@ version = "0.1.0"
 dependencies = [
  "fotw-audio",
  "fotw-pipeline",
+ "fotw-stt",
+ "fotw-summarize",
  "fotwd",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

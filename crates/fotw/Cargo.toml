@@ -9,4 +9,9 @@ repository.workspace = true
 [dependencies]
 fotw-audio = { path = "../fotw-audio" }
 fotw-pipeline = { path = "../fotw-pipeline" }
+fotw-stt = { path = "../fotw-stt" }
+fotw-summarize = { path = "../fotw-summarize" }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt"] }
+tempfile = "3"
 fotwd = { path = "../fotwd" }

@@ -251,9 +251,10 @@ So:
 - To reset permission state: `tccutil reset AudioCapture com.flyonthewall.fotw`
   (the service is `AudioCapture` — `SystemAudioCaptureRequests`, which appears in
   several 2026 blog posts, does not exist).
-- `fotw doctor` runs a real one-second tap and reports whether non-zero samples
-  arrived. There is no public API to query this permission, so a round-trip test
-  is the only truthful answer available.
+- `fotw doctor` reports the macOS version, default output device UID, daemon
+  process status, and tap creation result. It plays a test tone during a
+  one-second system tap. Non-zero samples confirm working capture. Silence
+  during the tone suggests permission denial or an output problem.
 - `fotwd onboard` does the same for both legs *and reads the environment it ran
   in*: it plays a test tone, counts what came back, and then tells you whether
   the result means anything. Run from a shell it will say **"THIS RESULT IS NOT
@@ -370,6 +371,32 @@ instructions for `fotwd recover` (run it as
 `packaging/build/FlyOnTheWall.app/Contents/MacOS/fotwd recover`; it records
 nothing either). [README.md](README.md) explains the Recovery Key and what to
 back up.
+
+### Device-free CLI and crash recovery
+
+Use a PCM16 or float32 WAV fixture to run capture, batch transcription, and
+summarization through the CLI. The mock provider uses deterministic fixture
+responses, so this workflow needs no audio device, model, or credentials.
+Substitute your fixture path in the examples below.
+
+```sh
+cargo run -p fotw -- record --backend file --input fixtures/meeting.wav --duration 90m --speed 50x --provider mock
+cargo run -p fotw -- transcribe fixtures/meeting.wav --provider mock
+cargo run -p fotw -- recover /path/to/session --provider mock
+```
+
+File recording stops at the requested duration or the end of the WAV and
+prints the session directory. Recovery reads complete records from
+`stt.jsonl`, batch-transcribes uncovered intervals with retained PCM, and
+writes `transcript.jsonl` and `summary.md` beside the original files. Recovery
+leaves the capture files and journal intact. One-shot transcription emits
+timestamped JSON lines to stdout.
+
+For real speech on macOS, use `--provider whisper` (the default) with the
+installed default Whisper model or pass `--model /path/to/ggml-model.bin`.
+The default summary uses timestamped transcript excerpts. To run inference
+with an installed local summary runtime, pass `--summary-config <json>`
+with a configuration matching `fotwd::local_summary::RuntimeConfig`.
 
 ## Tests
 
