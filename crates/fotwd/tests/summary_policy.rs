@@ -161,6 +161,8 @@ fn local_and_off_status_do_not_read_hosted_keys_and_old_clients_cannot_clear_the
     }
 }
 
+// The CLI fixture is /bin/echo, which exists only on Unix.
+#[cfg(unix)]
 #[test]
 fn an_explicit_acknowledged_cli_destination_ignores_a_stored_api_key() {
     use fotw_web::{CliEngine, SummarizeControl, SummarizeSettingsDoc, SummaryPolicy};
