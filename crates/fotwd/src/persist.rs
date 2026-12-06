@@ -116,16 +116,15 @@ pub fn persist_capture_for_review(
             crate::recording::calendar_review(root, outcome, foreground_url).unwrap_or_default();
         review.selected.map(|index| review.links[index].clone())
     })?;
-    if let Some(id) = saved.as_deref() {
-        if let Err(error) = serde_json::to_string(&review)
+    if let Some(id) = saved.as_deref()
+        && let Err(error) = serde_json::to_string(&review)
             .map_err(|e| e.to_string())
             .and_then(|json| {
                 db.put_setting(&crate::calendar::review_key(id), &json)
                     .map_err(|e| e.to_string())
             })
-        {
-            crate::diag!("  ! could not save calendar review: {error}");
-        }
+    {
+        crate::diag!("  ! could not save calendar review: {error}");
     }
     Ok(saved)
 }
