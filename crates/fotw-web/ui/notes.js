@@ -29,6 +29,11 @@
 
   function remapAnchors(before, after, anchors, selection) {
     if(before===after)return anchors;
+    // Textarea values and selection offsets use LF, even for imported CRLF notes.
+    if(before.includes('\r') && !after.includes('\r')) {
+      before=before.replace(/\r\n?/g,'\n');
+      anchors=anchors.map(a=>({...a,block_text:a.block_text.replace(/\r\n?/g,'\n')}));
+    }
     const old=blocks(before), next=blocks(after), used=new Set(), mapped=[];
     let start=0;
     while(start<before.length && start<after.length && before[start]===after[start])start++;
@@ -36,12 +41,14 @@
     while(oldEnd>start && newEnd>start && before[oldEnd-1]===after[newEnd-1]){oldEnd--;newEnd--;}
     // Native beforeinput provides the actual replaced range. Prefer it when it
     // explains the resulting text (not all IME/delete operations expose one).
+    let localEdit=false;
     if(selection && Number.isInteger(selection.start) && Number.isInteger(selection.end)
         && selection.start>=0 && selection.end>=selection.start && selection.end<=before.length) {
       const end=after.length-(before.length-selection.end);
       if(end>=selection.start && before.slice(0,selection.start)===after.slice(0,selection.start)
           && before.slice(selection.end)===after.slice(end)) {
         start=selection.start;oldEnd=selection.end;newEnd=end;
+        localEdit=start>0 || oldEnd<before.length;
       }
     }
     const delta=newEnd-oldEnd;
@@ -59,9 +66,10 @@
       if(index>=0)assign(anchor,index);else remaining.push(item);
     }
     const edited=[];
-    // A whole-document reorder can move a snapshot outside the inferred edit.
+    // Only fall back to snapshot matching when the edit could be a reorder.
+    // In a known local replacement a pasted copy must not steal an identity.
     for(const item of remaining) {
-      const index=next.findIndex((b,i)=>!used.has(i) && b.text===item.source.text);
+      const index=localEdit ? -1 : next.findIndex((b,i)=>!used.has(i) && b.text===item.source.text);
       if(index>=0)assign(item.anchor,index);else edited.push(item);
     }
     for(const {anchor,source} of edited) {
@@ -71,7 +79,7 @@
       if(!inside && !prefixSurvives && !suffixSurvives)continue;
       // A split retains the leading block's anchor; a merge retains the leading
       // surviving anchor. New saved-meeting blocks never acquire historic times.
-      const position=source.start<=start ? source.start : newEnd;
+      const position=prefixSurvives || !suffixSurvives ? source.start : newEnd;
       const index=next.findIndex((b,i)=>!used.has(i) && b.start<=position && b.end>position);
       if(index>=0)assign(anchor,index);
     }
