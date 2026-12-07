@@ -115,6 +115,11 @@ fn rate_pressure_honors_retry_after_within_a_bounded_wait_budget() {
     let mut policy = HandoffPolicy::new(HandoffLimits::default());
     assert_eq!(
         policy.error(0, &error(Class::Concurrency).with_retry_after_ms(120_000)),
+        Decision::KeepCloud
+    );
+    assert_eq!(policy.tick(14_999, 0), Decision::KeepCloud);
+    assert_eq!(
+        policy.tick(15_000, 0),
         Decision::Switch(SwitchReason::RateLimitBudget)
     );
 }
@@ -209,6 +214,11 @@ fn pressure_never_extends_the_fifteen_second_retry_budget() {
     let mut policy = HandoffPolicy::new(HandoffLimits::default());
     assert_eq!(
         policy.error(100, &error(Class::Concurrency).with_retry_after_ms(20_000)),
+        Decision::KeepCloud
+    );
+    assert_eq!(policy.tick(15_099, 0), Decision::KeepCloud);
+    assert_eq!(
+        policy.tick(15_100, 0),
         Decision::Switch(SwitchReason::RateLimitBudget)
     );
 }
@@ -220,6 +230,11 @@ fn repeated_pressure_uses_remaining_retry_time_instead_of_restarting_the_budget(
     policy.error(0, &error(Class::Network));
     assert_eq!(
         policy.error(10_000, &error(Class::RateLimit).with_retry_after_ms(8_000)),
+        Decision::KeepCloud
+    );
+    assert_eq!(policy.tick(14_999, 0), Decision::KeepCloud);
+    assert_eq!(
+        policy.tick(15_000, 0),
         Decision::Switch(SwitchReason::RateLimitBudget)
     );
 }

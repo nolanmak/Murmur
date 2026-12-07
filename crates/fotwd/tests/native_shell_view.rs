@@ -74,6 +74,7 @@ fn speech(
         epoch: Some(2),
         from_ms: Some(100),
         switch_reason: Some("network_error".into()),
+        from_provider: Some("deepgram".into()),
         pending_audio_ms: Some(2500),
         word_timestamps_supported: Some(false),
         diarization_supported: Some(false),
