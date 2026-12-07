@@ -36,6 +36,8 @@
 //! * **Headphones**: no acoustic path, no envelope match, no suppression.
 //!   The one unforgivable failure is eating the user's real voice.
 //! * **Silence**: a quiet reference or a quiet mic cannot vote.
+//! * **Reference progress**: after one scoring window of mic audio without
+//!   new system samples, reopen the gate and require fresh coupling evidence.
 //! * **Persistence**: suppression engages only after consecutive coupled
 //!   verdicts and releases on the first clean one.
 //!
@@ -192,6 +194,7 @@ impl EnvelopeTracker {
 pub struct EchoGate {
     reference: EnvelopeTracker,
     mic: EnvelopeTracker,
+    mic_samples_since_reference: usize,
     coupled_streak: u32,
     /// Whether suppression is currently engaged — a Schmitt trigger: engage
     /// at [`ENGAGE_STREAK`], hold while any streak remains, release at zero.
@@ -215,6 +218,7 @@ impl EchoGate {
         Self {
             reference: EnvelopeTracker::new(frame_len, capacity),
             mic: EnvelopeTracker::new(frame_len, capacity),
+            mic_samples_since_reference: 0,
             coupled_streak: 0,
             engaged: false,
             last_lag: None,
@@ -232,6 +236,9 @@ impl EchoGate {
 
     /// Feed system-leg audio into the reference envelope.
     pub fn push_system(&mut self, samples: &[f32]) {
+        if !samples.is_empty() {
+            self.mic_samples_since_reference = 0;
+        }
         self.reference.push(samples);
     }
 
@@ -316,7 +323,23 @@ impl EchoGate {
     /// Judge one mic chunk. Call once per chunk, after the same iteration's
     /// system audio was pushed.
     pub fn assess(&mut self, mic: &[f32]) -> GateVerdict {
+        if mic.is_empty() {
+            return GateVerdict::PassThrough;
+        }
         self.assessed += 1;
+        let reference_stalled =
+            self.mic_samples_since_reference >= WINDOW_FRAMES * self.mic.frame_len;
+        self.mic_samples_since_reference =
+            self.mic_samples_since_reference.saturating_add(mic.len());
+        // Neither frozen reference history nor an all-silent packet can
+        // establish that the speakers are the source of the current mic audio.
+        if reference_stalled || mic.iter().all(|&sample| sample == 0.0) {
+            self.mic.push(mic);
+            self.coupled_streak = 0;
+            self.engaged = false;
+            self.last_lag = None;
+            return GateVerdict::PassThrough;
+        }
         let scored = self.scored(mic);
 
         // Coupled means the pattern matches; stable means the old delay is
@@ -372,8 +395,7 @@ impl EchoGate {
         }
     }
 
-    /// `(chunks assessed, chunks suppressed)` — CAP-11's acceptance metric,
-    /// and the number any "consider headphones" hint would be built on.
+    /// `(nonempty chunks assessed, chunks suppressed)` for diagnostics.
     #[must_use]
     pub fn stats(&self) -> (u64, u64) {
         (self.assessed, self.suppressed)

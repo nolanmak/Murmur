@@ -1107,6 +1107,12 @@ fn onboard() -> ExitCode {
 
     println!("FlyOnTheWall onboarding");
     println!();
+    #[cfg(target_os = "macos")]
+    if platform::macos::likely_builtin_speaker_route() {
+        println!("  Your default audio devices appear to be built in.");
+    }
+    println!("  Use headphones during calls to keep remote voices out of your microphone.");
+    println!();
     println!("  What is about to happen:");
     println!("    1. a one-second recording of your microphone");
     println!("    2. a test tone, and a one-second recording of your system audio");
