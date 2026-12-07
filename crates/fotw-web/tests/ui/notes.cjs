@@ -279,3 +279,26 @@ test('recovered text stays literal and read-only, with explicit copy and metadat
   assert.deepEqual(calls,['/api/sessions/orphan/notes']);
  }finally{delete global.document;}
 });
+
+test('a paste that copies an old snapshot keeps the original anchor on the surviving text',async()=>{
+ let now=100, serial=0;
+ const d=new Draft('paste-copy',async()=>({meeting_id:null,note:{revision:0,body_md:'',anchors:[]}}),()=>{},
+  {session:true,clock:()=>now,newId:()=>`block-${++serial}`});
+ await d.load();
+ d.edit('pricing');
+ now=900;
+ d.edit('pricing\n\n2026 pricing',{start:0,end:0});
+ assert.deepEqual(d.anchors.map(a=>[a.id,a.block_text,a.typed_at_ms]),[
+  ['block-2','pricing',900],['block-1','2026 pricing',100]
+ ]);
+});
+
+test('native LF selection identifies which duplicate CRLF block was deleted',async()=>{
+ const d=new Draft('crlf',async()=>({revision:1,body_md:'same\r\n\r\nsame',anchors:[
+  {id:'first',block_idx:0,block_text:'same',typed_at_ms:100},
+  {id:'second',block_idx:1,block_text:'same',typed_at_ms:200}
+ ]}));
+ await d.load();
+ d.edit('same',{start:0,end:6});
+ assert.deepEqual(d.anchors,[{id:'second',block_idx:0,block_text:'same',typed_at_ms:200}]);
+});
