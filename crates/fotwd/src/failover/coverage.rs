@@ -491,7 +491,7 @@ impl CoverageJournal {
         &self.epoch
     }
 
-    pub(super) fn from_provider(&self) -> Option<&str> {
+    pub(super) fn previous_provider(&self) -> Option<&str> {
         self.epochs
             .iter()
             .rev()

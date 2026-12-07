@@ -1031,7 +1031,7 @@ impl FailoverStream {
                 status: Status {
                     phase: if local { Phase::Local } else { Phase::Cloud },
                     epoch: journal.current_epoch().clone(),
-                    from_provider: journal.from_provider().map(str::to_owned),
+                    from_provider: journal.previous_provider().map(str::to_owned),
                     committed_sample: anchor,
                     written_sample: end,
                     lag_samples: end.saturating_sub(anchor),
@@ -1502,7 +1502,7 @@ impl Worker {
         if !gate.fenced {
             gate.status.phase = Phase::Local;
             gate.status.epoch = epoch.clone();
-            gate.status.from_provider = self.journal.from_provider().map(str::to_owned);
+            gate.status.from_provider = self.journal.previous_provider().map(str::to_owned);
             let _ = self.shared.events.send(Event::ProviderSwitch(epoch));
         }
         drop(gate);
