@@ -535,23 +535,33 @@ Enforcement: `grep -R 'CMSampleBuffer\|AudioBufferList\|SCStream\|AudioDeviceID'
 |---|---|---|---|---|---|
 | **Streaming model** | `nova-3` | `scribe_v2_realtime` | `gpt-live-transcribe` | `SpeechTranscriber` | sliding window |
 | **Batch model** | `nova-3` | `scribe_v2` | `gpt-transcribe` | — | `large-v3-turbo` |
-| **Streaming price** | $0.0048/min → **$0.288/hr** ⚠️ *promotional* | $0.39/hr | $0.017/min → **$1.02/hr** | free | free |
-| **Batch price** | $0.0077/min → $0.462/hr | **$0.22/hr** | $0.0045/min → $0.27/hr | free | free |
+| **Streaming price** | [Pricing pending verification](#deepgram-nova-3-payg-pricing) | $0.39/hr | $0.017/min → **$1.02/hr** | free | free |
+| **Batch price** | [Pricing pending verification](#deepgram-nova-3-payg-pricing) | **$0.22/hr** | $0.0045/min → $0.27/hr | free | free |
 | **Word timestamps** | streaming + batch | streaming + batch | **batch only** | yes (`.audioTimeRange`) | yes |
-| **Diarization** | +$0.0020/min; **v1 on streaming, v2 batch-only** | up to 32 speakers | `gpt-4o-transcribe-diarize` (batch) | **none** | none |
+| **Diarization** | **v1 on streaming, v2 batch-only** | up to 32 speakers | `gpt-4o-transcribe-diarize` (batch) | **none** | none |
 | **Confidence** | per word | `logprob` | **none on streaming** | — | — |
 | **Max batch input** | 2 GB | **5 GB / 10 hours** | **25 MB** ⚠️ | n/a | n/a |
-| **Retention control** | `mip_opt_out=true` ✅ | `enable_logging=false` — **enterprise only** ⚠️ | `store:false`; transcriptions endpoint has *no* abuse retention, realtime has 30 days | n/a | n/a |
+| **Retention control** | `mip_opt_out=true` ([retention terms pending](#10-security--privacy)) | `enable_logging=false` — **enterprise only** ⚠️ | `store:false`; transcriptions endpoint has *no* abuse retention, realtime has 30 days | n/a | n/a |
 | **Languages** | 50+ | 90+ | many | OS-managed locales | 99 |
 
 **Defaults:**
 
 - **Zero-key default:** Apple `SpeechAnalyzer` + `SpeechTranscriber` on macOS 26+ — fully on-device, streaming with volatile/finalized results, timestamps via `attributeOptions: [.audioTimeRange]`, models shipped and updated by the OS so our binary stays small. Apple documents it as optimized for long-form lectures and meetings, which is exactly our workload. whisper.cpp `large-v3-turbo` below macOS 26.
-- **Default cloud provider:** Deepgram `nova-3` streaming — cheapest today, best-shaped streaming protocol, per-word speaker labels in the live stream.
+- **Default cloud provider:** Deepgram `nova-3` streaming — supports per-word speaker labels in the live stream.
 - **Accuracy / multilingual / long-form alternative:** ElevenLabs. `scribe_v2` is the only provider that takes a full 2-hour meeting in one request, making it the natural "re-transcribe this better" backend.
 - **OpenAI:** support it because users already have the key, and surface its limits honestly.
 
-> ⚠️ **This dimension was not adversarially verified.** The verification pass covered macOS audio capture and the stack choice; the STT brief's own riskiest claim — that Deepgram streaming is genuinely $0.0048/min and genuinely cheaper than its own batch rate, an inversion explicitly labeled "limited-time promotional" on the pricing page — was never independently re-checked. **Verify prices against deepgram.com/pricing before any of these numbers appear in a README, a cost calculator, or a launch post.** Never hardcode prices; ship a dated price table with effective-from dates.
+#### Deepgram Nova-3 PAYG pricing
+
+The 2026-08-09 research brief recorded the following figures. The dates below distinguish the research snapshot from the vendor's effective dates. Applicability to requests with `mip_opt_out=true` is also unverified.
+
+| Item | Research date | Effective from | Recorded USD/min | Status |
+|---|---|---|---:|---|
+| Nova-3 streaming | 2026-08-09 | Unknown | $0.0048 | Reported as a limited-time promotion. Start, end, and eligibility unverified. |
+| Nova-3 pre-recorded | 2026-08-09 | Unknown | $0.0077 | Rate and eligibility unverified. |
+| Diarization add-on | 2026-08-09 | Unknown | $0.0020 | Rate and applicability unverified. |
+
+Before quoting Deepgram prices in the README, a launch post, or the in-app cost calculator, confirm the PAYG rates with MIP opt-out, the promotion and its applicable dates, and the billing unit for multichannel requests. Record the source, date checked, and effective-from date for each verified rate. Keep prices in dated table entries. [Deepgram pricing](https://deepgram.com/pricing)
 
 ### 7.2 The internal transcript format
 
@@ -647,17 +657,15 @@ A conformance suite runs the same 60-second stereo fixture through every registe
 
 ### 7.5 Two-stream vs. mixed-mono, and the cost consequence
 
-**Default: two independent provider streams.** It doubles STT cost but gives a perfect, diarization-free me-vs-them split and lets the mic stream skip diarization entirely. The me-vs-them distinction is the most valuable structural signal for note augmentation, and it removes dependence on diarization quality.
+**Default: two independent provider streams.** This preserves the me-vs-them split and lets the mic stream skip diarization. See [§12](#12-cost-model) for the cost model.
 
-Three configurations, all supported:
-
-| Mode | STT cost/hr (Deepgram) | Trade-off |
+| Mode | Cloud input per meeting-hour | Trade-off |
 |---|---|---|
-| **Two cloud streams** (default) | $0.576 | best attribution, highest cost |
-| **Split-engine economy** — system stream to cloud, mic stream to the local engine | **$0.288** | "you" is transcribed on-device (free, and your own voice is the easy case); "them" gets cloud accuracy |
-| **Single mixed mono + diarization** | $0.408 | cheapest cloud option, but inherits diarization error and loses the free me/them split |
+| **Two cloud streams** (default) | 120 mono stream-minutes | Preserves the source split. |
+| **Split-engine economy** | 60 mono stream-minutes | System audio goes to the cloud and mic audio is transcribed on-device. |
+| **Single mixed mono + diarization** | 60 mono stream-minutes with diarization | Speaker attribution depends on diarization quality. |
 
-The split-engine mode is the recommended cost-conscious default to surface in onboarding: it halves the bill while keeping cloud accuracy where accuracy actually matters.
+Figures assume continuous, equal-duration streams. A single two-channel request with `multichannel=true` would count as 120 billable minutes under per-channel billing or 60 under wall-clock billing. The billing basis is unverified, so the cost model assumes no savings from combining the streams.
 
 ⚠️ Deepgram's concurrency limits are **per project, not per key** (50 concurrent pre-recorded / 150 streaming on PAYG, **not raisable**), and two streams double consumption. Treat 429 as a distinct `concurrency` class that triggers backoff, not failover, and degrade to single mixed mono under pressure.
 
@@ -1031,10 +1039,12 @@ Sync is a non-goal, but these keep the door open at ~2 weeks instead of a rewrit
 
 | Provider | Default | Our flag | Residual risk |
 |---|---|---|---|
-| Deepgram | ⚠️ **published PAYG rates opt in to model training** | `mip_opt_out=true` on every request | contractual retention for PAYG accounts unread — see §15 |
+| Deepgram | PAYG terms pending review | `mip_opt_out=true` on every request | PAYG retention period and deletion obligations unverified |
 | OpenAI | ✅ no training by default; transcriptions endpoint has *no* abuse retention | `store: false` | `/v1/realtime` carries 30-day abuse retention — prefer batch |
 | Anthropic | ✅ no training; content not retained by default | — | Fable 5 / Mythos 5 are Covered Models requiring 30-day retention and are excluded from ZDR |
 | ElevenLabs | ⚠️ **retains by default; Zero Retention Mode is enterprise-only** | `enable_logging=false` (no-op on non-enterprise) | show an explicit in-product warning |
+
+FlyOnTheWall sends `mip_opt_out=true` to request exclusion from Deepgram's Model Improvement Partnership. Deepgram's program documentation describes processing-limited retention. The self-serve terms and DPA applicable to PAYG accounts still need review for retention and deletion obligations and any exceptions. Keep public privacy copy limited to the opt-out request until those contractual terms are verified. [Deepgram MIP documentation](https://developers.deepgram.com/docs/the-deepgram-model-improvement-partnership-program)
 
 **Telemetry: none, compiled out — not a disabled flag.** No analytics SDK, no phone-home, no update ping without opt-in. The telemetry crate, if ever added, must not depend on `fotw-secrets` — enforced at the crate boundary. Crash reporting, if offered, is opt-in per install, ships symbolicated stack + OS version only, and scrubs home paths.
 
@@ -1113,19 +1123,21 @@ This is not a compliance appendix. These are P0 product requirements.
 
 ## 12. Cost model
 
-Per meeting-hour, at 2026-08-09 prices. **Verify before publishing — see the warning in [§7.1](#71-provider-comparison).**
+STT costs are per meeting-hour. Dollar figures for other providers are research estimates from 2026-08-09.
 
 ### STT
 
-| Configuration | $/hr |
+Use the verified PAYG streaming rate with MIP opt-out and the applicable diarization charges from the [dated pricing table](#deepgram-nova-3-payg-pricing) once confirmed. The formulas assume one hour of continuous audio and exclude taxes and credits.
+
+| Configuration | Cost per meeting-hour |
 |---|---|
-| Two cloud streams, Deepgram nova-3 streaming | **$0.576** |
-| Split-engine economy (system → Deepgram, mic → on-device) | **$0.288** |
-| Single mixed mono + Deepgram diarization | $0.408 |
+| Two cloud streams, Deepgram Nova-3 streaming | 120 × streaming rate, plus any applicable diarization charges |
+| Split-engine economy (system → Deepgram, mic → on-device) | 60 × streaming rate, plus any applicable diarization charges |
+| Single mixed mono + Deepgram diarization | 60 × (streaming rate + diarization rate) |
 | ElevenLabs `scribe_v2` batch (post-meeting) | $0.220 |
 | OpenAI `gpt-transcribe` batch | $0.270 |
 | OpenAI `gpt-live-transcribe` streaming | $1.020 |
-| Fully local | **$0.000** |
+| Fully local | $0 provider usage charges |
 
 ### LLM (per meeting, ~20k-token transcript)
 
@@ -1135,20 +1147,9 @@ Per meeting-hour, at 2026-08-09 prices. **Verify before publishing — see the w
 | `cheap` — Sonnet 5 @ low | ~$0.054 | ~$0.045 | **~$0.12** |
 | `local` — Ollama | $0 | $0 | **$0** |
 
-### Combined, and the honest headline
+### Combined cost
 
-| Configuration | $/meeting-hr | 5 hrs/mo (light) | 40 hrs/mo (heavy) |
-|---|---|---|---|
-| **Default** (two streams + Opus 5) | ~$0.88 | **$4.40** | **$35.20** |
-| **Economy** (split-engine + Sonnet 5) | ~$0.41 | **$2.05** | **$16.40** |
-| **Fully local** | $0.00 | $0.00 | $0.00 |
-| *Granola Business* | flat | *$14.00* | *$14.00* |
-
-**Breakeven vs. Granola Business ($14/user/month): ~16 meeting-hours/month at defaults, ~34 at economy settings.**
-
-> **Not in the README (2026-09).** The README deliberately has no cost comparison, with Granola or any other product. Cost figures, including the breakeven above, stay here in §12. They do not support a price pitch: above roughly four meeting-hours a week, BYO-key at default settings costs more than Granola Business, and claiming a cost win would be false for exactly the heavy users most likely to try this.
-
-Cost transparency cuts both ways: showing a per-meeting dollar figure makes BYO-key feel expensive against a flat subscription. Mitigate by showing the **monthly running total with a comparison line** ("$8.40 this month vs $14 flat-rate"), and by defaulting to `balanced` rather than `quality`.
+For a one-hour meeting, add the STT cost to the selected LLM preset's per-meeting cost. Monthly estimates sum the cost of each meeting. A Deepgram-based monthly estimate or subscription breakeven depends on verified pricing and billing units.
 
 ---
 
@@ -1179,12 +1180,12 @@ That went **up**, not down, after the Rust ground-truthing. The five infrastruct
 | 1 | **Taps deliver all-zero buffers for minutes on macOS 26.x** while the IOProc fires normally. Silent, undetectable meeting loss. Unacknowledged by Apple. | **High** | CAP-05 watchdog with full teardown/rebuild; visible "audio recovered" event in the session log; file Feedback and track it. | Any 2-hour soak on macOS 26 showing a zero-run > 8 s. |
 | 2 | **Enhancement quality is the entire product**, and BYO-key means users may point it at a weak model. A bad first enhance kills the app on install. | **High** | Opinionated default with a cost estimate in onboarding; warn before running enhancement on a below-tier model; treat the prompt as versioned product code with regression evals against 20+ real transcripts. | Human raters preferring Granola's output on the same transcript. |
 | 3 | **CIPA exposure follows the product, not the vendor.** § 637.2(a) is $5,000 per violation, per participant. | **High** | §11 in full. Never market invisibility. Keep it a pure BYO-key local tool with no vendor-held corpus to certify a class around. Lawyer review of all public copy. | Any launch-post draft containing the word "invisible" or "won't know." |
-| 4 | **Provider defaults are not privacy-safe.** Deepgram's published rates opt into training; ElevenLabs retains by default. A user assuming "local-first" means "nothing retained" is wrong. | **High** | KEY-03 transport-layer injection with no bypass; integration test asserting 100% flag presence; per-provider retention card with live doc links. | An outbound request captured without `mip_opt_out`. |
+| 4 | **Provider defaults are not privacy-safe.** Deepgram PAYG retention obligations are unverified; ElevenLabs retains by default. A user assuming "local-first" means "nothing retained" is wrong. | **High** | KEY-03 transport-layer injection with no bypass; integration test asserting 100% flag presence; per-provider retention card with live doc links. | An outbound request captured without `mip_opt_out`. |
 | 5 | **AEC is underestimated** and the product ships double-transcribing remote speech — the visible failure mode in most sub-10-star clones. | **High** | Vendor a real AEC3 implementation rather than a naive spectral subtraction; integration test asserting single-occurrence transcription of a known far-end phrase. | Speaker-mode test transcript containing any duplicated phrase. |
 | 6 | **TCC grants keyed to an unstable signing identity** — every contributor build records silence with no error — and worse, a dev machine can *inherit its terminal’s* grant and appear to work. | **High** | `just dev-sign` with a stable self-signed identity; signed nightlies for contributors; loud CONTRIBUTING.md. | The first "it records nothing" issue from a self-builder. |
 | 7 | **The overlay cannot be hidden from screen sharing on macOS 15+** and `setContentProtected` is ignored. | **High** | Collapsed-pill default, instant hide hotkey, persistent "presenting" toggle, no invisibility copy. Partially mitigated by `NSWindowSharingNone` on the panel (deprecated in favour of ScreenCaptureKit content filters, so re-test on our floor). | A user screenshot of the overlay in a shared screen. |
 | 8 | **Feature-surface trap.** Granola exposes ~40 documented surfaces. Chasing parity means never shipping. | **High** | Hold the non-goals list in §2. Parity is capture → notes → enhance → provenance → search → export, plus templates and chat. | Any P0 added after M0 that is not on that list. |
-| 9 | **Deepgram's streaming rate is promotional** and could revert above its batch rate, inverting the default. | Med | Never hardcode prices; dated price table; nightly cost-regression test; failover chain makes the default a config change. | The pricing page losing the "limited-time" label. |
+| 9 | **Deepgram's reported promotional rate may change or may not apply with MIP opt-out.** | Med | Never hardcode prices; dated price table; nightly cost-regression test; failover chain makes the default a config change. | A change in the published rate, promotion dates, or eligibility. |
 | 10 | **Discoverability failure.** meetily owns the category on stars and SEO; anarlog owns the GitHub-native audience. | Med | Lead with the three things neither offers (no open-core, BYO cloud STT first-class, consent as a feature); publish a factual comparison table naming each competitor's specific gating; ship the Granola importer early. | 30 days post-launch under 200 stars. |
 | 11 | **Vendored third-party audio code may not be cleanly licensed.** anarlog has one root MIT LICENSE and no per-file SPDX headers. | Med | Run scancode/FOSSology over any vendored subtree before shipping; treat as a release blocker; pin the commit SHA in `vendor/MANIFEST.toml` (MIT grants are irrevocable for already-published versions). | Scanner flagging any WebRTC- or Apple-sample-derived file. |
 | 12 | **ElevenLabs session time limit** is undocumented; a 2-hour meeting will likely hit it and a naive adapter drops the remainder. | Med | Treat `session_time_limit_exceeded` as routine and retryable; test with a 2-hour fixture before shipping ElevenLabs streaming. | Any streaming session ending without our close. |
@@ -1201,7 +1202,7 @@ Ranked by how much they change the plan. Each names how to resolve it.
 
 1. **Do real diarized transcripts actually run 18–25k tokens/hour?** Ten-minute test: `POST /v1/messages/count_tokens` with `model: "claude-opus-5"` against five real transcripts. If they run 3–5× higher, map-reduce becomes P0 on the default path and the cost model is understated.
 2. **Does a purple Control Center dot appear during a tap?** One hour on a real macOS 26 machine. Determines a headline claim.
-3. **Is Deepgram streaming genuinely $0.0048/min, and genuinely cheaper than its own batch rate?** Read deepgram.com/pricing directly and confirm the promotional label. Also read the self-serve ToS/DPA to confirm what `mip_opt_out=true` actually commits Deepgram to for a PAYG account — the retention claim currently rests on a docs page, not a contract.
+3. **Which Nova-3 PAYG rates and retention terms apply with MIP opt-out?** Verify the [pricing table](#deepgram-nova-3-payg-pricing) directly against Deepgram's pricing page. Review the applicable self-serve terms and DPA at `static.deepgram.com` and record the document versions and relevant clauses for [§10](#10-security--privacy).
 4. **Does a global tap automatically follow the default output device, or is it bound to the device at creation?** Apple's headers don't say. The plan assumes a full rebuild is needed; confirming otherwise removes a rebuild and its audio gap.
 5. **Does the audio-only grant inherit the monthly screen-recording re-authorization nag?** No primary source either way, and it now lives in the same pane and subsystem.
 
