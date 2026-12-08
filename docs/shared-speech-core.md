@@ -29,31 +29,16 @@ The producer runs these contracts in its own tests as well.
 
 ## Compatibility and upgrade policy
 
-`.github/workflows/murmur-compatibility.yml` checks immutable Murmur consumer
-commit `0cb5d7e5968ffd4a016833c7c13fe3e90147c22d` (Murmur #82) on macOS and Linux. It replaces
-that consumer's four Git dependencies with the exact producer crates under
-review and runs its workspace tests. Cargo may update source entries in this
-disposable checkout; ordinary consumer builds retain their committed lockfile.
-This consumer includes the successful-Stop route-notification fix, alongside
-its removed vendor snapshot, native
-readiness/cleanup ownership, whole-utterance fallback, vocabulary and opt-in text
-cleanup. Both its Deepgram CloseStream/Metadata drain and external local helper
-remain application-owned. Future consumer revisions require another deliberate
-pin update; passing this job is evidence for this exact consumer only.
-
-For a consumer upgrade, review a full producer commit SHA, update dependency
-and dev-dependency pins together with Cargo.lock, and run both repositories'
-required checks. Roll back those manifest/lockfile changes together. Never use
-a moving branch as the dependency version. Advance the compatibility consumer
-pin deliberately as migrations ship. Preserve both repositories' Apache-2.0
-LICENSE/NOTICE files.
+Dictation (`crates/murmur`, formerly the separate Murmur repository) is a
+member of this workspace and depends on the shared crates by path (#446). The
+workspace build and `cargo test --workspace` are the compatibility check: a
+change to a shared crate that breaks dictation fails the same pull request.
+There is no dependency pin to advance and no separate consumer workflow.
 
 Provider capabilities are explicit in `fotw-stt::SttCapabilities` (streaming,
 batch, timestamps, vocabulary, diarization and language detection), with runtime
-language validation in the Whisper adapter. Murmur now consumes these contracts
-without keeping vendored copies. Its ordinary locked CI checks the producer pin
-in its manifest; this workflow checks the producer under review against the
-current pinned consumer, including the consumer-owned transport regressions.
+language validation in the Whisper adapter. Dictation consumes these contracts
+directly, including its own transport regressions.
 Shared source does not share loaded model memory: a shared inference worker remains separate #120 work, conditional
 on measured contention.
 
@@ -68,11 +53,8 @@ The DSP tests cover supported rates, stereo channel order and anti-aliasing.
 Its `conformance::streaming()` also checks identical output across arbitrary
 callback splits (including split stereo frames), filter phase continuity,
 finite samples, output duration and PCM encoding across six input rates.
-The pinned consumer compatibility job now substitutes all four shared crates. It also substitutes
-`fotw-speechd-client` and runs on changes to it, ahead of Murmur #101 consuming
-it. Until the pinned consumer depends on it, Cargo reports that patch as unused,
-so advance the pin when #101 lands. The Swift helper itself is not built here:
-Murmur bundles a built `fotw-speechd` rather than compiling it through Cargo.
+Dictation runs these same conformance checks from `crates/murmur/tests`. The
+Swift helper is not built through Cargo: a bundle carries a built `fotw-speechd`.
 
 ## Local language validation
 

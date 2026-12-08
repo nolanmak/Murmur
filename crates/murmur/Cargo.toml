@@ -1,0 +1,47 @@
+[package]
+name = "murmur"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+[dependencies]
+reqwest = { version = "0.13.4", default-features = false, features = ["json", "multipart", "stream", "native-tls"] }
+tempfile = "3"
+fotw-audio = { path = "../fotw-audio" }
+fotw-stt = { path = "../fotw-stt" }
+fotw-secrets = { path = "../fotw-secrets" }
+fotw-speechd-client = { path = "../fotw-speechd-client" }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+fotw-dsp = { path = "../fotw-dsp" }
+rtrb.workspace = true
+dotenvy = "0.15"
+futures-util = { workspace = true, features = ["sink", "std"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake", "native-tls"] }
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "process", "fs"] }
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.4"
+block2 = "0.6"
+objc2-foundation = { version = "0.3.2", features = ["NSTimer", "NSString", "NSGeometry"] }
+objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSRunningApplication", "NSPanel", "NSTextField", "NSScreen", "NSFont", "NSFontDescriptor", "NSColor", "NSBox", "NSView", "NSControl", "NSParagraphStyle", "NSLayoutConstraint"] }
+tray-icon = { version = "0.24", default-features = false }
+muda = { version = "0.19", default-features = false }
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+fotw-dsp = { path = "../fotw-dsp", features = ["conformance"] }
+fotw-stt = { path = "../fotw-stt", features = ["conformance"] }
+fotw-audio = { path = "../fotw-audio", features = ["conformance"] }
+fotw-secrets = { path = "../fotw-secrets", features = ["conformance"] }
+futures-util = { workspace = true, features = ["sink", "std"] }
+tokio-tungstenite = "0.29"
+[[test]]
+name = "macos_clipboard"
+harness = false
+
+[[test]]
+name = "local_pasteboard"
+harness = false

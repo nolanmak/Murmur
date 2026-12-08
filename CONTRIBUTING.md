@@ -78,8 +78,9 @@ requires Swift 6.2 or later and a verified runtime source checkout.
 standalone echo-cancellation evaluations and dependency checks, Linux keyring
 interop, and a help check for the resource QA script. Separate advisory jobs
 run on pushes to main, pull requests and the weekly schedule.
-The [consumer compatibility workflow](.github/workflows/murmur-compatibility.yml)
-runs on relevant shared-crate changes.
+The `test` job also runs dictation's checks (`crates/murmur`): its Rust tests
+as part of the workspace, plus its loopback-only capture test, Python adapter
+tests and native dialog examples.
 
 The recipes build with 3 parallel cargo jobs so the machine stays usable; set
 `CARGO_BUILD_JOBS` to change that.
