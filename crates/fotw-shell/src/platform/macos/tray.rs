@@ -9,7 +9,7 @@
 //! `set_enabled` on rows that already exist, so the menu never rebuilds under
 //! an open cursor and there is no code path that omits a row.
 
-use muda::{Menu, MenuItem, PredefinedMenuItem};
+use muda::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use objc2::rc::Retained;
 use objc2_app_kit::NSStatusItem;
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
@@ -31,10 +31,17 @@ pub(crate) struct Tray {
 
     /// Held for the same reason: `TrayIcon::set_menu` borrows it, and a
     /// dropped `Menu` takes the rows with it.
-    _menu: Menu,
+    menu: Menu,
 
     status_row: MenuItem,
     rows: Vec<(MenuAction, MenuItem)>,
+
+    /// A submenu the host fills and owns (`SurfaceHost::tick_native`). It is
+    /// in the menu, above Quit, only while it has items, and no render ever
+    /// touches its contents.
+    extension: Submenu,
+    extension_separator: PredefinedMenuItem,
+    extension_shown: bool,
 
     last_state: Option<TrayState>,
     /// The menu-bar title as last applied. `None` is both "never applied" and
@@ -97,14 +104,51 @@ impl Tray {
         Ok(Self {
             icon,
             _status_item: status_item,
-            _menu: menu,
+            menu,
             status_row,
             rows,
+            extension: Submenu::with_id("fotw.extension", "", true),
+            extension_separator: PredefinedMenuItem::separator(),
+            extension_shown: false,
             last_state: None,
             last_title: None,
             last_tooltip: None,
             last_menu: None,
         })
+    }
+
+    /// The host's submenu.
+    pub(crate) fn extension(&self) -> &Submenu {
+        &self.extension
+    }
+
+    /// Show the host's submenu while it has items and take it out when it
+    /// has none, so a host that adds nothing leaves no empty row behind.
+    pub(crate) fn sync_extension(&mut self) {
+        let wanted = !self.extension.items().is_empty();
+        if wanted == self.extension_shown {
+            return;
+        }
+        if wanted {
+            let quit = MenuAction::Quit.id();
+            let Some(at) = self
+                .menu
+                .items()
+                .iter()
+                .position(|item| item.id().0 == quit)
+            else {
+                return;
+            };
+            if self.menu.insert(&self.extension, at).is_err()
+                || self.menu.insert(&self.extension_separator, at + 1).is_err()
+            {
+                return;
+            }
+        } else {
+            let _ = self.menu.remove(&self.extension);
+            let _ = self.menu.remove(&self.extension_separator);
+        }
+        self.extension_shown = wanted;
     }
 
     /// Apply a view. Every write is guarded by a comparison against the last
