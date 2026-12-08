@@ -113,6 +113,8 @@ type GhCall = (Vec<String>, Option<Vec<u8>>);
 struct ScriptedGh {
     script: Mutex<VecDeque<Result<GhOutput, String>>>,
     calls: Mutex<Vec<GhCall>>,
+    /// Whether a push was marked as running each time `gh` ran.
+    marked_running: Mutex<Vec<bool>>,
 }
 
 impl ScriptedGh {
@@ -120,6 +122,7 @@ impl ScriptedGh {
         Arc::new(Self {
             script: Mutex::new(steps.into()),
             calls: Mutex::new(Vec::new()),
+            marked_running: Mutex::default(),
         })
     }
 
@@ -130,6 +133,12 @@ impl ScriptedGh {
 
 impl GhRunner for ScriptedGh {
     fn run(&self, args: &[String], stdin: Option<&[u8]>) -> Result<GhOutput, String> {
+        self.marked_running
+            .lock()
+            .unwrap()
+            .push(fotwd::quiescence::is_running(
+                fotwd::quiescence::Job::GithubPush,
+            ));
         self.calls
             .lock()
             .unwrap()
@@ -254,6 +263,17 @@ fn switching_auto_on_stamps_the_moment_and_switching_off_clears_it() {
 // -------------------------------------------------------------------- push
 
 #[test]
+fn a_push_in_flight_holds_off_a_restart() {
+    let r = rig(MANUAL, create_script());
+    r.exporter
+        .push(&r.meeting)
+        .expect("the scripted push lands");
+    let seen = r.gh.marked_running.lock().unwrap();
+    assert_eq!(seen.len(), 4, "one mark per gh call");
+    assert!(seen.iter().all(|running| *running), "{seen:?}");
+}
+
+#[test]
 fn a_push_commits_the_markdown_and_saves_the_receipt() {
     let r = rig(MANUAL, create_script());
 
@@ -367,6 +387,7 @@ fn every_gh_call_of_a_push_runs_as_the_repository_owner() {
         inner: ScriptedGh {
             script: Mutex::new(create_script().into()),
             calls: Mutex::new(Vec::new()),
+            marked_running: Mutex::default(),
         },
         accounts: Mutex::new(Vec::new()),
     });

@@ -613,6 +613,8 @@ impl GithubExporter {
         let Some(since) = worker_scope(&settings) else {
             return 0;
         };
+        // A restart of the process waits for this round (quiescence, #448).
+        let _running = crate::quiescence::running(crate::quiescence::Job::GithubPush);
 
         let candidates: Vec<String> = {
             let mut db = self.lock_db();
@@ -882,6 +884,8 @@ impl GithubExport for GithubExporter {
     }
 
     fn push(&self, meeting_id: &str) -> Result<GithubReceipt, GithubError> {
+        // A restart of the process waits for this push (quiescence, #448).
+        let _running = crate::quiescence::running(crate::quiescence::Job::GithubPush);
         // Snapshot under the lock, then let it go: the gh calls below take
         // seconds, and the auto worker shares this exporter with the UI.
         //
