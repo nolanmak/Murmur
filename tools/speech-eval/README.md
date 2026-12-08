@@ -42,6 +42,36 @@ omit transcript/reference contents, argv, artifact paths and credential values.
 No run outputs/audio belong in Git. Exit codes: 0 complete pairing, 1 incomplete
 pairing, 2 invalid configuration or IO failure.
 
+## Versioned AMI quality corpus
+
+Use locally provisioned public AMI audio and manual annotations v1.6.2. Add
+`--quality-corpus` to the AMI replay command below, using the default meetings
+and 120–720 s crops. Point the paired runner at
+`ami-paired-quality-v1/corpus.json` in the output. Keep the replay manifest with
+the results for AMI attribution, source hashes, crop information and the generated
+corpus manifest hash.
+
+The recipe schedules ten disjoint clips per meeting spanning 5, 10, 30 and
+120 seconds. It uses the channel with more annotated words in each window
+(mic on ties) and moves ahead by one second when a window has no spoken tokens.
+Words are assigned by midpoint. A fixed technical-term list tags exact
+normalized matches. Numeric tags require numeric tokens in the annotations.
+Each meeting supplies one separately tagged, deterministically noise-augmented
+copy of its last clip and one 10-second digital-silence control. Synthetic noise
+is mixed with human speech. The recipe does not label speaker accents or prove
+coverage of proper names, spoken-number variants or noise types.
+
+Each ten-minute pair contains a mic reference for the local participant and a
+system reference for all three remote participants. Channel overlap is tagged
+when timed words intersect across tracks. Bleed can surface as insertions.
+Use `human/utterance` for standalone human clip quality and `human/meeting` for
+the aggregate independent-track diagnostic. For combined meeting WER use the
+all-speaker reference and timestamped hypotheses with `meeting_score.py`. The
+legacy `cropped/corpus.json` carries all-speaker references on both tracks and
+the paired runner refuses it for single-track scoring.
+
+[Qualification gates and current evidence](../../docs/benchmarks/paired-m4-qualification.md)
+
 ## Corpus schema v1
 
 A manifest has exactly `schema_version: 1` and `fixtures: [...]`. Each fixture:
