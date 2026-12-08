@@ -28,6 +28,9 @@ impl Failure {
         match self {
             Self::NoFocusedField => "No text field found · click into a text field and try again",
             Self::SecureTarget => "Choose a supported text field. Password fields are blocked",
+            Self::UnsupportedTarget => {
+                "This field does not support dictation · choose an editable text field"
+            }
             _ => self.recovery_message(false),
         }
     }
