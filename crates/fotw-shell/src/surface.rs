@@ -43,6 +43,8 @@ pub trait SurfaceHost {
 }
 
 /// Where a menu click goes.
+// Only the macOS pump routes native menu events.
+#[cfg(any(target_os = "macos", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MenuRoute<'a> {
     /// One of this shell's rows.
@@ -54,6 +56,8 @@ pub(crate) enum MenuRoute<'a> {
 }
 
 /// Every id this shell creates starts `fotw.`; anything else is the host's.
+// Only the macOS pump routes native menu events.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn route_menu(id: &str) -> MenuRoute<'_> {
     match MenuAction::from_id(id) {
         Some(action) => MenuRoute::Action(action),
