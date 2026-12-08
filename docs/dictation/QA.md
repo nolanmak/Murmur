@@ -36,7 +36,7 @@ No signed or notarized public release exists. Keep any failed case linked to its
 ## Local speech release gate on M4
 
 Tracking: nolanmak/murmur-deprecated#58 (implementation PR #59) and
-nolanmak/FlyOnTheWall#124. Keep release acceptance open until the outstanding
+#124. Keep release acceptance open until the outstanding
 checks pass or their owners formally scope them into linked follow-ups with
 explicit release limits.
 
@@ -109,7 +109,7 @@ synthetic field text in the result record.
 | Offline and failure recovery (nolanmak/murmur-deprecated#60) | Exercise local-only with external networking denied, then the configured fallback with a mid-utterance cloud failure. Cancel one recovery attempt before it finishes. | Backend selection, outbound attempts, whole-utterance recovery, and field contents after failure/cancel and after the next attempt. | Outstanding |
 | Device changes (nolanmak/murmur-deprecated#61) | Switch or unplug real inputs during recording and after release. Retry with an available device. | Device names and formats, status after the change, field contents and fresh-attempt result. | Outstanding |
 | Noisy silence | Hold/release with room noise and no speech using the selected mic and backend. | Actual field contents and any hallucinated text. | Outstanding |
-| Paired human speech (nolanmak/FlyOnTheWall#118) | Use the same approved human-speech inputs and normalization across backends. Keep the fixed synthetic regression corpus. | Paired WER, cold and warm release-to-field latency under normal desktop load, and sampled app/helper/engine process-tree memory. Record sample counts, timing boundaries, load, cache state and memory sampling interval. | Outstanding |
+| Paired human speech (#118) | Use the same approved human-speech inputs and normalization across backends. Keep the fixed synthetic regression corpus. | Paired WER, cold and warm release-to-field latency under normal desktop load, and sampled app/helper/engine process-tree memory. Record sample counts, timing boundaries, load, cache state and memory sampling interval. | Outstanding |
 
 Record each attempt with its observed result and status (pass, fail or blocked).
 For failed or blocked checks, include the stage reached and the linked issue or
