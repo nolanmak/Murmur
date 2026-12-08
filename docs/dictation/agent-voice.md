@@ -31,8 +31,16 @@ Keychain credentials and Offline-all policy do that work.
   the text first. The tool renders in a detached process, so the book still
   finishes if the agent session ends.
 
+The CLI ships inside the app bundle, at `Contents/MacOS/murmur`, signed as
+the app itself so reading the Deepgram key raises no keychain prompt. If
+`~/.local/bin/murmur` is a symlink into the old standalone Murmur app, the
+app repoints it to its own CLI at start; anything else at that path is left
+alone. `murmur run` from inside the bundle only prints "Dictation runs
+inside the app. Open it instead.", because dictation runs in the app's own
+process.
+
 ```sh
-ln -sf /path/to/Murmur.app/Contents/MacOS/murmur ~/.local/bin/murmur
+ln -sf /path/to/FlyOnTheWall.app/Contents/MacOS/murmur ~/.local/bin/murmur
 claude mcp add murmur -s user -- ~/.local/bin/murmur mcp
 codex mcp add murmur -- ~/.local/bin/murmur mcp
 murmur agent voice status        # deepgram [MODEL] | system | speed N
