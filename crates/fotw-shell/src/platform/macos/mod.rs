@@ -72,7 +72,9 @@ use crate::probe::ShellProbe;
 use crate::prompt::{DetectedMeeting, PromptChoice};
 use crate::runtime::{ShellHost, ShellRuntime};
 use crate::state::{ShellCore, ShellInput};
-use crate::surface::{FrameAdmission, SurfaceEvent, SurfaceHost, render_surface};
+use crate::surface::{
+    FrameAdmission, MenuRoute, SurfaceEvent, SurfaceHost, render_surface, route_menu,
+};
 use crate::view::MenuAction;
 
 /// How often the run loop drains the event channels and advances the clock.
@@ -576,6 +578,15 @@ fn probe_meeting() -> DetectedMeeting {
         )
 }
 
+/// What a host gets on its main-thread turn (`SurfaceHost::tick_native`).
+pub struct NativeContext<'a> {
+    /// Proof of the AppKit main thread.
+    pub mtm: MainThreadMarker,
+    /// A submenu in the tray menu that the host owns: its title and items
+    /// are the host's to set. It is shown while it has items.
+    pub extension: &'a muda::Submenu,
+}
+
 struct MacShell<H: SurfaceHost> {
     runtime: H,
     tray: Tray,
@@ -624,10 +635,15 @@ impl<H: SurfaceHost> MacShell<H> {
             }
         }
 
-        // Menu clicks.
+        // Menu clicks. This is the process's only reader of them: a host
+        // that adds items to the tray gets its clicks forwarded.
         while let Ok(event) = MenuEvent::receiver().try_recv() {
-            if let Some(action) = MenuAction::from_id(&event.id.0) {
-                self.runtime.on_event(SurfaceEvent::Menu(action), now);
+            match route_menu(&event.id.0) {
+                MenuRoute::Action(action) => {
+                    self.runtime.on_event(SurfaceEvent::Menu(action), now);
+                }
+                MenuRoute::Foreign(id) => self.runtime.on_foreign_menu(id),
+                MenuRoute::Ignored => {}
             }
         }
 
@@ -654,6 +670,11 @@ impl<H: SurfaceHost> MacShell<H> {
         }
 
         self.runtime.tick(now);
+        self.runtime.tick_native(&NativeContext {
+            mtm: self.mtm,
+            extension: self.tray.extension(),
+        });
+        self.tray.sync_extension();
         self.render();
     }
 

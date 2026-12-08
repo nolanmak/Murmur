@@ -121,6 +121,7 @@ speechd-postpass-real models_root +voices:
 
 lint:
     cargo fmt --all --check
+    scripts/check-panic-strategy.sh .
     CARGO_BUILD_JOBS={{jobs}} cargo clippy --workspace --all-targets -- -D warnings
     CARGO_BUILD_JOBS={{jobs}} cargo clippy -p fotwd --all-targets --features experimental-aec -- -D warnings
 

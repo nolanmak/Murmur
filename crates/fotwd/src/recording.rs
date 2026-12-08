@@ -385,6 +385,16 @@ impl DaemonRecorder {
         self.lifecycle.status(slot.is_some())
     }
 
+    /// Refuse new recordings because the process is about to restart, or
+    /// lift that refusal. Checked under the same lock as admission, so no
+    /// recording can start after a restart was permitted.
+    pub fn set_relaunching(&self, relaunching: bool) {
+        let _slot = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        self.lifecycle
+            .relaunching
+            .store(relaunching, std::sync::atomic::Ordering::Release);
+    }
+
     /// Observe state for the native indicator without opening any capture.
     #[must_use]
     pub fn observe(&self) -> RecorderObservation {
@@ -459,6 +469,15 @@ impl DaemonRecorder {
         {
             return Err(RecorderError::Failed(
                 "the app is shutting down; recording was not started".into(),
+            ));
+        }
+        if self
+            .lifecycle
+            .relaunching
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(RecorderError::Failed(
+                "the app is restarting; recording was not started".into(),
             ));
         }
         if cancel.is_stopped() {

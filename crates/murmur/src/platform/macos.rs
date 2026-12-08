@@ -317,24 +317,33 @@ fn send_command(context: &TapContext, command: crate::space_hotkey::Command) {
     }
 }
 unsafe extern "C" fn callback(_proxy: CF, kind: u32, event: CF, info: *mut c_void) -> CF {
+    // A listen-only tap returns the event it was given whatever happens.
+    embed::contain(|| unsafe { tap_event(kind, event, info) });
+    event
+}
+/// # Safety
+///
+/// `info` is the `TapContext` the tap was created with and `event` the
+/// event the tap delivered.
+unsafe fn tap_event(kind: u32, event: CF, info: *mut c_void) {
     use crate::space_hotkey::Key;
     let context = unsafe { &*(info as *const TapContext) };
     if matches!(kind, 0xffff_fffe | 0xffff_ffff) {
         let _ = context.sender.try_send(Input::TapDisabled);
-        return event;
+        return;
     }
     let flags = unsafe { CGEventGetFlags(event) };
     let code = unsafe { CGEventGetIntegerValueField(event, 9) };
     // Control is dictation; Control+Option marks it "answer aloud".
     let Ok(mut control) = context.control.try_borrow_mut() else {
-        return event;
+        return;
     };
     let Some(key) = control.event(kind, code, flags, context.busy.get()) else {
-        return event;
+        return;
     };
     drop(control);
     let Ok(mut space) = context.space.try_borrow_mut() else {
-        return event;
+        return;
     };
     let action = space.key(key, context.origin.elapsed().as_millis() as u64);
     drop(space);
@@ -347,7 +356,6 @@ unsafe extern "C" fn callback(_proxy: CF, kind: u32, event: CF, info: *mut c_voi
     if action.replay {
         let _ = context.sender.try_send(Input::HotkeyAbort);
     }
-    event
 }
 impl EventTap {
     fn new(sender: mpsc::SyncSender<Input>) -> Option<Self> {
@@ -684,7 +692,7 @@ struct Shell {
     _tray: Option<TrayIcon>,
     clicks: Clicks,
     /// Embedded: the host's say on restarting the process it shares (D11).
-    may_relaunch: Option<Box<dyn Fn() -> bool>>,
+    host: Option<Host>,
     status: MenuItem,
     speech: crate::speech::Selection,
     transcription_menu: super::macos_transcription::TranscriptionMenu,
@@ -834,10 +842,13 @@ impl Shell {
         if remote_fixture {
             remote_toggle.set_text("Remote review mode: On");
         }
-        let (clicks, may_relaunch, tray) = match embed {
+        let (clicks, host, tray) = match embed {
             Some(embed) => (
                 Clicks::Forwarded(embed.menu_events),
-                Some(embed.may_relaunch),
+                Some(Host {
+                    may_relaunch: embed.may_relaunch,
+                    request_quit: embed.request_quit,
+                }),
                 None,
             ),
             None => {
@@ -859,11 +870,15 @@ impl Shell {
             let clicked = pill_clicked.clone();
             let panel = Retained::as_ptr(&pill.panel).cast::<c_void>() as usize;
             let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
-                // AppKit passes a valid event for the duration of the handler.
-                let window = unsafe { event.as_ref() }.window(mtm);
-                if window.is_some_and(|w| Retained::as_ptr(&w).cast::<c_void>() as usize == panel) {
-                    clicked.set(true);
-                }
+                embed::contain(|| {
+                    // AppKit passes a valid event for the duration of the handler.
+                    let window = unsafe { event.as_ref() }.window(mtm);
+                    if window
+                        .is_some_and(|w| Retained::as_ptr(&w).cast::<c_void>() as usize == panel)
+                    {
+                        clicked.set(true);
+                    }
+                });
                 event.as_ptr() // observe only; AppKit still delivers the click
             });
             // The handler returns the event it was given, a valid pointer.
@@ -895,7 +910,7 @@ impl Shell {
             completed,
             _tray: tray,
             clicks,
-            may_relaunch,
+            host,
             status,
             speech,
             transcription_menu,
@@ -1146,7 +1161,10 @@ impl Shell {
         }
         let warning = snapshot.warning().or_else(|| {
             self.tap.is_none().then(|| {
-                "Keyboard access unavailable — Reopen Murmur or use Start dictation in the Control menu".into()
+                format!(
+                    "Keyboard access unavailable — Reopen Murmur or use Start dictation in the {} menu",
+                    crate::menu_name()
+                )
             })
         });
         if warning != self.warning {
@@ -1556,12 +1574,18 @@ impl Shell {
     /// relauncher waits for this process to disappear (killing it if exit
     /// hangs on a blocked native call), so two instances never share the
     /// hotkey or the microphone.
-    fn relaunch(&mut self) -> Result<std::convert::Infallible, &'static str> {
-        if let Some(allowed) = &self.may_relaunch
-            && !allowed()
+    fn relaunch(&mut self) -> Result<(), &'static str> {
+        if let Some(host) = &self.host
+            && !(host.may_relaunch)()
         {
             return Err(RESTART_DEFERRED);
         }
+        self.relaunch_permitted()
+    }
+    /// Restart without asking the host: the caller already has its yes.
+    /// Standalone this never returns. Embedded it returns once the host has
+    /// been asked to quit; the helper reopens the app when the process ends.
+    fn relaunch_permitted(&mut self) -> Result<(), &'static str> {
         let bundle = std::env::current_exe()
             .ok()
             .and_then(|exe| permissions::app_bundle(&exe))
@@ -1574,7 +1598,16 @@ impl Shell {
             .stdin(std::process::Stdio::null())
             .spawn()
             .map_err(|_| "Cannot restart Murmur; quit and open it again")?;
-        std::process::exit(0)
+        match &self.host {
+            // The host's own quit path, so its library and runtime shut
+            // down cleanly. The helper force-kills after about 5 s if that
+            // hangs behind a blocked audio call.
+            Some(host) => {
+                (host.request_quit)();
+                Ok(())
+            }
+            None => std::process::exit(0),
+        }
     }
     /// Never leave dictation locked behind microphone ownership that cannot
     /// clear itself: relaunch automatically while idle (bounded), and make
@@ -1587,12 +1620,16 @@ impl Shell {
         let wall = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let action = self.self_heal.observe(
+        // Embedded, the host is asked before a restart is announced and
+        // again before it happens; a refusal spends nothing (D11).
+        let host = self.host.as_ref();
+        let action = self.self_heal.observe_gated(
             self.launched.elapsed(),
             microphone,
             busy,
             &mut self.restart_log,
             wall,
+            &mut || host.is_none_or(|host| (host.may_relaunch)()),
         );
         let bundled = || {
             std::env::current_exe()
@@ -1609,9 +1646,10 @@ impl Shell {
                 eprintln!("microphone ownership stuck ({microphone:?}); restarting")
             }
             Action::Relaunch => {
-                let Err(error) = self.relaunch();
-                eprintln!("microphone self-heal: {error}");
-                self.self_heal.give_up();
+                if let Err(error) = self.relaunch_permitted() {
+                    eprintln!("microphone self-heal: {error}");
+                    self.self_heal.give_up();
+                }
             }
             Action::Manual => {
                 eprintln!("microphone ownership stuck ({microphone:?}); restart budget spent")
@@ -1620,8 +1658,10 @@ impl Shell {
         }
         let stuck = self.self_heal.stuck();
         self.pill.set_clickable(stuck);
-        if self.pill_clicked.replace(false) && stuck {
-            let Err(error) = self.relaunch();
+        if self.pill_clicked.replace(false)
+            && stuck
+            && let Err(error) = self.relaunch()
+        {
             self.show(error);
         }
         self.set_restart_prominent(stuck);
@@ -1971,8 +2011,9 @@ impl Shell {
                 }
                 "reopen" => {
                     // Input Monitoring grants apply only to a newly launched process.
-                    let Err(error) = self.relaunch();
-                    self.show(error);
+                    if let Err(error) = self.relaunch() {
+                        self.show(error);
+                    }
                 }
                 // Embedded, the process is the host's to end.
                 "quit" if !embed::embedded() => {
@@ -2324,7 +2365,10 @@ impl Shell {
             Err(crate::local_clipboard::Failure::Changed) => {
                 self.show("Clipboard changed; newer copy kept")
             }
-            Err(_) => self.show("Clipboard restore failed; retry from Control menu"),
+            Err(_) => self.show(&format!(
+                "Clipboard restore failed; retry from {} menu",
+                crate::menu_name()
+            )),
         }
     }
     fn copy_local_transcript(&mut self) {
@@ -2563,6 +2607,16 @@ pub struct Embed {
     /// Clicks on dictation's menu items, forwarded by the host: the host is
     /// the only reader of the process-wide menu events.
     pub menu_events: mpsc::Receiver<muda::MenuId>,
+    /// Ask the host to quit through its normal path. Called once a restart
+    /// is permitted and the relaunch helper is waiting for this process to
+    /// exit, so the host's library and runtime shut down cleanly.
+    pub request_quit: Box<dyn Fn()>,
+}
+
+/// The host's side of a restart.
+struct Host {
+    may_relaunch: Box<dyn Fn() -> bool>,
+    request_quit: Box<dyn Fn()>,
 }
 
 /// A dictation shell running inside a host app. Dropping it leaves nothing of
@@ -2571,7 +2625,6 @@ pub struct Mounted {
     shell: Rc<RefCell<Shell>>,
     timer: Retained<NSTimer>,
     submenu: muda::Submenu,
-    poisoned: Rc<Cell<bool>>,
 }
 
 impl Mounted {
@@ -2585,7 +2638,7 @@ impl Mounted {
     /// drops a poisoned mount.
     #[must_use]
     pub fn poisoned(&self) -> bool {
-        self.poisoned.get()
+        embed::poisoned()
     }
 }
 
@@ -2609,7 +2662,13 @@ impl Drop for Mounted {
 /// A message when the shell cannot be built.
 pub fn mount(mtm: MainThreadMarker, embed: Embed) -> Result<Mounted, String> {
     embed::set_embedded(true);
-    let (shell, timer) = start(mtm, Some(embed))?;
+    embed::clear_poison();
+    // The last unmount's release may still be stopping the helper; this
+    // mount's helper must not be the one it stops.
+    crate::speechd::resume_shared();
+    let (shell, timer) = start(mtm, Some(embed)).inspect_err(|_| {
+        crate::speechd::release_shared();
+    })?;
     let Root::Sub(submenu) = shell.borrow().menu.clone() else {
         unreachable!("an embedded shell builds a submenu")
     };
@@ -2617,7 +2676,6 @@ pub fn mount(mtm: MainThreadMarker, embed: Embed) -> Result<Mounted, String> {
         shell,
         timer,
         submenu,
-        poisoned: Rc::new(Cell::new(false)),
     })
 }
 
@@ -2646,11 +2704,17 @@ fn start(
     }
     let weak = Rc::downgrade(&shell);
     let block = RcBlock::new(move |_: NonNull<NSTimer>| {
-        if let Some(shell) = weak.upgrade()
-            && let Ok(mut s) = shell.try_borrow_mut()
-        {
-            s.pump();
+        // After a caught panic the shell is never ticked again (D11).
+        if embed::poisoned() {
+            return;
         }
+        embed::contain(|| {
+            if let Some(shell) = weak.upgrade()
+                && let Ok(mut s) = shell.try_borrow_mut()
+            {
+                s.pump();
+            }
+        });
     });
     let timer =
         unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.02, true, &block) };

@@ -187,10 +187,59 @@ async fn releasing_stops_the_helper_and_a_later_use_starts_it_again() {
     assert!(helper.running().is_none(), "the helper process is stopped");
     assert!(service.state().is_none(), "the load is forgotten");
 
+    // Work that outlives the mount (a model install finishing late, a
+    // warm-up) must not bring the helper back while nothing is mounted.
+    service.warm();
+    assert!(
+        helper.client().await.is_err(),
+        "a released helper stays down"
+    );
+    assert!(
+        endpoint
+            .prepare("en", Duration::from_secs(2))
+            .await
+            .is_err(),
+        "and nothing loads into it"
+    );
+    assert!(helper.running().is_none());
+
+    helper.revive();
+    service.forget();
     endpoint
         .prepare("en", Duration::from_secs(10))
         .await
         .expect("a later mount loads the engines again");
     let second = pid(&helper).expect("a helper is running again");
     assert_ne!(second, first, "in a new helper process");
+}
+
+/// The unmount's release runs on its own thread. A mount that follows waits
+/// for it, so the old mount's cleanup cannot stop the new mount's helper.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_mount_waits_for_the_last_ones_release() {
+    let models = tempfile::tempdir().unwrap();
+    let config = fotw_speechd_client::SpeechdConfig::new(fake_helper(), models.path());
+    let helper = murmur::speechd::Helper::new(Ok(config));
+    let first = helper.client().await.expect("the fake helper starts");
+    let first = first.helper_pid().expect("it has a pid");
+
+    murmur::speechd::release_detached(None, None, Some(helper.clone()));
+    let again = helper.clone();
+    tokio::task::spawn_blocking(move || {
+        murmur::speechd::wait_for_release();
+        again.revive();
+    })
+    .await
+    .unwrap();
+
+    let second = helper.client().await.expect("the next mount starts one");
+    assert_ne!(second.helper_pid(), Some(first));
+    // Nothing is left over to stop it.
+    murmur::speechd::wait_for_release();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        helper.running().and_then(|c| c.helper_pid()),
+        second.helper_pid(),
+        "the new mount's helper is still the one running"
+    );
 }

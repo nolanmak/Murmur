@@ -46,6 +46,10 @@ pub struct NativeHost {
     pending_detection_start: bool,
     _owner: Option<std::sync::Arc<crate::instance::InstanceOwner>>,
     action_feedback: Option<std::sync::mpsc::Receiver<String>>,
+    /// Dictation in this process (#448). Only what can cross threads lives
+    /// here; the mounted shell itself stays on the main thread.
+    #[cfg(all(target_os = "macos", feature = "dictation"))]
+    dictation: Option<crate::dictation_macos::Config>,
 }
 impl NativeHost {
     /// Construct after daemon initialization, without starting any capture.
@@ -79,7 +83,16 @@ impl NativeHost {
             pending_detection_start: false,
             _owner: None,
             action_feedback: None,
+            #[cfg(all(target_os = "macos", feature = "dictation"))]
+            dictation: None,
         }
+    }
+    /// Run dictation inside this app, mounted and unmounted on the tick.
+    #[cfg(all(target_os = "macos", feature = "dictation"))]
+    #[must_use]
+    pub fn with_dictation(mut self, config: crate::dictation_macos::Config) -> Self {
+        self.dictation = Some(config);
+        self
     }
     /// Attach read-only background activity observations. Detection only offers consent.
     #[must_use]
@@ -456,8 +469,32 @@ impl SurfaceHost for NativeHost {
             }
         }
     }
+    #[cfg(all(target_os = "macos", feature = "dictation"))]
+    fn on_foreign_menu(&mut self, id: &str) {
+        if self.dictation.is_some() && self.quitting.is_none() {
+            crate::dictation_macos::click(id);
+        }
+    }
+    #[cfg(all(target_os = "macos", feature = "dictation"))]
+    fn tick_native(&mut self, native: &fotw_shell::platform::macos::NativeContext<'_>) {
+        let Some(config) = &self.dictation else {
+            return;
+        };
+        if self.quitting.is_some() {
+            // Unmounted before the recorder shell is torn down.
+            crate::dictation_macos::shutdown();
+        } else {
+            crate::dictation_macos::tick(config, native);
+        }
+    }
     fn tick(&mut self, now: Monotonic) {
         self.now = now;
+        // Dictation was permitted a restart: leave through the normal quit
+        // path, so the library and runtime shut down cleanly (D11).
+        #[cfg(all(target_os = "macos", feature = "dictation"))]
+        if self.dictation.is_some() && crate::dictation_macos::take_quit() {
+            self.quit(now, false);
+        }
         if let Some(preferences) = &self.detection_preferences
             && let Some(Err(error)) = preferences.poll()
         {

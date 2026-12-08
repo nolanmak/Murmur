@@ -1261,6 +1261,21 @@ async fn a_row_left_sending_at_restart_needs_review() {
 }
 
 #[test]
+fn a_release_send_in_flight_holds_off_a_restart() {
+    use crate::quiescence::{Job, is_running};
+    let r = rig();
+    let _id = r.scheduled_sync();
+    let seen: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let during = Arc::clone(&seen);
+    *r.mail.during_send.lock().unwrap() = Some(Box::new(move || {
+        during.lock().unwrap().push(is_running(Job::ReleaseSend));
+    }));
+    r.tick();
+    assert_eq!(*seen.lock().unwrap(), [true]);
+    *r.mail.during_send.lock().unwrap() = None;
+}
+
+#[test]
 fn cancel_loses_to_a_send_already_running_and_wins_before_it() {
     // Cancel lands first: the send's compare-and-set loses; nothing is sent.
     let r = rig();

@@ -104,6 +104,15 @@ impl Controller {
         self.busy.get().is_some_and(|busy| busy())
     }
 
+    /// Whether a meeting's cleanup pass is running right now.
+    #[must_use]
+    pub fn running(&self) -> bool {
+        self.running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
     /// The plan new jobs get.
     #[must_use]
     pub fn plan(&self) -> Plan {
@@ -517,11 +526,13 @@ mod tests {
             Box::pin(async move { Ok(engine) })
         });
         let (controller, done) = controller(dir.path(), &open, factory);
+        assert!(!controller.running(), "nothing runs before a job is queued");
         let _worker = controller.start();
         controller.after_stop(&id);
         while started.load(Ordering::SeqCst) == 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        assert!(controller.running(), "a restart must wait for this pass");
         assert!(controller.cancel(&id));
         let mut db = open().unwrap();
         let job = db.post_pass_job(&id).unwrap().unwrap();

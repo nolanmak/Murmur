@@ -50,6 +50,46 @@ pub(crate) fn anonymous() -> MenuId {
     id(format!("_{n}"))
 }
 
+/// Set when a dictation entry point panicked while embedded (D11). The host
+/// sees it through `Mounted::poisoned` and drops the mount.
+static POISONED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn poisoned() -> bool {
+    POISONED.load(Ordering::Acquire)
+}
+
+pub(crate) fn clear_poison() {
+    POISONED.store(false, Ordering::Release);
+}
+
+/// Run one entry point the OS calls into. Embedded, a panic must not unwind
+/// into AppKit and take the host's recording down with it: it is caught,
+/// the mount is marked poisoned, and `None` comes back. Standalone, nothing
+/// changes.
+pub(crate) fn contain<R>(entry: impl FnOnce() -> R) -> Option<R> {
+    contain_in(embedded(), &POISONED, entry)
+}
+
+#[doc(hidden)]
+pub fn contain_in<R>(
+    embedded: bool,
+    poisoned: &AtomicBool,
+    entry: impl FnOnce() -> R,
+) -> Option<R> {
+    if !embedded {
+        return Some(entry());
+    }
+    // The shell is never used again after a caught panic: the timer stops
+    // ticking it and the host drops it.
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(entry)) {
+        Ok(value) => Some(value),
+        Err(_) => {
+            poisoned.store(true, Ordering::Release);
+            None
+        }
+    }
+}
+
 /// Where menu clicks come from.
 #[doc(hidden)]
 pub enum Clicks {
@@ -88,6 +128,33 @@ impl Clicks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_embedded_panic_is_caught_and_poisons_the_mount() {
+        let poisoned = AtomicBool::new(false);
+        assert_eq!(contain_in(true, &poisoned, || 7), Some(7));
+        assert!(
+            !poisoned.load(Ordering::Acquire),
+            "a clean call poisons nothing"
+        );
+        let caught: Option<()> = contain_in(true, &poisoned, || panic!("a dictation bug"));
+        assert_eq!(caught, None);
+        assert!(poisoned.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn standalone_calls_are_not_wrapped() {
+        let poisoned = AtomicBool::new(false);
+        assert_eq!(contain_in(false, &poisoned, || 7), Some(7));
+        let unwound = std::panic::catch_unwind(|| {
+            let poisoned = AtomicBool::new(false);
+            contain_in(false, &poisoned, || {
+                panic!("standalone keeps its behaviour")
+            })
+        });
+        assert!(unwound.is_err(), "the panic propagates as before");
+        assert!(!poisoned.load(Ordering::Acquire));
+    }
 
     #[test]
     fn only_embedded_ids_are_prefixed() {

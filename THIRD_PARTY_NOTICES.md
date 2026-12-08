@@ -765,7 +765,7 @@ Used by:
 
 Used by:
 
-- rustix 1.1.4
+- rustix 1.1.6
 
 ````text
 
@@ -4179,7 +4179,7 @@ Used by:
 - regex-syntax 0.8.11
 - regex 1.13.1
 - rtrb 0.4.1
-- rustix 1.1.4
+- rustix 1.1.6
 - security-framework-sys 2.17.0
 - security-framework 3.7.0
 - signal-hook-registry 1.4.8
@@ -6298,8 +6298,13 @@ Used by:
 - libc 0.2.189
 - miniz_oxide 0.8.9
 - objc2-app-kit 0.3.2
+- objc2-cloud-kit 0.3.2
+- objc2-core-data 0.3.2
 - objc2-core-foundation 0.3.2
 - objc2-core-graphics 0.3.2
+- objc2-core-image 0.3.2
+- objc2-core-text 0.3.2
+- objc2-core-video 0.3.2
 - objc2-event-kit 0.3.2
 - objc2-quartz-core 0.3.2
 - pin-project-lite 0.2.19
@@ -6702,6 +6707,34 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ````
 
 ### MIT License
+
+Used by:
+
+- dotenvy 0.15.7
+
+````text
+# The MIT License (MIT)
+
+Copyright (c) 2014 Santiago Lapresta and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+````
 
 Used by:
 

@@ -96,7 +96,8 @@ impl Snapshot {
             ", then Reopen Murmur"
         };
         Some(self.with_hint(format!(
-            "{headline}. Use Set up permissions in the Control menu{reopen}"
+            "{headline}. Use Set up permissions in the {} menu{reopen}",
+            crate::menu_name()
         )))
     }
     pub fn report(&self, keyboard_listener: bool) -> String {

@@ -24,6 +24,10 @@ impl ShutdownStatus {
 #[derive(Default)]
 pub(crate) struct Lifecycle {
     pub(crate) closing: Arc<AtomicBool>,
+    /// A restart of the process has been permitted and is about to happen
+    /// (`quiescence::Quiescence::permit_restart`). Unlike `closing` it can be
+    /// lifted again.
+    pub(crate) relaunching: AtomicBool,
     state: Mutex<WorkState>,
 }
 #[derive(Default)]
