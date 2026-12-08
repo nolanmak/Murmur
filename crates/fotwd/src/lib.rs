@@ -234,6 +234,8 @@ pub mod native_launch;
 /// Capture and persistence shutdown observations.
 pub mod recorder_lifecycle;
 
+pub mod dictation;
+
 pub mod quiescence;
 
 /// App-owned, network-isolated local summary inference.
