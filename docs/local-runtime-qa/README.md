@@ -119,16 +119,31 @@ not change production speech scheduling or cancellation behavior.
   Its f32 derivative exists only in temporary state. One clean clip cannot
   establish accents, terminology, names, noise, or paired Deepgram quality.
 
-## Shared-worker decision
+## Shared-worker decision (#120)
 
-Retain independent runtimes for the current small.en path while backend quality
-selection and sustained-load acceptance remain open. These results do not
-justify making a new shared daemon a prerequisite for offline correctness.
-There is measurable inference contention; sharing weights alone would not prove
-that scheduling improves. A shared implementation would also need a versioned,
-private IPC boundary, independent cancellation/lifecycle, bounded queues and
-meeting/dictation fairness, plus an actual comparison against this baseline.
+Keep independent runtimes. The small.en benchmark establishes a cost worth
+investigating: Murmur took about 402 ms longer per request during concurrent
+inference, and loading idle FlyOnTheWall increased peak sampled summed RSS by
+about 758 MiB in the Murmur-active condition. The first figure measures a
+short burst of contention. The second measures additional process residency,
+including recognizer state and runtime overhead. Any latency or memory benefit
+from sharing is still unmeasured. FlyOnTheWall now defaults to Parakeet Unified
+for on-device meetings, so the Whisper baseline applies to the optional
+small.en path. See the [local speech setup](../../README.md#or-transcribe-on-this-mac).
 
-This advances #118/#120, without closing either. No shared-worker implementation
-or memory saving is claimed. Full M4 signed-app/device acceptance and the rest
-of #124 remain required.
+For a same-model FluidAudio configuration, the
+[existing helper](../SPEECHD_PROTOCOL.md) supplies versioned framing and model
+management. Its parent owns the child process, and stdin EOF shuts down every
+stream. Cross-app reuse would require private multi-client IPC, request and
+generation ownership, crash recovery, and a model lifetime independent of
+either app. A same-model Whisper configuration could reuse the existing model
+loader and recognizers. Either implementation would still need deadlines,
+bounded audio and queues, visible meeting lag, and scheduling that gives
+dictation time between meeting chunks while keeping meetings moving.
+
+Revisit #120 with a pinned model both apps can use. Compare independent and
+shared workers offline on the target M4 with a sustained meeting and repeated
+warm dictations. Record peak memory, dictation latency and meeting backlog.
+Cancel and disconnect each client during active inference, measuring response
+suppression and time until capacity is available separately. The shared-worker
+comparison and full M4 signed-app/device acceptance remain open.
