@@ -847,6 +847,15 @@ async fn serve_until_stopped(
     if let Some(startup) = native {
         let (actions, requests) = std::sync::mpsc::sync_channel(4);
         let (feedback, feedback_receiver) = std::sync::mpsc::sync_channel(4);
+        // Whatever the dictation setting: agent voice uses this CLI too.
+        #[cfg(all(target_os = "macos", feature = "dictation"))]
+        if let (Some(home), Ok(exe)) = (std::env::var_os("HOME"), std::env::current_exe()) {
+            crate::dictation::repoint_cli(
+                &Path::new(&home).join(".local/bin/murmur"),
+                &exe.with_file_name("murmur"),
+                murmur::bundle::identifier,
+            );
+        }
         #[cfg(all(target_os = "macos", feature = "dictation"))]
         let dictation = dictation_config(&root, Arc::clone(&recorder), &state, &cleanup);
         let bridge = crate::native_bridge::RecorderBridge::spawn(recorder, startup.gate.clone())?;

@@ -94,6 +94,40 @@ pub fn remove_login_agent(launch_agents: &std::path::Path, bootout: impl FnOnce(
     true
 }
 
+/// Move `~/.local/bin/murmur` from the old app's CLI to this app's. Only a
+/// symlink whose target lies in a bundle with the old identifier is touched;
+/// a regular file, a symlink elsewhere, or nothing at all is left as it is.
+/// `bundle_id` names the bundle a path sits in. Returns whether it changed.
+#[cfg(unix)]
+pub fn repoint_cli(
+    link: &std::path::Path,
+    own_cli: &std::path::Path,
+    bundle_id: impl Fn(&std::path::Path) -> Option<String>,
+) -> bool {
+    let Ok(target) = std::fs::read_link(link) else {
+        return false;
+    };
+    let target = if target.is_absolute() {
+        target
+    } else {
+        link.parent().unwrap_or(link).join(target)
+    };
+    if bundle_id(&target).as_deref() != Some(OLD_BUNDLE_ID) || !own_cli.is_file() {
+        return false;
+    }
+    // Swapped in by rename, so the command is never missing.
+    let staged = link.with_extension("fotw-new");
+    let _ = std::fs::remove_file(&staged);
+    if std::os::unix::fs::symlink(own_cli, &staged).is_err() {
+        return false;
+    }
+    if std::fs::rename(&staged, link).is_err() {
+        let _ = std::fs::remove_file(&staged);
+        return false;
+    }
+    true
+}
+
 /// What the Dictation submenu says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -489,6 +523,56 @@ mod tests {
             "nothing to unload"
         )));
         assert!(other.exists(), "no other agent is touched");
+    }
+
+    /// D13's CLI symlink, for each thing that can be at `~/.local/bin/murmur`.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_symlink_into_the_old_app_is_repointed() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join("New.app/Contents/MacOS/murmur");
+        let old = dir.path().join("Old.app/Contents/MacOS/murmur");
+        let other = dir.path().join("elsewhere/murmur");
+        for file in [&own, &old, &other] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "").unwrap();
+        }
+        let id = |target: &std::path::Path| {
+            target
+                .starts_with(dir.path().join("Old.app"))
+                .then(|| OLD_BUNDLE_ID.to_owned())
+        };
+        let link = dir.path().join("bin/murmur");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+
+        // Nothing there: nothing is created.
+        assert!(!repoint_cli(&link, &own, id));
+        assert!(std::fs::symlink_metadata(&link).is_err());
+
+        // A regular file is the user's own; left alone.
+        std::fs::write(&link, "#!/bin/sh\n").unwrap();
+        assert!(!repoint_cli(&link, &own, id));
+        assert!(!std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        std::fs::remove_file(&link).unwrap();
+
+        // A symlink somewhere else is left alone.
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        assert!(!repoint_cli(&link, &own, id));
+        assert_eq!(std::fs::read_link(&link).unwrap(), other);
+        std::fs::remove_file(&link).unwrap();
+
+        // A symlink into the old app is moved to this app's CLI.
+        std::os::unix::fs::symlink(&old, &link).unwrap();
+        assert!(repoint_cli(&link, &own, id));
+        assert_eq!(std::fs::read_link(&link).unwrap(), own);
+        // And the next start finds nothing to do.
+        assert!(!repoint_cli(&link, &own, id));
+
+        // Without a CLI of its own to point at, the app changes nothing.
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&old, &link).unwrap();
+        assert!(!repoint_cli(&link, &dir.path().join("missing"), id));
+        assert_eq!(std::fs::read_link(&link).unwrap(), old);
     }
 
     #[test]

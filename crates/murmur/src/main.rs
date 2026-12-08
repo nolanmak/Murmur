@@ -37,6 +37,16 @@ fn main() {
         "review-preview" => murmur::platform::macos::preview_remote_review(),
         #[cfg(target_os = "linux")]
         "x11-insert" => x11_insert(),
+        "run"
+            if std::env::current_exe()
+                .ok()
+                .and_then(|exe| murmur::bundle::run_redirect(&exe))
+                .is_some() =>
+        {
+            // Inside the recorder app dictation runs in the app's process.
+            println!("{}", murmur::bundle::RUN_IN_APP);
+            Ok(())
+        }
         "run" => {
             #[cfg(target_os = "macos")]
             {
