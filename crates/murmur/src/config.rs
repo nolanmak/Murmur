@@ -51,6 +51,22 @@ pub fn resolve(
         ),
     }
 }
+/// [`resolve`] for either kind of process. Embedded in the recorder's app,
+/// the keychain is the only source: the environment and `.env` are ignored
+/// so dictation and the recorder can never use different keys
+/// (docs/specs/MURMUR_MERGE.md D9).
+pub fn resolve_for(
+    embedded: bool,
+    vars: &HashMap<String, String>,
+    path: Option<&Path>,
+    fallback: impl FnOnce() -> Result<Option<String>, String>,
+) -> Result<Credentials, String> {
+    if embedded {
+        resolve(&HashMap::new(), None, fallback)
+    } else {
+        resolve(vars, path, fallback)
+    }
+}
 pub fn bundle_env(executable: &Path) -> Option<PathBuf> {
     let path = crate::login_item::app_bundle(executable)?
         .parent()?
@@ -72,7 +88,7 @@ pub fn load() -> Result<Credentials, String> {
             let local = PathBuf::from(".env");
             local.exists().then_some(local)
         });
-    resolve(&vars, path.as_deref(), || {
+    resolve_for(crate::embedded(), &vars, path.as_deref(), || {
         let store = OsKeyStore::new().map_err(|_| "Cannot access macOS Keychain".to_string())?;
         store
             .get(SecretKey::ApiKey(Provider::Deepgram))

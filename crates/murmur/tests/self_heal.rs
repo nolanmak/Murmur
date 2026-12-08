@@ -231,3 +231,83 @@ fn stuck_notices_offer_a_click_and_stay_honest() {
         assert_eq!(murmur::indicator::shorten(notice), notice);
     }
 }
+
+/// Embedded in a host app, the restart takes the host's process down with
+/// it, so the host is asked first (docs/specs/MURMUR_MERGE.md D11): once
+/// before the notice and again at the moment of restarting.
+#[test]
+fn a_host_that_refuses_spends_no_restart_and_is_asked_again() {
+    let (_dir, mut log) = log();
+    let mut heal = SelfHeal::new(Policy::default());
+    let mut asked = 0;
+    // Busy host: every tick asks, nothing is announced, nothing is recorded.
+    for at in (0..=4_000).step_by(20) {
+        let action =
+            heal.observe_gated(ms(at), Mic::Unconfirmed, false, &mut log, WALL, &mut || {
+                asked += 1;
+                false
+            });
+        assert_eq!(action, Action::Wait, "at {at} ms");
+    }
+    assert!(asked > 100, "asked on every tick, {asked} times");
+    assert!(
+        log.latest().is_none(),
+        "no restart was spent from the budget"
+    );
+    assert!(heal.stuck(), "the manual restart is still offered");
+
+    // The host frees up: the notice comes first, then the restart.
+    let mut actions = Vec::new();
+    for at in (4_020..=7_000).step_by(20) {
+        let action =
+            heal.observe_gated(ms(at), Mic::Unconfirmed, false, &mut log, WALL, &mut || {
+                true
+            });
+        if action != Action::Wait {
+            actions.push((at, action));
+        }
+    }
+    assert_eq!(actions.first(), Some(&(4_020, Action::Announce)));
+    assert_eq!(actions.last().map(|(_, a)| *a), Some(Action::Relaunch));
+    assert!(log.latest().is_some());
+}
+
+#[test]
+fn a_host_that_becomes_busy_during_the_notice_defers_the_restart() {
+    let (_dir, mut log) = log();
+    let mut heal = SelfHeal::new(Policy::default());
+    let mut answers = Vec::new();
+    let mut free = true;
+    assert_eq!(
+        heal.observe_gated(ms(0), Mic::Unconfirmed, false, &mut log, WALL, &mut || {
+            answers.push("announce");
+            free
+        }),
+        Action::Announce
+    );
+    // A meeting starts saving before the notice elapses.
+    free = false;
+    for at in (20..=3_000).step_by(20) {
+        let action =
+            heal.observe_gated(ms(at), Mic::Unconfirmed, false, &mut log, WALL, &mut || {
+                answers.push("restart");
+                free
+            });
+        assert_eq!(action, Action::Wait, "at {at} ms");
+    }
+    assert!(answers.contains(&"restart"), "asked again at the restart");
+    assert!(log.latest().is_none(), "nothing was spent");
+    // It finishes: the restart goes ahead without a second notice.
+    free = true;
+    assert_eq!(
+        heal.observe_gated(
+            ms(3_020),
+            Mic::Unconfirmed,
+            false,
+            &mut log,
+            WALL,
+            &mut || free
+        ),
+        Action::Relaunch
+    );
+}

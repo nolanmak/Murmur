@@ -91,6 +91,21 @@ impl SelfHeal {
         log: &mut RestartLog,
         wall: u64,
     ) -> Action {
+        self.observe_gated(now, state, busy, log, wall, &mut || true)
+    }
+    /// [`observe`](Self::observe) for a process shared with a host app.
+    /// `permit` is the host's say on a restart. It is asked when a restart
+    /// would be announced and again when it would happen. A refusal spends
+    /// nothing from the budget and writes nothing; the next call asks again.
+    pub fn observe_gated(
+        &mut self,
+        now: Duration,
+        state: MicrophoneState,
+        busy: bool,
+        log: &mut RestartLog,
+        wall: u64,
+        permit: &mut dyn FnMut() -> bool,
+    ) -> Action {
         if state == MicrophoneState::Idle {
             *self = Self::new(self.policy);
             return Action::Wait;
@@ -118,11 +133,18 @@ impl SelfHeal {
         }
         match self.announced {
             None if log.allows(wall, &self.policy) => {
+                if !permit() {
+                    return Action::Wait;
+                }
                 self.announced = Some(now);
                 Action::Announce
             }
             Some(at) if now.saturating_sub(at) >= self.policy.notice => {
-                if log.allows(wall, &self.policy) && log.record(wall).is_ok() {
+                if !log.allows(wall, &self.policy) {
+                    self.give_up()
+                } else if !permit() {
+                    Action::Wait
+                } else if log.record(wall).is_ok() {
                     self.relaunched = true;
                     Action::Relaunch
                 } else {

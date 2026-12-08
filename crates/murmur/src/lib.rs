@@ -39,3 +39,24 @@ pub mod cleanup;
 pub mod cleanup_config;
 pub mod cleanup_http;
 pub mod self_heal;
+
+/// Whether this process runs dictation inside a host app (the merged Murmur
+/// app) instead of as its own app. Always false off macOS.
+#[must_use]
+pub fn embedded() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        platform::macos_embed::embedded()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// What the user calls dictation's menu: the standalone app's "Control"
+/// menu-bar item, or the host app's Dictation submenu.
+#[must_use]
+pub fn menu_name() -> &'static str {
+    if embedded() { "Dictation" } else { "Control" }
+}

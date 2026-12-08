@@ -47,3 +47,29 @@ fn malformed_or_missing_explicit_env_fails_without_exposing_contents() {
     let err = resolve(&HashMap::new(), Some(&file), || Ok(None)).unwrap_err();
     assert!(!err.contains("secret-no-closing-quote"));
 }
+
+/// Inside the recorder's app the keychain is the only key source, so the two
+/// can never transcribe with different keys (docs/specs/MURMUR_MERGE.md D9).
+#[test]
+fn embedded_lookup_ignores_the_environment_and_dotenv() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(".env");
+    std::fs::write(&file, "DEEPGRAM_API_KEY=from-dotenv\n").unwrap();
+    let vars = HashMap::from([("DEEPGRAM_API_KEY".to_string(), "from-env".to_string())]);
+
+    let embedded = murmur::config::resolve_for(true, &vars, Some(&file), || {
+        Ok(Some("from-keychain".into()))
+    })
+    .unwrap();
+    assert_eq!(embedded.key.expose(), "from-keychain");
+    assert_eq!(embedded.source, "FlyOnTheWall Keychain");
+    assert!(
+        murmur::config::resolve_for(true, &vars, Some(&file), || Ok(None)).is_err(),
+        "no keychain key means no key, whatever the environment holds"
+    );
+
+    // The CLI and the standalone app keep every fallback.
+    let standalone =
+        murmur::config::resolve_for(false, &vars, Some(&file), || panic!("not reached")).unwrap();
+    assert_eq!(standalone.key.expose(), "from-env");
+}
