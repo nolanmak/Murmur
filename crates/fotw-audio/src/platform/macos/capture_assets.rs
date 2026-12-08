@@ -43,7 +43,14 @@ impl NativeAssets {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .map_or(Ok(()), |f| Err(f.error()))
+            .map_or(Ok(()), |f| {
+                // Whoever is refused here may not be who failed: dictation
+                // and the recorder share the fence in one process.
+                Err(TapError::Cleanup {
+                    state: f.state,
+                    message: format!("restart the app to capture audio again ({})", f.message),
+                })
+            })
     }
     pub fn mic(device: Device) -> Self {
         Self {
@@ -201,4 +208,31 @@ unsafe extern "C" {
     fn AudioDeviceDestroyIOProcID(device: u32, proc: DeviceIoProcId) -> i32;
     fn AudioHardwareDestroyAggregateDevice(device: u32) -> i32;
     fn AudioHardwareDestroyProcessTap(tap: u32) -> i32;
+}
+
+#[cfg(test)]
+mod fence_tests {
+    use super::*;
+    use crate::CleanupState;
+
+    #[test]
+    fn a_fenced_microphone_says_to_restart_the_app() {
+        let fence = Mutex::new(None);
+        assert!(NativeAssets::check(&fence).is_ok());
+        *fence.lock().unwrap() = Some(Failure {
+            state: CleanupState::Stopped,
+            message: "AudioDeviceDestroyIOProcID -50".into(),
+        });
+        // Dictation and the recorder share this fence in one process
+        // (docs/specs/MURMUR_MERGE.md Q4), so whichever is refused has to be
+        // told what clears it.
+        let refused = NativeAssets::check(&fence).unwrap_err();
+        assert_eq!(refused.cleanup_state(), Some(CleanupState::Stopped));
+        let text = refused.to_string();
+        assert!(
+            text.contains("restart the app to capture audio again"),
+            "{text}"
+        );
+        assert!(text.contains("AudioDeviceDestroyIOProcID -50"), "{text}");
+    }
 }
