@@ -7,7 +7,8 @@ Copyright 2026 The FlyOnTheWall Contributors
 Licensed under the Apache License, Version 2.0.
 
 The reused source components and their upstream snapshot are documented in
-docs/PROVENANCE.md. This repository does not include FlyOnTheWall's app icons,
+docs/dictation/PROVENANCE.md at the repository root. A standalone dictation
+bundle does not include FlyOnTheWall's app icons,
 web interface, database, recordings, credentials, or application bundle.
 
 Model weights are downloaded on demand by scripts/local-whisper.py and are never

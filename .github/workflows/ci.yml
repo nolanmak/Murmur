@@ -164,7 +164,7 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev libssl-dev pkg-config
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets
 
@@ -192,9 +192,54 @@ jobs:
       - uses: dtolnay/rust-toolchain@46817827a5bfabe028bf34e1cce71fd40e2ff697 # 1.95.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev libssl-dev pkg-config
       # The pipeline must be provable with no audio device and no GUI.
       - run: cargo test --workspace
+      # Dictation (crates/murmur, #446): the checks its own repository ran,
+      # kept inside this job so the required check names do not change.
+      - name: Test dictation capture with loopback-only networking
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          fixture_binary="$(
+            cargo test --locked -p murmur --test capture --no-run --message-format=json |
+              python3 -c 'import json, sys
+          for line in sys.stdin:
+              event = json.loads(line)
+              if event.get("reason") == "compiler-artifact" and event["target"]["kind"] == ["test"] and event.get("executable"):
+                  print(event["executable"])'
+          )"
+          test -x "$fixture_binary"
+          fixture_home="$(mktemp -d)"
+          trap 'rm -rf "$fixture_home"' EXIT
+          sudo unshare --net bash -euc '
+            ip link set lo up
+            cd "$1"
+            exec runuser -u "$2" -- env -i HOME="$1" PATH=/usr/bin:/bin \
+              "$3" drains_microphone_through_resampler_and_completes
+          ' bash "$fixture_home" "$(id -un)" "$fixture_binary"
+      - name: Test dictation's synthetic cloud-loss fixture
+        run: cargo test --locked -p murmur --example local_transcribe
+      - name: Check dictation's cleanup corpus
+        run: cargo run --locked -p murmur --example cleanup_eval
+      - name: Check dictation's repository boundaries
+        run: python3 crates/murmur/scripts/check-repo.py
+      - name: Test dictation's X11, local Whisper and Wayland adapters
+        working-directory: crates/murmur
+        run: |
+          python3 -m unittest discover -s tests -p 'test_x11_insertion.py'
+          python3 -m unittest discover -s scripts -p 'test_local_whisper.py'
+          python3 -m unittest discover -s scripts -p 'test_wayland_adapter.py'
+      - name: Test dictation's native vocabulary dialogs and cleanup menu
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --locked -p murmur --example vocabulary_native_qa --example cleanup_menu_qa
+          python3 - <<'PY'
+          import os, subprocess
+          temp = os.environ["RUNNER_TEMP"]
+          subprocess.run(["target/debug/examples/vocabulary_native_qa", os.path.join(temp, "native-vocabulary-fixture")], check=True, timeout=40)
+          subprocess.run(["target/debug/examples/cleanup_menu_qa", os.path.join(temp, "native-cleanup-menu-fixture")], check=True, timeout=20)
+          PY
       # Default builds prove the admission API is absent via a compile-fail
       # doctest; retain synthetic AEC coverage only with explicit opt-in.
       - name: Test experimental AEC hooks without a native backend

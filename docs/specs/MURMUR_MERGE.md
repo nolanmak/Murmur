@@ -125,7 +125,9 @@ does 7.
 4. **Files.**
    - `docs/` moves to `docs/dictation/`, except `docs/issue-map.json` and
      `docs/issues/`, which are deleted along with `scripts/scope.py` that
-     generates them: they mirror a tracker that is being retired.
+     generates them: they mirror a tracker that is being retired. Murmur's
+     `CONTRIBUTING.md` moves there too; its `SECURITY.md` and `.github/`
+     are deleted in favour of this repository's.
    - `scripts/` is already at `crates/murmur/scripts/` after the import.
      `build-speechd.sh` builds the helper from this workspace's
      `helpers/fotw-speechd`, not from a pinned checkout. Tests that read
@@ -138,9 +140,9 @@ does 7.
      `check-repo.py` has its paths updated to the new layout.
    - `LICENSE`, `NOTICE` and `THIRD_PARTY_NOTICES.md` stay in
      `crates/murmur/` (the build script copies them) until stage 5. The root
-     `THIRD_PARTY_NOTICES.md` is regenerated with `just licenses` so it
-     covers Murmur's dependencies, and the root `NOTICE` gains Murmur's
-     attributions. `docs/PROVENANCE.md` becomes
+     `NOTICE` gains a section pointing at them. The root
+     `THIRD_PARTY_NOTICES.md` lists what `fotwd` links, so it is regenerated
+     with `just licenses` in stage 3, when `fotwd` starts linking dictation. `docs/PROVENANCE.md` becomes
      `docs/dictation/PROVENANCE.md`.
    - Source strings that name old script paths (`scripts/build-app.sh`,
      `scripts/local-whisper.py`) get the `crates/murmur/` prefix.
@@ -531,10 +533,13 @@ PR.
    *Tests:* Murmur's whole existing suite passes from `crates/murmur` on
    macOS and Linux inside this repository's `test` job, including the ported
    steps of D5.6; `just tree-dup` shows one `objc2` graph; `cargo deny check`
-   passes; a test fails if any `nolanmak/Murmur` URL or bare old-tracker
-   reference remains under `crates/murmur/` or `docs/dictation/`.
-   *Exit:* `git log -- crates/murmur` on `main` shows commits older than the
-   import; no issue here was left closed by the import;
+   passes; a test fails if any `nolanmak/Murmur` issue or pull-request URL, or
+   any `Murmur #N` reference, remains under `crates/murmur/` or
+   `docs/dictation/`. (A bare `#N` there now means this repository, so the
+   test cannot and does not flag those.)
+   *Exit:* old Murmur's last commit is an ancestor of `main`
+   (`git merge-base --is-ancestor`), and `git blame` on a file under
+   `crates/murmur` names pre-import commits; no issue here was left closed by the import;
    `crates/murmur/scripts/build-app.sh` produces a working standalone
    Murmur.app (old identity) from the new location, so the owner keeps
    dictation through stage 4; the old repository is renamed, with its

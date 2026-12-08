@@ -36,3 +36,14 @@ crates/fotw-stt/src/vocabulary.rs is adapted from Murmur src/vocabulary.rs
 and src/language.rs at revision 9c6723f07e6996dd0aeca87919211cc5519cc7cc.
 Copyright 2026 The Murmur Contributors. Licensed under Apache-2.0.
 Filesystem persistence and native editing remain in Murmur.
+
+Dictation (crates/murmur)
+-------------------------
+
+crates/murmur is the Murmur dictation project, imported into this repository
+with its history (#446). Copyright 2026 The Murmur Contributors. Licensed
+under Apache-2.0. Its own notices stay with it: crates/murmur/NOTICE lists
+the speech models it can download on request and their licenses, and
+crates/murmur/THIRD_PARTY_NOTICES.md covers what a standalone dictation
+bundle links. docs/dictation/PROVENANCE.md records which of its sources were
+adapted from this project.

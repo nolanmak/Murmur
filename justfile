@@ -44,6 +44,11 @@ test:
     CARGO_BUILD_JOBS={{jobs}} cargo test -p fotwd --test live_aec_session --features experimental-aec
     node --test crates/fotw-web/tests/ui/*.cjs
     python3 -m unittest discover -s tools/speech-eval/tests
+    python3 crates/murmur/scripts/check-repo.py
+    cd crates/murmur && python3 -m unittest discover -s tests -p 'test_x11_insertion.py'
+    cd crates/murmur && python3 -m unittest discover -s scripts -p 'test_local_whisper.py'
+    cd crates/murmur && python3 -m unittest discover -s scripts -p 'test_wayland_adapter.py'
+    CARGO_BUILD_JOBS={{jobs}} cargo test --locked -p murmur --example local_transcribe
     CARGO_BUILD_JOBS={{jobs}} cargo test --locked -p fotw-stt --example local_whisper_smoke
     if [[ "$(uname -s)" == Darwin ]]; then env -u FOTW_FLUIDAUDIO_SOURCE swift run --package-path tools/speech-eval/parakeet -j {{jobs}} parakeet-protocol-check; fi
     if [[ "$(uname -s)" == Darwin ]]; then just speechd-check; fi
