@@ -6318,9 +6318,9 @@ Used by:
 - ryu 1.0.23
 - saphyr-parser 0.0.11
 - saphyr 0.0.11
-- serde 1.0.229
-- serde_core 1.0.229
-- serde_derive 1.0.229
+- serde 1.0.230
+- serde_core 1.0.230
+- serde_derive 1.0.230
 - serde_json 1.0.157
 - serde_path_to_error 0.1.20
 - serde_urlencoded 0.7.1
