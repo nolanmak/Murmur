@@ -1803,10 +1803,13 @@ async fn engine_command(args: &[String]) -> ExitCode {
                     eprintln!("usage: fotwd engine local [--model MODEL]");
                     return ExitCode::FAILURE;
                 };
-                if flag != "--model"
-                    || !fotwd::local_summary::catalog::Catalog::bundled()
-                        .is_ok_and(|catalog| catalog.model(id).is_some())
-                {
+                #[cfg(unix)]
+                let known = fotwd::local_summary::catalog::Catalog::bundled()
+                    .is_ok_and(|catalog| catalog.model(id).is_some());
+                // The local summary runtime is Unix-only, so no model can be chosen here.
+                #[cfg(not(unix))]
+                let known = false;
+                if flag != "--model" || !known {
                     eprintln!("fotwd: choose an exact model ID from the bundled catalog");
                     return ExitCode::FAILURE;
                 }

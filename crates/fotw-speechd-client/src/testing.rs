@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
-/// `target/<profile>/fotw-speechd-fake`, up to date with its source.
+/// `target/<profile>/fotw-speechd-fake[.exe]`, up to date with its source.
 ///
 /// Cargo builds a dependency's binaries only for that crate's own tests, so a
 /// test elsewhere finds whatever fake an earlier build left behind, which can
@@ -54,7 +54,8 @@ pub fn fake_helper() -> PathBuf {
         }
         let status = build.status().expect("run cargo");
         assert!(status.success(), "could not build fotw-speechd-fake");
-        let path = profile_dir.join("fotw-speechd-fake");
+        // `.exe` on Windows, nothing elsewhere: cargo names binaries that way.
+        let path = profile_dir.join(format!("fotw-speechd-fake{}", std::env::consts::EXE_SUFFIX));
         assert!(path.is_file(), "no fake helper at {}", path.display());
         path
     })

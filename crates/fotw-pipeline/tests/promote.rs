@@ -438,6 +438,10 @@ fn a_crash_after_the_encode_leaves_the_session_intact_and_the_retry_does_not_re_
     assert!(!dir.exists());
 }
 
+// Unix only: the failure is induced by making the media directory mode
+// 0555. Windows has no such bit for directories (the read-only attribute
+// does not stop file creation), so there it never fails.
+#[cfg(unix)]
 #[test]
 fn a_failed_publish_never_leaves_a_half_written_opus_wearing_the_final_name() {
     let root = tmpdir("crash-mid-publish");

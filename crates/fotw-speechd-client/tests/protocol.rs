@@ -717,6 +717,9 @@ async fn try_send_audio_reports_backpressure_instead_of_blocking() {
 /// it was written (a fixed latency, not one per chunk that could pile up), in
 /// a wrapper process that exits as soon as the fake does: the client sees the
 /// exit before it has read what the helper wrote just before dying.
+///
+/// Unix only: the relay is a `/bin/sh` script around a FIFO and `python3`.
+#[cfg(unix)]
 fn behind_a_slow_relay(extra: &[&str]) -> Option<SpeechdConfig> {
     let (fake, true) = helper() else { return None };
     let script = r#"f="$(mktemp -u)"; mkfifo "$f"
@@ -749,6 +752,7 @@ while True:
     Some(config)
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn frames_written_before_the_helper_exits_are_read_before_it_is_declared_dead() {
     let Some(config) = behind_a_slow_relay(&[]) else {
@@ -782,6 +786,9 @@ async fn frames_written_before_the_helper_exits_are_read_before_it_is_declared_d
 }
 
 /// Fake helpers still running whose command line contains `tag`.
+///
+/// Unix only: it counts them with `pgrep -f`.
+#[cfg(unix)]
 fn fakes_running(tag: &str) -> usize {
     let out = Command::new("pgrep")
         .args(["-f", tag])
@@ -790,6 +797,8 @@ fn fakes_running(tag: &str) -> usize {
     String::from_utf8_lossy(&out.stdout).lines().count()
 }
 
+// Unix only because `fakes_running` is; the property it checks is not.
+#[cfg(unix)]
 #[tokio::test]
 async fn shutdown_during_a_slow_restart_returns_at_once_and_leaves_no_helper() {
     // A crash starts a background restart, whose replayed load takes 30 s.

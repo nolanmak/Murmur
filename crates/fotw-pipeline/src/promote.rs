@@ -223,10 +223,16 @@ fn io(what: &'static str, path: impl Into<PathBuf>) -> impl FnOnce(std::io::Erro
 #[must_use]
 pub fn media_rel_dir(started_at_ms: u64, meeting_id: &str) -> PathBuf {
     let (y, m, _) = civil_from_ms(started_at_ms);
-    PathBuf::from(MEDIA_DIR)
+    // The manifest claim and recordings.rel_path use forward slashes.
+    // Windows accepts them in filesystem paths too.
+    #[cfg(windows)]
+    let path = PathBuf::from(format!("{MEDIA_DIR}/{y:04}/{m:02}/{meeting_id}"));
+    #[cfg(not(windows))]
+    let path = PathBuf::from(MEDIA_DIR)
         .join(format!("{y:04}"))
         .join(format!("{m:02}"))
-        .join(meeting_id)
+        .join(meeting_id);
+    path
 }
 
 /// Record which meeting this session became, and where its audio will live.

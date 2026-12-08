@@ -5,11 +5,18 @@
 //! attachments; then call `gws` once through [`crate::release::send_share`];
 //! then record the result in one conditional transaction.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 
-use fotw_store::{Db, NewShare, ShareBegin, ShareIncluded, ShareOutcome, ShareRow, ShareState};
+use fotw_store::{Db, ShareIncluded, ShareOutcome, ShareState};
+#[cfg(unix)]
+use fotw_store::{NewShare, ShareBegin, ShareRow};
 
-use crate::release::{MailConfig, MailError, MailMessage, MailRunner};
+#[cfg(unix)]
+use crate::release::MailMessage;
+use crate::release::{MailConfig, MailError, MailRunner};
+#[cfg(unix)]
 use crate::share::content::{self, Attachment, MAX_ATTACHMENT_BYTES, MAX_BODY_BYTES};
 
 /// The directory under the data root that holds attachment temp files.
@@ -127,6 +134,7 @@ pub fn clean_recipients(to: &[String]) -> Result<Vec<String>, Refusal> {
     Ok(out)
 }
 
+#[cfg(unix)]
 fn uuid_shaped(t: &str) -> bool {
     let b = t.as_bytes();
     b.len() == 36
@@ -169,6 +177,7 @@ pub fn dry_run(db: &Db, to: &[String], sender: &str) -> Result<Checked, Refusal>
 }
 
 /// Everything a validated send needs, assembled before any row exists.
+#[cfg(unix)]
 #[derive(Debug)]
 struct Prepared {
     recipients: Vec<String>,
@@ -177,6 +186,7 @@ struct Prepared {
     included: ShareIncluded,
 }
 
+#[cfg(unix)]
 fn prepare(db: &mut Db, meeting_id: &str, req: &ShareRequest) -> Result<Prepared, Refusal> {
     if !uuid_shaped(&req.client_token) {
         return Err(Refusal::BadToken);
@@ -236,6 +246,7 @@ pub enum SendResult {
     },
 }
 
+#[cfg(unix)]
 fn recorded(row: &ShareRow, duplicate: bool) -> SendResult {
     SendResult::Recorded {
         share_id: row.id.clone(),
@@ -264,6 +275,7 @@ pub fn outcome_of(result: &Result<Option<String>, MailError>) -> ShareOutcome {
 /// Send one Share. `sender` resolves the From address and is called only
 /// after every check passed (it runs `gws`), so a refused request costs
 /// nothing.
+#[cfg(unix)]
 pub fn send(
     db: &mut Db,
     runner: &dyn MailRunner,
@@ -340,6 +352,21 @@ pub fn send(
     finished(&share_id, &outcome)
 }
 
+/// Refuse Share on Windows before resolving the sender or writing attachments.
+#[cfg(windows)]
+pub fn send(
+    _: &mut Db,
+    _: &dyn MailRunner,
+    _: &MailConfig,
+    _: &Path,
+    _: &str,
+    _: &ShareRequest,
+    _: &mut dyn FnMut() -> Result<String, String>,
+) -> SendResult {
+    SendResult::SenderUnavailable("share_email_unsupported_on_windows".into())
+}
+
+#[cfg(unix)]
 fn finished(share_id: &str, outcome: &ShareOutcome) -> SendResult {
     let (state, error_code) = match outcome {
         ShareOutcome::Sent { .. } => (ShareState::Sent, None),
@@ -354,6 +381,7 @@ fn finished(share_id: &str, outcome: &ShareOutcome) -> SendResult {
     }
 }
 
+#[cfg(unix)]
 fn write_attachments(dir: &Path, attachments: &[Attachment]) -> Result<Vec<PathBuf>, ()> {
     use std::io::Write;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -393,11 +421,18 @@ pub fn startup_sweep(db: &mut Db, data_root: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    use crate::release::MailMessage;
     use crate::release::SendPermit;
+    #[cfg(windows)]
+    use fotw_store::NewShare;
     use fotw_store::{DbKey, NewMeeting, NewSegment};
+    use std::path::PathBuf;
+    #[cfg(unix)]
     use std::sync::Mutex;
 
     /// From, To, subject, body, and each file's name, text and mode.
+    #[cfg(unix)]
     type Captured = (
         String,
         Vec<String>,
@@ -406,12 +441,14 @@ mod tests {
         Vec<(String, String, u32)>,
     );
 
+    #[cfg(unix)]
     #[derive(Default)]
     struct FakeGws {
         sent: Mutex<Vec<Captured>>,
         answer: Mutex<Option<Result<Option<String>, MailError>>>,
     }
 
+    #[cfg(unix)]
     impl MailRunner for FakeGws {
         fn send(
             &self,
@@ -491,6 +528,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn go(
         db: &mut Db,
         gws: &FakeGws,
@@ -505,6 +543,7 @@ mod tests {
         })
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_send_reaches_gws_once_and_records_sent() {
         let (mut db, id, root) = setup("happy");
@@ -555,6 +594,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_double_click_sends_once() {
         let (mut db, id, root) = setup("double");
@@ -578,6 +618,7 @@ mod tests {
         assert_eq!(calls, 1, "the sender check is not re-run for a repeat");
     }
 
+    #[cfg(unix)]
     #[test]
     fn refusals_write_nothing_and_never_run_gws() {
         let (mut db, id, root) = setup("refuse");
@@ -634,6 +675,7 @@ mod tests {
         assert_eq!(calls, 0, "no gws profile call for a refused request");
     }
 
+    #[cfg(unix)]
     #[test]
     fn transport_errors_map_to_failed_or_unknown() {
         for (err, state) in [
@@ -677,6 +719,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn two_attachments_go_as_two_files() {
         let (mut db, id, root) = setup("two");
@@ -705,6 +748,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_dry_run_flags_new_and_external_recipients_and_writes_nothing() {
         let (mut db, id, root) = setup("dry");
@@ -738,6 +782,52 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_refuses_share_before_sender_lookup_or_attachment_writes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        struct UnexpectedMail;
+        impl MailRunner for UnexpectedMail {
+            fn send(
+                &self,
+                _: SendPermit,
+                _: &MailConfig,
+                _: &MailMessage<'_>,
+            ) -> Result<Option<String>, MailError> {
+                panic!("Share must never invoke the mail runner on Windows");
+            }
+
+            fn profile_address(&self, _: &MailConfig) -> Result<String, MailError> {
+                panic!("Share must never check the mail profile on Windows");
+            }
+        }
+
+        let root = tempfile::tempdir()?;
+        let mut db = Db::open_in_memory(&DbKey::from_bytes([13; 32]))?;
+        let id = db.meetings().create(NewMeeting::new("dev", "UTC"))?;
+        let config = MailConfig::default();
+        for transcript in [false, true] {
+            let req = request(&["recipient@example.com"], (true, transcript, false));
+            assert_eq!(
+                send(
+                    &mut db,
+                    &UnexpectedMail,
+                    &config,
+                    root.path(),
+                    &id,
+                    &req,
+                    &mut || {
+                        panic!("Share must never resolve the sender on Windows");
+                    }
+                ),
+                SendResult::SenderUnavailable("share_email_unsupported_on_windows".into())
+            );
+        }
+        assert!(db.meeting_shares(&id)?.is_empty());
+        assert!(!root.path().join(TEMP_DIR).exists());
+        Ok(())
+    }
+
     #[test]
     fn the_sweep_marks_interrupted_sends_unknown_and_clears_temp_files() {
         let (mut db, id, root) = setup("sweep");
@@ -763,6 +853,7 @@ mod tests {
         assert!(!root.join(TEMP_DIR).exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_sender_failure_records_nothing() {
         let (mut db, id, root) = setup("sender");

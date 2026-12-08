@@ -311,15 +311,15 @@ impl CoverageJournal {
             .create_new(true)
             .open(&path)?;
         let mut journal = Self::from_header(Some(owner), file, path, audio, header);
-        let initialized = journal
-            .append(&Entry::Opened {
-                header: Box::new(journal.header.clone()),
-            })
-            .and_then(|()| {
-                #[cfg(unix)]
-                File::open(dir)?.sync_all()?;
-                Ok(())
-            });
+        let initialized = journal.append(&Entry::Opened {
+            header: Box::new(journal.header.clone()),
+        });
+        // The directory fsync is Unix-only; elsewhere there is nothing to chain.
+        #[cfg(unix)]
+        let initialized = initialized.and_then(|()| {
+            File::open(dir)?.sync_all()?;
+            Ok(())
+        });
         if let Err(error) = initialized {
             let path = journal.path.clone();
             drop(journal);
