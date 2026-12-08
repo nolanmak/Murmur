@@ -15,43 +15,29 @@ fn fake_helper() -> PathBuf {
     static FAKE: OnceLock<PathBuf> = OnceLock::new();
     FAKE.get_or_init(|| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let lock = std::fs::read_to_string(root.join("Cargo.lock")).unwrap();
-        // fotw-speechd-client's pinned revision, from the lockfile.
-        let block = lock
-            .split("[[package]]")
-            .find(|b| b.contains("name = \"fotw-speechd-client\""))
-            .expect("fotw-speechd-client is locked");
-        let rev = block
-            .split('#')
-            .nth(1)
-            .and_then(|r| r.split('"').next())
-            .expect("a git revision")
-            .to_owned();
-        let home = std::env::var_os("CARGO_HOME").map_or_else(
-            || PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cargo"),
-            PathBuf::from,
-        );
-        let source = std::fs::read_dir(home.join("git/checkouts"))
-            .unwrap()
-            .filter_map(Result::ok)
-            .map(|repo| {
-                repo.path()
-                    .join(&rev[..7])
-                    .join("crates/fotw-speechd-client/src/bin/fotw-speechd-fake.rs")
-            })
-            .find(|p| p.is_file())
-            .expect("Cargo's checkout of the pinned FlyOnTheWall revision");
+        // The fake helper lives beside this crate in the workspace.
+        let client = root.join("../fotw-speechd-client");
+        let source = client.join("src/bin/fotw-speechd-fake.rs");
+        assert!(source.is_file(), "the workspace's fake speech helper");
         let target = std::env::var_os("CARGO_TARGET_DIR")
             .map_or_else(|| root.join("target"), |dir| root.join(dir))
             .join("streaming-fake");
         std::fs::create_dir_all(&target).unwrap();
         // Exercise a helper that explicitly closes immediately after the error.
-        let fake = std::fs::read_to_string(source).unwrap();
+        let fake = std::fs::read_to_string(&source).unwrap();
         let failure = r#"message: "fake-dictation was told to fail".to_owned(),
                     fatal: false,
                     supported: Vec::new(),
                 });"#;
         assert_eq!(fake.matches(failure).count(), 1);
+        // The fake's submodules sit in `fake/` beside it; the patched copy
+        // needs them at the same relative path.
+        let modules = source.with_file_name("fake");
+        let copied = target.join("fake");
+        std::fs::create_dir_all(&copied).unwrap();
+        for entry in std::fs::read_dir(&modules).unwrap().filter_map(Result::ok) {
+            std::fs::copy(entry.path(), copied.join(entry.file_name())).unwrap();
+        }
         let source = target.join("fotw-speechd-fake.rs");
         std::fs::write(
             &source,
@@ -69,11 +55,11 @@ fn fake_helper() -> PathBuf {
         std::fs::write(
             target.join("Cargo.toml"),
             format!(
-                "[package]\nname = \"streaming-fake\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n[workspace]\n\n[dependencies]\nfotw-speechd-client = {{ git = \"https://github.com/nolanmak/FlyOnTheWall\", rev = \"{rev}\" }}\nserde_json = \"1\"\n\n[[bin]]\nname = \"fotw-speechd-fake\"\npath = {source:?}\n"
+                "[package]\nname = \"streaming-fake\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n[workspace]\n\n[dependencies]\nfotw-speechd-client = {{ path = {client:?} }}\nserde_json = \"1\"\n\n[[bin]]\nname = \"fotw-speechd-fake\"\npath = {source:?}\n"
             ),
         )
         .unwrap();
-        std::fs::copy(root.join("Cargo.lock"), target.join("Cargo.lock")).unwrap();
+        std::fs::copy(root.join("../../Cargo.lock"), target.join("Cargo.lock")).unwrap();
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         let status = std::process::Command::new(cargo)
             .args(["build", "--offline", "--quiet", "--bin", "fotw-speechd-fake"])

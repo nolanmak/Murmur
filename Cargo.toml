@@ -13,6 +13,7 @@ members = [
   "crates/fotw-shell",
   "crates/fotwd",
   "crates/fotw",
+  "crates/murmur",
 ]
 
 [workspace.package]

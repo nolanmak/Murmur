@@ -1,3 +1,0 @@
-# Audit the consumer's lockfile independently of the shared-core producer.
-[advisories]
-yanked = "deny"
