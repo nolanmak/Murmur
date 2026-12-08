@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 pub enum Provider {
     #[default]
     Deepgram,
-    /// Parakeet Unified through the bundled fotw-speechd helper (#101).
+    /// Parakeet Unified through the bundled fotw-speechd helper (nolanmak/murmur-deprecated#101).
     LocalParakeet,
     LocalWhisper,
     /// Deepgram with Local Whisper as the backup. The name predates Parakeet
@@ -14,7 +14,7 @@ pub enum Provider {
     #[serde(rename = "deepgram-then-local")]
     DeepgramThenWhisper,
     DeepgramThenParakeet,
-    /// Nemotron 3.5 streaming through the bundled fotw-speechd helper (#100),
+    /// Nemotron 3.5 streaming through the bundled fotw-speechd helper (nolanmak/murmur-deprecated#100),
     /// falling back to the default local engine. Never cloud.
     LocalStreaming,
 }
@@ -277,7 +277,7 @@ impl Selection {
     }
 }
 
-/// Whether the managed Whisper runtime (`scripts/local-whisper.py --app
+/// Whether the managed Whisper runtime (`crates/murmur/scripts/local-whisper.py --app
 /// murmur`) has a selected model beside this settings file:
 /// `<Application Support>/Murmur/speech.json` and
 /// `<Application Support>/murmur/local-whisper/model.bin`.

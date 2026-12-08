@@ -14,6 +14,6 @@ Run `cargo test --locked --lib stereo_conversion_preserves` and the full workspa
 suite. Tests use synthetic PCM and open no microphone or provider connection.
 
 This prepares Murmur for actual multichannel format reporting in FlyOnTheWall
-PR #139. The shared producer revision is deliberately unchanged in this increment;
+PR nolanmak/murmur-deprecated#139. The shared producer revision is deliberately unchanged in this increment;
 upgrade it in a separate compatibility-verified change after that backend merges.
 Physical USB/Bluetooth route and format changes remain acceptance gates.

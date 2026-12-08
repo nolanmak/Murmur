@@ -1,4 +1,4 @@
-//! A document's readable text for an audiobook (#123). Plain text is read
+//! A document's readable text for an audiobook (nolanmak/murmur-deprecated#123). Plain text is read
 //! as is, Markdown loses its syntax, and rich formats go through macOS
 //! `textutil`. Everything else, PDF included, is refused.
 use super::{speech, synth::Run};

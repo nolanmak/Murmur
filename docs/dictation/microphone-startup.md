@@ -4,7 +4,7 @@ Murmur cancels interrupted dictation and can check whether the default input is
 available again. Recovery never resumes recording or inserts an old transcript.
 Start a new dictation deliberately after the microphone becomes available.
 Physical USB/Bluetooth, sleep/wake and next-field acceptance remain pending in
-[#61](https://github.com/nolanmak/Murmur/issues/61) and [native QA](QA.md).
+[#61](https://github.com/nolanmak/murmur-deprecated/issues/61) and [native QA](QA.md).
 
 ## Bounded startup and teardown
 

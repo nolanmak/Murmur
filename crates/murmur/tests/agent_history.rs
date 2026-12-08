@@ -1,4 +1,4 @@
-//! #112: bounded, read-only native history previews. Synthetic JSONL only.
+//! nolanmak/murmur-deprecated#112: bounded, read-only native history previews. Synthetic JSONL only.
 use murmur::agent::{
     Agent,
     history::{self, Message},

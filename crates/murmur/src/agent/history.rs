@@ -1,4 +1,4 @@
-//! Read-only previews of native Codex/Claude histories (#112). Bounded to
+//! Read-only previews of native Codex/Claude histories (nolanmak/murmur-deprecated#112). Bounded to
 //! the last 1 MB and 40 messages; never writes or follows symlinks.
 use super::Agent;
 use serde::Serialize;

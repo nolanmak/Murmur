@@ -99,7 +99,7 @@ fn render_audiobook(args: &[String]) -> Result<std::path::PathBuf, String> {
     Ok(out)
 }
 
-/// All of piped text, however long (#123).
+/// All of piped text, however long (nolanmak/murmur-deprecated#123).
 pub fn read_text(mut input: impl Read) -> Option<String> {
     let mut text = String::new();
     input.read_to_string(&mut text).ok()?;

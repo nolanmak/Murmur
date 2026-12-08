@@ -90,7 +90,7 @@ fallbacks and elapsed time without logging transcript content. The agent did not
 run provider mode. Passing the deterministic validator is not proof of general
 semantic fidelity or real-model quality; a provider that returns unchanged text
 can be faithful while offering no cleanup utility. Real-model meaning preservation
-and total release-to-paste latency remain unverified release gates in issue #8.
+and total release-to-paste latency remain unverified release gates in issue nolanmak/murmur-deprecated#8.
 Cleanup stays off by default.
 
 Actual tests first exposed calls while disabled/offline, unbounded waiting,

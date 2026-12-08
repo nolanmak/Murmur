@@ -1,4 +1,4 @@
-//! Text to one audiobook file (#123): each chunk is synthesized to PCM and
+//! Text to one audiobook file (nolanmak/murmur-deprecated#123): each chunk is synthesized to PCM and
 //! appended to a temp WAV, which `afconvert` encodes as AAC in an .m4a.
 //! The book appears at its path only when complete; a failed render
 //! leaves nothing behind.

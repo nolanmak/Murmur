@@ -1,4 +1,4 @@
-//! Spoken replies (#112): Deepgram Aura through Murmur's existing Deepgram
+//! Spoken replies (nolanmak/murmur-deprecated#112): Deepgram Aura through Murmur's existing Deepgram
 //! credential, or the offline macOS voice. Text is never logged.
 use fotw_secrets::SecretString;
 use serde::{Deserialize, Serialize};
@@ -137,7 +137,7 @@ pub fn speed(value: f64) -> Result<f32, String> {
 
 /// Splits at sentence ends (then whitespace, then inside overlong words) so
 /// no part exceeds `max` chars, packing short pieces together. One pass,
-/// linear in the text, since text length is uncapped (#123).
+/// linear in the text, since text length is uncapped (nolanmak/murmur-deprecated#123).
 pub fn chunks(text: &str, max: usize) -> Vec<String> {
     let mut packer = Packer {
         out: Vec::new(),
@@ -455,7 +455,7 @@ pub(crate) fn path_arg(path: &Path) -> String {
 }
 
 /// Runs the player as a child process. `stop` ends current playback; used
-/// when a new dictation starts while a reply is still being spoken (#114).
+/// when a new dictation starts while a reply is still being spoken (nolanmak/murmur-deprecated#114).
 #[derive(Clone, Default)]
 pub struct Playback {
     child: std::sync::Arc<std::sync::Mutex<Option<std::process::Child>>>,

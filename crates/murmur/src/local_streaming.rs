@@ -1,4 +1,4 @@
-//! Local streaming dictation (#100): Nemotron 3.5 through the shared
+//! Local streaming dictation (nolanmak/murmur-deprecated#100): Nemotron 3.5 through the shared
 //! `fotw-speechd` helper, so words appear while Control is held.
 //!
 //! Murmur sends the microphone's 16 kHz PCM to one `nemotron-3.5` stream as
@@ -504,7 +504,7 @@ async fn drain(
     StreamFailure { reason, pcm }
 }
 
-/// Typed text is one line (#98).
+/// Typed text is one line (nolanmak/murmur-deprecated#98).
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -524,7 +524,7 @@ struct Inner {
 }
 
 impl SpeechdBackend {
-    /// The app's helper, shared with Local Parakeet (#101).
+    /// The app's helper, shared with Local Parakeet (nolanmak/murmur-deprecated#101).
     pub fn from_environment() -> Self {
         Self::with_helper(crate::speechd::Helper::shared(), ENGINE)
     }

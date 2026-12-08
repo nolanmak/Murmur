@@ -18,7 +18,7 @@ Keychain credentials and Offline-all policy do that work.
   Control. Control+Option with another key stays a shortcut.
 - **`murmur mcp`** gives agents the tools Agentflow published: `speak`,
   `current_time` and `session_history`, plus `stop_speaking` and
-  `audiobook` (#123).
+  `audiobook` (nolanmak/murmur-deprecated#123).
 - **`speak` takes text of any length and returns at once.** Replies queue
   and play in order without overlapping; `stop_speaking` ends the current
   one and drops the rest. Speech stops when the agent client disconnects.
@@ -68,7 +68,7 @@ holds about 24 hours of audio; longer documents must be split.
 
 ## History
 
-A first version (#117–#121) ran Codex/Claude in Murmur-owned terminals and
+A first version (nolanmak/murmur-deprecated#117–nolanmak/murmur-deprecated#121) ran Codex/Claude in Murmur-owned terminals and
 sent dictation to a separate session. It was removed: that session had none
 of the user's context and each turn was slow. Voice now goes to the session
 the user is in.

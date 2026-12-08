@@ -1,4 +1,4 @@
-//! #112: spoken replies. Fake HTTP server and fake player only; no real key,
+//! nolanmak/murmur-deprecated#112: spoken replies. Fake HTTP server and fake player only; no real key,
 //! network or audio device.
 use murmur::agent::speech::{self, Engine, Player, Settings, Voice};
 use std::{
@@ -90,7 +90,7 @@ fn deepgram(base: &str) -> Engine {
 #[test]
 fn text_and_speed_are_validated_before_any_work() {
     assert!(speech::validate_text("   ").is_err());
-    // #123: no total length cap; only empty text is refused.
+    // nolanmak/murmur-deprecated#123: no total length cap; only empty text is refused.
     let long = "word ".repeat(40_000);
     assert_eq!(speech::validate_text(&long).unwrap(), long.trim());
     assert_eq!(speech::validate_text("  hi  ").unwrap(), "hi");
@@ -134,7 +134,7 @@ fn long_text_is_chunked_at_sentence_boundaries_in_order() {
 
 #[test]
 fn chunking_huge_text_stays_linear() {
-    // #123: text is uncapped, so a long unbroken token or run-on must not
+    // nolanmak/murmur-deprecated#123: text is uncapped, so a long unbroken token or run-on must not
     // make chunking quadratic.
     for text in ["x".repeat(4_000_000), "ab ".repeat(1_500_000)] {
         let started = std::time::Instant::now();
@@ -227,7 +227,7 @@ fn system_voice_reads_text_from_a_private_file_at_the_chosen_rate() {
 
 #[test]
 fn the_system_voice_reads_long_text_in_ordered_chunks() {
-    // #123: each `say` stays short, so no single process runs into the
+    // nolanmak/murmur-deprecated#123: each `say` stays short, so no single process runs into the
     // playback deadline and a stop takes effect between chunks.
     let player = FakePlayer::default();
     let text = "This sentence is part of a long document. ".repeat(500);

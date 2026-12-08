@@ -43,7 +43,7 @@ EOF
     identity=-
 fi
 
-# Nested code before the bundle that seals it. The speech helper (#101) gets
+# Nested code before the bundle that seals it. The speech helper (nolanmak/murmur-deprecated#101) gets
 # its own identifier, the hardened runtime and no entitlements: it never opens
 # the microphone, Murmur sends it PCM.
 helper="$stage/Contents/Helpers/fotw-speechd"

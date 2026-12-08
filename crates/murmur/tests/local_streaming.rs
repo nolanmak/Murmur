@@ -1,4 +1,4 @@
-//! Murmur #100: local streaming dictation, against a fake streaming engine.
+//! nolanmak/murmur-deprecated#100: local streaming dictation, against a fake streaming engine.
 //! No model, helper, microphone or network: a scripted [`Backend`] stands in
 //! for `fotw-speechd`, and a fake tap delivers 10 ms frames in real time.
 use fotw_audio::{
@@ -742,7 +742,7 @@ fn murmur_use_streaming_is_a_command_that_switches_to_local_streaming() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_streaming_final_gets_vocabulary_corrections_before_snippets() {
-    // #102 for streaming: the final is corrected like every local engine's
+    // nolanmak/murmur-deprecated#102 for streaming: the final is corrected like every local engine's
     // text, then snippets expand from the corrected text.
     let backend = FakeBackend::new(Script::Speak {
         final_text: "Insert snippet Fluid Audio.".into(),
@@ -780,7 +780,7 @@ async fn the_streaming_final_gets_vocabulary_corrections_before_snippets() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_switch_probe_runs_in_the_saved_language() {
     // "Murmur, use streaming" checks streaming can take the saved dictation
-    // language (#108), not only that it is loaded.
+    // language (nolanmak/murmur-deprecated#108), not only that it is loaded.
     use murmur::engine_command::{Command, Decision, Target, decide};
     let backend = FakeBackend::new(Script::Speak {
         final_text: "unused".into(),

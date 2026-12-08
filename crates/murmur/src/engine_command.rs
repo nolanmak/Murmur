@@ -1,4 +1,4 @@
-//! Spoken engine switching (#96).
+//! Spoken engine switching (nolanmak/murmur-deprecated#96).
 //!
 //! A command is the *whole* utterance: the wake word "Murmur" followed by one
 //! known phrase, ignoring case and punctuation. Anything else, including the
@@ -6,7 +6,7 @@
 //! command is never inserted, and a switch is refused rather than landing on an
 //! engine that cannot transcribe.
 //!
-//! Two local engines exist (#101). "Local" and "backup" mean the default local
+//! Two local engines exist (nolanmak/murmur-deprecated#101). "Local" and "backup" mean the default local
 //! engine (Parakeet on a new install, Whisper for a settings file from before
 //! Parakeet); "Parakeet" and "Whisper" name one, and choosing either makes it
 //! the default.
@@ -23,7 +23,7 @@ pub enum Target {
     Deepgram,
     /// Deepgram with the default local engine as backup.
     Backup,
-    /// Local streaming dictation (#100).
+    /// Local streaming dictation (nolanmak/murmur-deprecated#100).
     Streaming,
 }
 

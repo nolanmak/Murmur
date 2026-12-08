@@ -131,7 +131,7 @@ impl LocalEndpoint {
         })
     }
 }
-/// The local engine for one utterance (#101): the managed Whisper gateway or
+/// The local engine for one utterance (nolanmak/murmur-deprecated#101): the managed Whisper gateway or
 /// Parakeet through the bundled speech helper.
 #[derive(Clone, Debug)]
 pub enum LocalTranscriber {
@@ -338,7 +338,7 @@ pub async fn transcribe(
                     .header("X-Murmur-Instance", &binding.instance_id)
                     .header("X-Murmur-Model", &binding.model_sha256);
             }
-            let mut response=request.send().await.map_err(|e|if e.is_timeout(){"Local inference timed out; no text inserted"}else{"Cannot reach local Whisper engine; start it with scripts/local-whisper.py --app murmur start"})?;
+            let mut response=request.send().await.map_err(|e|if e.is_timeout(){"Local inference timed out; no text inserted"}else{"Cannot reach local Whisper engine; start it with crates/murmur/scripts/local-whisper.py --app murmur start"})?;
             if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
                 let wait = busy
                     .delay(tokio::time::Instant::now(), response.headers())

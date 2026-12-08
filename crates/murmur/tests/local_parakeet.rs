@@ -1,4 +1,4 @@
-//! Murmur #101: Parakeet Unified is the default local engine, Whisper stays
+//! nolanmak/murmur-deprecated#101: Parakeet Unified is the default local engine, Whisper stays
 //! selectable, and both are named by voice.
 use murmur::engine_command::{Decision, decide, parse};
 use murmur::speech::{Provider, Settings};
@@ -569,7 +569,7 @@ fn a_machine_without_saved_settings_keeps_an_installed_whisper_runtime() {
 
 #[tokio::test]
 async fn parakeet_text_is_corrected_from_vocabulary_before_snippets_expand() {
-    // #102's corrections apply to every local engine's text, not only Whisper's.
+    // nolanmak/murmur-deprecated#102's corrections apply to every local engine's text, not only Whisper's.
     let fake = Fake::new();
     *fake.text.lock().unwrap() = "Insert snippet Fluid Audio.".into();
     let control = Arc::new(AtomicU8::new(0));

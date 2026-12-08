@@ -7,7 +7,7 @@ fn main() {
         "run     Launch the macOS menu-bar app (use the .app bundle)"
     };
     let desktop_controls = if cfg!(target_os = "macos") {
-        "\n\nHold Control to dictate; release to insert; Esc cancels.\nRun scripts/build-app.sh and launch the resulting .app for capture."
+        "\n\nHold Control to dictate; release to insert; Esc cancels.\nRun crates/murmur/scripts/build-app.sh and launch the resulting .app for capture."
     } else {
         ""
     };
@@ -267,7 +267,7 @@ fn doctor() -> Result<(), String> {
         }
         murmur::speech::Provider::LocalWhisper => {
             println!(
-                "Local Whisper at {}. No cloud credentials required. Use scripts/local-whisper.py --app murmur status for engine readiness.",
+                "Local Whisper at {}. No cloud credentials required. Use crates/murmur/scripts/local-whisper.py --app murmur status for engine readiness.",
                 settings.local_endpoint
             );
             Ok(())

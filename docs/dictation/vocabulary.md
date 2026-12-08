@@ -1,4 +1,4 @@
-# Personal vocabulary, language and snippets (#9)
+# Personal vocabulary, language and snippets (nolanmak/murmur-deprecated#9)
 
 Murmur reads `~/Library/Application Support/Murmur/vocabulary.json` once before
 each utterance, before credentials or microphone startup. Changes apply to the
@@ -35,7 +35,7 @@ counts, the selected language and capability limitations without printing hints 
 }
 ```
 
-`corrections` is optional (#102); profiles without it load unchanged and export
+`corrections` is optional (nolanmak/murmur-deprecated#102); profiles without it load unchanged and export
 without it. `replacement` defaults to `word`, and `matching_threshold` (0.70–0.95,
 default 0.85) uses Muesli's name and range.
 
@@ -49,7 +49,7 @@ to reproduce Deepgram's tokenizer. Empty/untrimmed/control-containing or
 case-insensitive duplicate hints are refused.
 
 Local engines (Parakeet and Whisper) do not implement Nova-3 keyterms. They receive no hints and never
-contacts a hosted model to repair them. Instead (#102), local-engine text is
+contacts a hosted model to repair them. Instead (nolanmak/murmur-deprecated#102), local-engine text is
 corrected after recognition by the shared `fotw-stt` vocabulary matcher, a port
 of Muesli's custom-word matcher. Its targets are each correction and each
 recognition hint. A case- and accent-insensitive exact match, or a near miss
@@ -65,12 +65,12 @@ Parakeet: N vocabulary corrections available" (or "Local Whisper: …").
 Deterministic snippets still apply to the winning local transcript afterwards.
 See FlyOnTheWall `docs/VOCABULARY.md` for the exact rules.
 
-On the #118 synthetic technical-term clips with whisper large-v3-turbo, local
+On the nolanmak/murmur-deprecated#118 synthetic technical-term clips with whisper large-v3-turbo, local
 term recall rose from 10/14 to 13/14 with those terms as hints, and WER fell
 from 15.4% to 11.1%; 42 LibriSpeech clips were unchanged. Split words join
 only when at least one is uncommon, so "Fly on the Wall" stays prose unless a
 `fly on the wall` correction is added. A 200-entry profile
-adds well under 1 ms per utterance at p95 (nolanmak/FlyOnTheWall#256).
+adds well under 1 ms per utterance at p95 (nolanmak/#256).
 
 Say a complete utterance such as **"insert snippet sign off"** to expand a
 snippet. Matching ignores case and surrounding whitespace and allows one final
@@ -104,12 +104,12 @@ cargo test --locked --test vocabulary --test streaming --test fallback --test ca
 
 All test audio/text and credentials are synthetic.
 
-This is partial delivery of #9. Explicit language selection and client-side
+This is partial delivery of nolanmak/murmur-deprecated#9. Explicit language selection and client-side
 preflight/binding and the managed language adapter are implemented below.
 The native language menu and guarded vocabulary forms are implemented and checked
-with owned AppKit fixtures. Local term recall is measured above (#102); physical
+with owned AppKit fixtures. Local term recall is measured above (nolanmak/murmur-deprecated#102); physical
 IME interaction and full signed-app dictation/insertion acceptance remain open. Do not claim recognition-quality
-improvement from transport tests. Optional AI cleanup (#8) is separate and has
+improvement from transport tests. Optional AI cleanup (nolanmak/murmur-deprecated#8) is separate and has
 not been enabled by this change.
 
 ## Explicit language selection

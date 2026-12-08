@@ -1,7 +1,7 @@
 //! Automatic recovery from microphone ownership Murmur cannot clear itself.
 //!
 //! An unconfirmed Stop or failed cleanup keeps the startup lease forever by
-//! design (#74/#75): Murmur cannot prove the native objects are gone, so it
+//! design (nolanmak/murmur-deprecated#74/#75): Murmur cannot prove the native objects are gone, so it
 //! refuses to open another input beside them. A native call blocked inside
 //! coreaudiod holds the lease the same way. Neither can be released in-process
 //! — the capture objects are already dropped, or their owner thread is stuck in

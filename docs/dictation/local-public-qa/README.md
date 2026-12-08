@@ -94,7 +94,7 @@ model suite remains explicit and opt-in.
 
 ## Acceptance still open
 
-This is evidence for part of #60, not completion of #60 or #58. It does not
+This is evidence for part of nolanmak/murmur-deprecated#60, not completion of nolanmak/murmur-deprecated#60 or nolanmak/murmur-deprecated#58. It does not
 validate real microphone input, physical network changes, reconnect after
 release, 120-second real dictation, target-app insertion, TCC, sleep/wake, a truly
 cold model, simultaneous FlyOnTheWall/Murmur usage, or paired Deepgram accuracy.
@@ -153,7 +153,7 @@ new fixture initially failed with `no cancellation was measured`. It now returns
 only cancellation metadata, and the server verifies the complete synthetic WAV
 was sent. A second check refuses to call an already completed silence request
 cancelled. CI runs these asset-free tests alongside the existing cloud-loss
-fixture. This advances the cancellation/recovery evidence for #58/#60; physical
+fixture. This advances the cancellation/recovery evidence for nolanmak/murmur-deprecated#58/#60; physical
 Escape, output insertion, busy-engine UX and broader release gates remain open.
 
 Review follow-up: a forced 100 ms server-read delay reproduced the test ordering

@@ -1,4 +1,4 @@
-//! Murmur #100 acceptance replay: corpus clips through Murmur's real capture
+//! nolanmak/murmur-deprecated#100 acceptance replay: corpus clips through Murmur's real capture
 //! pipeline (`capture::run_provider_with_preparation`) as if spoken into the
 //! microphone, in real time, with the real `fotw-speechd` helper.
 //!

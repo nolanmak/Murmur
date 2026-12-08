@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real-model VAD acceptance suite (Murmur #99). Not part of the offline tests.
+"""Real-model VAD acceptance suite (nolanmak/murmur-deprecated#99). Not part of the offline tests.
 
 Sends every corpus clip through a running managed gateway exactly as Murmur
 does (health preflight, bound instance/model headers, explicit language) and

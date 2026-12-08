@@ -1,4 +1,4 @@
-//! `murmur mcp` (#112, #123): Agentflow's stdio MCP tools on Murmur's speech
+//! `murmur mcp` (nolanmak/murmur-deprecated#112, nolanmak/murmur-deprecated#123): Agentflow's stdio MCP tools on Murmur's speech
 //! stack, plus queued speech and audiobooks.
 use super::{Agent, audiobook, doc_text, history, queue, speech, synth};
 use serde_json::{Value, json};

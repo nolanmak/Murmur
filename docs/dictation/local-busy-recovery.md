@@ -76,5 +76,5 @@ state were removed after both before/after runs.
 
 This is adapter acceptance, not a signed-app microphone, physical Escape,
 focus/insertion, USB/Bluetooth or sleep/wake result. Those laptop gates remain
-open in #58/#60. Existing provider choices, cleanup and capture ownership remain
+open in nolanmak/murmur-deprecated#58/#60. Existing provider choices, cleanup and capture ownership remain
 unchanged.

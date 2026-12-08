@@ -29,7 +29,7 @@ pub enum Look {
     Processing,
     Success,
     Notice,
-    /// A streaming engine's partial text while Control is held (#100).
+    /// A streaming engine's partial text while Control is held (nolanmak/murmur-deprecated#100).
     Live,
 }
 impl Look {

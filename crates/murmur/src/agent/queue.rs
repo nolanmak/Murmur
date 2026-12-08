@@ -1,5 +1,5 @@
 //! Spoken replies play one at a time, in order, without blocking the caller
-//! (#123). `stop` ends the current reply and drops the ones waiting.
+//! (nolanmak/murmur-deprecated#123). `stop` ends the current reply and drops the ones waiting.
 use super::speech::Playback;
 use std::sync::{
     Arc, Condvar, Mutex,

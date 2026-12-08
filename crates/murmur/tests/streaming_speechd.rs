@@ -1,4 +1,4 @@
-//! Murmur #100: the real `SpeechdBackend` and stream loop against
+//! nolanmak/murmur-deprecated#100: the real `SpeechdBackend` and stream loop against
 //! FlyOnTheWall's model-free helper (`fotw-speechd-fake`, `fake-dictation`
 //! engine). No model, Swift, microphone or network: the fake is compiled
 //! offline from the FlyOnTheWall source Cargo already checked out for this

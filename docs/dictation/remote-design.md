@@ -1,6 +1,6 @@
 # RustDesk remote dictation — implementation evidence
 
-Issue: [#13](https://github.com/nolanmak/Murmur/issues/13).
+Issue: [#13](https://github.com/nolanmak/murmur-deprecated/issues/13).
 
 ## Transport investigation
 
@@ -154,10 +154,10 @@ it is not native delivery evidence.
   automatic path only when destination and transport observations are reliable.
 - Resolve local hotkey forwarding for automatic mode. The manual fallback uses
   menu Start/Stop and does not use Control to trigger recording.
-- Complete the macOS and Linux native matrix in #13 using disposable inputs.
+- Complete the macOS and Linux native matrix in nolanmak/murmur-deprecated#13 using disposable inputs.
 - Complete the native fallback checks; receipt remains unobservable and no
   automatic insertion is claimed.
-- Complete [draft PR #14](https://github.com/nolanmak/Murmur/pull/14) after
+- Complete [draft PR nolanmak/murmur-deprecated#14](https://github.com/nolanmak/murmur-deprecated/pull/14) after
   the outstanding checks in the [acceptance audit](remote-acceptance.md).
 
 No end-to-end estimate is revised yet: the transport feasibility gate is open.
@@ -174,4 +174,4 @@ passes afterward; unrelated applications and suffix lookalikes remain rejected.
 This is a plausible cause of the previously blocked selection, not native proof
 that the positive Mac-to-Linux flow now passes. This follow-up was developed on
 Ubuntu 24.04 / GNOME 46 / X11 with RustDesk host 1.4.6. macOS CI builds an app
-artifact for the remaining client-side validation. Issue #13 remains open.
+artifact for the remaining client-side validation. Issue nolanmak/murmur-deprecated#13 remains open.

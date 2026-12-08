@@ -31,7 +31,7 @@ Tests: `python3 -m unittest discover -s scripts -p 'test_local_whisper.py'` (19 
 
 CI timing: the successful-engine fixture allows a 30-second readiness deadline and 60 seconds for each CLI subprocess, accommodating cold macOS runner startup. The deliberate unready-engine case retains its 0.5-second readiness deadline; readiness, process ownership, port collision, and timeout cleanup assertions are unchanged. The process-list token assertion failed before the private-pipe fix and passed afterward.
 
-## Model language metadata (Murmur #9 groundwork)
+## Model language metadata (nolanmak/murmur-deprecated#9 groundwork)
 
 Import and startup validate the fixed 48-byte Whisper GGML header after checksum
 verification. Unsupported magic, truncated headers, unknown vocabulary layouts
@@ -90,10 +90,10 @@ checksum/import, ownership, private-token, redirect and startup cleanup tests
 remain passing. Real-engine English/French smoke evidence and remaining native
 acceptance are recorded in the capability contract document.
 
-## Silero VAD (Murmur #99)
+## Silero VAD (nolanmak/murmur-deprecated#99)
 
 The managed engine starts `whisper-server --vad --vad-model <verified file>
---vad-threshold 0.8`. The threshold is above upstream's 0.5: a sweep on the #247
+--vad-threshold 0.8`. The threshold is above upstream's 0.5: a sweep on the nolanmak/murmur-deprecated#247
 corpus showed 0.5 still passed short music/noise segments that Whisper turned
 into text such as "Thank you.", while 0.8 dropped them and kept speech mixed
 with music at 10 dB SNR.

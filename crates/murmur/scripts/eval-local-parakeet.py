@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Real-model acceptance suite for Local Parakeet (#101). Not run in CI.
+"""Real-model acceptance suite for Local Parakeet (nolanmak/murmur-deprecated#101). Not run in CI.
 
 Builds examples/parakeet_eval, runs it with the network denied
 (scripts/local-whisper-offline.sb: loopback only), and scores its output
-against the shared corpus manifest (nolanmak/FlyOnTheWall#247 corpus-v2).
+against the shared corpus manifest (nolanmak/#247 corpus-v2).
 
     python3 scripts/eval-local-parakeet.py --helper PATH --models DIR \\
         --corpus DIR [--trials 20] [--raw OUT.jsonl] [--short-set DIR]
@@ -29,7 +29,7 @@ import unicodedata
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Scoring is FlyOnTheWall tools/speech-eval/speech_eval.py
-# ("nfc-casefold-technical-numeric-v2"), the normalization the #118 numbers
+# ("nfc-casefold-technical-numeric-v2"), the normalization the nolanmak/murmur-deprecated#118 numbers
 # used, copied so this script needs no FlyOnTheWall checkout.
 NORMALIZATION = "nfc-casefold-technical-numeric-v2"
 NUMBER = r"(?:[$€£]?[+-]?|[+-]?[$€£]?)\d+(?:[.,]\d+)*(?:%)?"
@@ -194,7 +194,7 @@ def main():
             ns[k]["clips"] > 0 and ns[k]["words"] == 0 for k in ("silence", "noise")),
         "instrumental_music_inserts_0_words": (
             ns["music_instrumental"]["clips"] > 0 and ns["music_instrumental"]["words"] == 0),
-        # Sung vocals are tracked in Murmur #104; reported, not gated here.
+        # Sung vocals are tracked in nolanmak/murmur-deprecated#104; reported, not gated here.
     }
     if short:
         # The gate must pass every short or quiet real utterance. ("empty" in

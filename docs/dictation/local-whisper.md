@@ -40,10 +40,10 @@ keeps exactly the first 120 seconds; late callback samples and synthetic resampl
 drain padding are clipped instead of rejecting the completed recording. Escape, focus validation and generation
 checks reuse the existing delivery protections. Digital silence is skipped
 before inference; this is a conservative amplitude guard, not a speech detector.
-The managed engine runs Silero VAD before Whisper (#99), so background noise,
+The managed engine runs Silero VAD before Whisper (nolanmak/murmur-deprecated#99), so background noise,
 room tone and instrumental music return empty text: Murmur shows "No speech
 detected" and inserts nothing. Sung vocals are still transcribed, because Silero
-treats singing as speech (#104). An external server without VAD can still
+treats singing as speech (nolanmak/murmur-deprecated#104). An external server without VAD can still
 hallucinate text from noise.
 
 Murmur writes neither audio nor transcripts to history or logs. A separately
@@ -55,7 +55,7 @@ continue until its current request completes. No cloud fallback is attempted.
 
 ## Acceptance evidence
 
-Issues: #56 (provider/capture), #57 (managed runtime), #58 (QA).
+Issues: nolanmak/murmur-deprecated#56 (provider/capture), nolanmak/murmur-deprecated#57 (managed runtime), nolanmak/murmur-deprecated#58 (QA).
 
 - TDD red: `cargo test --test local_stt local_selection_never_resolves_cloud_credentials`
   failed with E0599, missing `Settings::capture_provider`; implementation then
@@ -103,7 +103,7 @@ Tests also cover invalid endpoints, unreadable settings, failed repair, preserve
 bytes before selection and a credential resolver that panics if called while
 blocked. Native menu recovery remains a manual UI acceptance check.
 
-## Explicit cloud-to-local fallback (issue #60)
+## Explicit cloud-to-local fallback (issue nolanmak/murmur-deprecated#60)
 
 Use `murmur speech fallback [URL]`, or the Transcription menu's cloud-to-local
 choice. `local` remains strictly local; `deepgram` remains cloud-only. Missing
@@ -139,7 +139,7 @@ filters each failed before the corresponding fix.
 Run `cargo test --offline --locked --test fallback --test capture --test
 streaming --test local_stt` where loopback fixtures can bind. The native
 microphone, keyboard, supported-app insertion and timing checks remain open
-in #58.
+in nolanmak/murmur-deprecated#58.
 
 Historical M4 smoke evidence recorded on the source branch (2026-10-24),
 not rerun as part of this fallback extraction: isolated whisper.cpp 1.9.1 with pinned base.en
@@ -148,4 +148,4 @@ engine and benchmark both launched under `scripts/local-whisper-offline.sb`.
 The existing 20 clean synthetic 10-second fixtures measured 0.599% normalized
 WER and 0.189s warm p95 raw-engine latency (first request 2.508s). Rust build work
 was also running. This is synthetic speech and raw-engine timing, not human
-accuracy, release-to-paste latency, a Nova-3 comparison or a completed #118 gate.
+accuracy, release-to-paste latency, a Nova-3 comparison or a completed nolanmak/murmur-deprecated#118 gate.

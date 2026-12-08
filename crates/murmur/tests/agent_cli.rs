@@ -1,4 +1,4 @@
-//! #112: CLI entry points, through the built binary.
+//! nolanmak/murmur-deprecated#112: CLI entry points, through the built binary.
 use std::{
     io::Write,
     process::{Command, Stdio},
@@ -56,7 +56,7 @@ fn speak_refuses_bad_input_before_playback() {
 
 #[test]
 fn piped_speech_text_is_read_in_full() {
-    // #123: no 64 KB stdin limit.
+    // nolanmak/murmur-deprecated#123: no 64 KB stdin limit.
     let text = "x".repeat(200 * 1024);
     assert_eq!(
         murmur::agent::cli::read_text(std::io::Cursor::new(text.clone())).unwrap(),

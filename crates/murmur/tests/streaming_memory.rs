@@ -1,4 +1,4 @@
-//! Murmur #100 review: with local streaming chosen, Local Parakeet is only a
+//! nolanmak/murmur-deprecated#100 review: with local streaming chosen, Local Parakeet is only a
 //! fallback. When a fallback loads it, it is released again after a quiet
 //! spell, so both 0.6B models (~1.85 GB together) don't stay resident.
 use murmur::local_parakeet::{

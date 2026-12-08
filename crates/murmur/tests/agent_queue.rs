@@ -1,4 +1,4 @@
-//! #123: spoken replies queue behind each other and never block the caller.
+//! nolanmak/murmur-deprecated#123: spoken replies queue behind each other and never block the caller.
 use murmur::agent::queue::Queue;
 use std::{
     sync::{

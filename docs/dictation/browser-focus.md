@@ -18,6 +18,6 @@ only adding requested sleep durations. They open no apps or microphone.
 
 The deadline cannot interrupt a native accessibility IPC call already in progress;
 a result arriving beyond the budget is refused. Current signed-app Chrome/Discord
-first-attempt insertion and native IPC timing remain acceptance gates in #49/#58.
+first-attempt insertion and native IPC timing remain acceptance gates in nolanmak/murmur-deprecated#49/#58.
 This behavior does not establish those gates, and no real browser/Notes profile or
 user field was inspected for these tests.

@@ -28,7 +28,7 @@ committed to this repository:
   5359861c739e955e79d9a303bcbc70fb988958b1). MIT License, Copyright (c) 2022
   OpenAI (https://github.com/openai/whisper).
 
-Local Parakeet (#101) runs these models through the fotw-speechd helper
+Local Parakeet (nolanmak/murmur-deprecated#101) runs these models through the fotw-speechd helper
 (FluidAudio 0.17.3, Apache-2.0). They are downloaded or imported only by the
 explicit install action (Transcription → Install Parakeet model…, or
 `murmur speech install-parakeet`), pinned to a revision with per-file SHA-256,

@@ -1,8 +1,8 @@
-# Local Parakeet (#101)
+# Local Parakeet (nolanmak/murmur-deprecated#101)
 
 Local Parakeet is Murmur's default local engine: Parakeet Unified 0.6B
 (English, int8 Core ML) behind Silero VAD, both run by the shared
-`fotw-speechd` helper from FlyOnTheWall (#243). It is the default local engine
+`fotw-speechd` helper from FlyOnTheWall (nolanmak/murmur-deprecated#243). It is the default local engine
 for new installs and the engine Offline-all uses on them; Local Whisper stays
 selectable and is still needed for languages other than English.
 
@@ -26,8 +26,8 @@ selectable and is still needed for languages other than English.
    corpus), while real speech, even a lone "Thank you.", peaks at 1.0.
    Otherwise the audio from the first speech to the last (Silero's 0.5
    regions), plus 300 ms each side, goes to one Parakeet batch stream.
-4. The final text is joined into **one line** (#98), without Parakeet's
-   `<unk>` markers, corrected from the personal vocabulary (#102, as for
+4. The final text is joined into **one line** (nolanmak/murmur-deprecated#98), without Parakeet's
+   `<unk>` markers, corrected from the personal vocabulary (nolanmak/murmur-deprecated#102, as for
    Whisper), and then goes through the same command, snippet, cleanup, focus
    and generation checks as every engine.
 
@@ -86,8 +86,8 @@ build fails if the helper is missing, carries the microphone entitlement, or
 is not hardened. Without `MURMUR_SPEECHD=1` no Swift is needed and Local
 Parakeet reports that the build lacks the helper.
 
-The pinned revision contains the helper (FlyOnTheWall #253, bundled as in
-#254). `MURMUR_SPEECHD_SOURCE=<FlyOnTheWall checkout>` builds from another
+The pinned revision contains the helper (#253, bundled as in
+nolanmak/murmur-deprecated#254). `MURMUR_SPEECHD_SOURCE=<FlyOnTheWall checkout>` builds from another
 checkout instead, for local work on the helper only.
 
 ## Tests
@@ -99,7 +99,7 @@ checkout instead, for local work on the helper only.
 - Real-model suite (separate, explicit):
   `python3 scripts/eval-local-parakeet.py --helper PATH --models DIR --corpus DIR`
   runs `examples/parakeet_eval` with the network denied over the shared
-  corpus (FlyOnTheWall #247 corpus-v2) and gates latency, WER and non-speech.
+  corpus (#247 corpus-v2) and gates latency, WER and non-speech.
   `--short-set DIR` (built by `scripts/make-short-speech-set.py`: one-word
   TTS and LibriSpeech utterances, the thank-you and speech clips, each at 0,
   -12 and -20 dB) adds recall for short and quiet speech, and gates that every

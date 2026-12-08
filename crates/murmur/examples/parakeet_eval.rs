@@ -1,4 +1,4 @@
-//! Real-model acceptance suite for Local Parakeet (#101). Not part of the
+//! Real-model acceptance suite for Local Parakeet (nolanmak/murmur-deprecated#101). Not part of the
 //! ordinary tests: it needs the fotw-speechd helper, installed models and the
 //! shared corpus. Run it through scripts/eval-local-parakeet.py, which also
 //! denies the network and scores the output.

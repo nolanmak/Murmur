@@ -36,7 +36,7 @@ VAD_URL = (
 )
 # Silero speech probability needed to decode. 0.8 (upstream default 0.5) drops
 # the short music/noise segments Whisper turned into "Thank you." etc. while
-# keeping speech in music at 10 dB SNR (Murmur #99 corpus sweep).
+# keeping speech in music at 10 dB SNR (nolanmak/murmur-deprecated#99 corpus sweep).
 VAD_THRESHOLD = "0.8"
 VAD_MISSING = (
     "missing or corrupt VAD model; run setup --vad-only or import-model --vad explicitly"

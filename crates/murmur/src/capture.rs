@@ -355,7 +355,7 @@ impl Drop for Guard {
     }
 }
 
-// Adapted from Murmur PR #53 (97fe25c). Carry the RAII Guard through the
+// Adapted from Murmur PR nolanmak/murmur-deprecated#53 (97fe25c). Carry the RAII Guard through the
 // channel too: receiver cancellation after send must still close the tap.
 async fn start_within_deadline(
     input: InputPreparation,
@@ -539,7 +539,7 @@ pub enum CaptureProvider {
         endpoint: fotw_stt::DeepgramEndpoint,
         local: crate::local_stt::LocalTranscriber,
     },
-    /// Local streaming dictation (#100), with the batch engine it falls back
+    /// Local streaming dictation (nolanmak/murmur-deprecated#100), with the batch engine it falls back
     /// to when streaming is not ready or fails mid-utterance. Never cloud.
     Streaming {
         stream: crate::local_streaming::Endpoint,
@@ -873,7 +873,7 @@ pub async fn run_provider_raw_with_preparation(
                     corrections: u32::try_from(corrections.len()).unwrap_or(u32::MAX),
                 });
                 // The final gets the same vocabulary corrections as every
-                // local engine (#102) before snippets and cleanup.
+                // local engine (nolanmak/murmur-deprecated#102) before snippets and cleanup.
                 match stream.transcribe(rx, progress.clone(), control.clone()).await {
                     Ok(text) => Ok(corrections.apply(&text)),
                     Err(failure) if control.load(Ordering::Acquire) == 2 => {

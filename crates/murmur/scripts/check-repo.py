@@ -7,6 +7,10 @@ for name in files:
     assert not (path.name.startswith(".env") and path.name!=".env.example"), name
     assert path.suffix not in {".pcm",".wav",".p12",".pem"}, name
     assert not any(p in {"target",".local"} or p.endswith(".app") for p in path.parts), name
-for name in ["LICENSE","NOTICE","docs/PROVENANCE.md","CONTRIBUTING.md"]:
+for name in ["LICENSE","NOTICE"]:
     assert (root/name).is_file(), name
+# Murmur's docs moved to the repository's docs/dictation when it was imported.
+repo=root.parents[1]
+for name in ["docs/dictation/PROVENANCE.md","docs/dictation/CONTRIBUTING.md"]:
+    assert (repo/name).is_file(), name
 print("Repository boundaries verified")

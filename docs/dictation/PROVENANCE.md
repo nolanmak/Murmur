@@ -13,7 +13,7 @@ requirement or moving-branch dependency:
 - `fotw-secrets`: credential namespace, redacted values and platform stores.
 - `fotw-dsp`: resampling and PCM conversion, re-exported by `src/resample.rs`.
 - `fotw-speechd-client`: the protocol client that spawns and owns the
-  `fotw-speechd` helper for Local Parakeet (#101); runtime only, no dev pin.
+  `fotw-speechd` helper for Local Parakeet (nolanmak/murmur-deprecated#101); runtime only, no dev pin.
 
 The former vendor snapshot was `5cfe8562877823fa5403a3e9cd340996d575ce33`.
 Those frozen source copies are removed. The extracted DSP implementation is
@@ -54,9 +54,9 @@ or local inference policies have been changed.
 
 ## Native format upgrade (2026-10-24)
 
-This revision includes merged FlyOnTheWall #137/#138/#139: model-language
+This revision includes merged #137/#138/#139: model-language
 validation, bounded supervisor recovery, and actual microphone format reporting.
-Murmur #66 already preserves stereo frames across ring drains, so it can consume
+nolanmak/murmur-deprecated#66 already preserves stereo frames across ring drains, so it can consume
 the actual multichannel layout without discarding split frames. Unsupported
 layouts fail explicitly; callback layout changes are surfaced as capture faults.
 Murmur still cancels an invalid capture instead of silently inserting partial text.
@@ -64,7 +64,7 @@ Murmur still cancels an invalid capture instead of silently inserting partial te
 The shared supervisor policy does not make Murmur use that supervisor, and the
 shared Whisper adapter remains disabled: dictation still uses its managed helper.
 This dependency upgrade does not establish native device/sleep acceptance or
-implement the remaining Murmur device-recovery work in #61/#58.
+implement the remaining Murmur device-recovery work in nolanmak/murmur-deprecated#61/#58.
 
 ## Device notification consumer
 
@@ -76,13 +76,13 @@ callback retirement, a continuous macOS capture clock and rollback of partially
 registered device listeners. Murmur uses the corrected watcher registration for
 its per-attempt default-input notifications. It still owns its dictation policy
 and does not automatically adopt the meeting supervisor. Native input/format/
-sleep notification coverage and bounded native preparation/teardown remain #61
+sleep notification coverage and bounded native preparation/teardown remain nolanmak/murmur-deprecated#61
 work; changing the shared clock alone does not complete those policies.
 
 
 ## Explicit native registration cleanup upgrade (2026-10-24)
 
-The pinned producer includes FlyOnTheWall #146: callback unregistration, ordered
+The pinned producer includes #146: callback unregistration, ordered
 native cleanup, positive Stop observation, and typed release evidence. Murmur
 uses this evidence to keep a known-stopped microphone distinct from unresolved
 capture, hold ownership through cleanup, and allow a new attempt only after
@@ -92,7 +92,7 @@ The native/device acceptance gates in `docs/microphone-startup.md` remain open.
 
 ## Partial native setup ownership upgrade (2026-10-24)
 
-The pinned producer revision also includes FlyOnTheWall #147: process-tap and
+The pinned producer revision also includes #147: process-tap and
 aggregate acquisition enter the explicit owner before property/callback setup,
 and failed release propagates typed cleanup evidence. The public shared seam is
 unchanged; consumer conformance and bounded microphone ownership remain covered
@@ -109,7 +109,7 @@ resume recording or establish physical-device acceptance.
 
 ## Read-only input readiness snapshot
 
-The pinned producer includes FlyOnTheWall #163: real default-input UID and
+The pinned producer includes #163: real default-input UID and
 validated format observations without creating capture resources. Murmur owns
 the background worker lease, retry budget, health window and cancellation policy.
 A snapshot is advisory metadata, not proof of permissions or live audio.
@@ -128,7 +128,7 @@ stale-draft/field-scoped merge policy remains here. Local and cloud adapters use
 the shared hint capability assessment; snippets never enter provider prompts.
 `tests/shared_speech.rs` also runs the producer-owned vocabulary fixture matrix.
 The application-level writer, transport and fallback tests remain here. Neither
-code sharing nor these fixtures prove a term-recall improvement; #9/#118 keep
+code sharing nor these fixtures prove a term-recall improvement; nolanmak/murmur-deprecated#9/#118 keep
 the human/model quality and physical interaction gates open.
 
 ## Native input timestamp upgrade
@@ -147,4 +147,4 @@ mailbox or AEC and does not adopt a meeting recovery supervisor through this pin
 The other three shared crates are unchanged from the previous producer pin.
 All nine manifest pins and the lockfile move together. Producer arithmetic and
 native-callback fixtures are synthetic; physical timestamp availability, device
-latency, USB/Bluetooth and sleep/wake acceptance remain unverified in #61/#58.
+latency, USB/Bluetooth and sleep/wake acceptance remain unverified in nolanmak/murmur-deprecated#61/#58.

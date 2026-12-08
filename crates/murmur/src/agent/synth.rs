@@ -1,4 +1,4 @@
-//! One chunk of text to raw audio, without playback (#123): 24 kHz mono
+//! One chunk of text to raw audio, without playback (nolanmak/murmur-deprecated#123): 24 kHz mono
 //! signed 16-bit little-endian PCM from either voice, so chunks from one
 //! document can be joined into a single file. Text is never logged.
 use super::speech::{self, Engine};

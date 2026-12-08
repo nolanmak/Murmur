@@ -1,4 +1,4 @@
-//! Murmur #96: switching the transcription engine by voice. A command is the
+//! nolanmak/murmur-deprecated#96: switching the transcription engine by voice. A command is the
 //! whole utterance or nothing, and a switch never lands on an engine that
 //! cannot transcribe.
 use murmur::engine_command::{Command, Decision, Target, decide, parse};

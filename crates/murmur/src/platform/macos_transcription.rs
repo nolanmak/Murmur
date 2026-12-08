@@ -1,4 +1,4 @@
-//! Native Transcription menu (#101): one checked engine choice, the explicit
+//! Native Transcription menu (nolanmak/murmur-deprecated#101): one checked engine choice, the explicit
 //! Parakeet model install, and the local models' licenses.
 use crate::speech::Provider;
 use muda::{CheckMenuItem, MenuItem, PredefinedMenuItem, Submenu};

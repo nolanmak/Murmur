@@ -1,5 +1,5 @@
 //! The app's one `fotw-speechd` helper process, shared by Local Parakeet
-//! (#101) and local streaming (#100), so their models load into one process
+//! (nolanmak/murmur-deprecated#101) and local streaming (nolanmak/murmur-deprecated#100), so their models load into one process
 //! and one restart policy covers both. The helper client replays every load
 //! and warmup either engine asked for after a crash.
 use std::sync::{Arc, Mutex, OnceLock};
@@ -48,7 +48,7 @@ impl Helper {
                     match (fotw_speechd_client::locate_helper(), models_root()) {
                         (Some(program), Ok(root)) => Ok(SpeechdConfig::new(program, root)),
                         (None, _) => Err(
-                            "this build does not include the fotw-speechd helper; rebuild with MURMUR_SPEECHD=1 ./scripts/build-app.sh, or choose Local Whisper"
+                            "this build does not include the fotw-speechd helper; rebuild with MURMUR_SPEECHD=1 ./crates/murmur/scripts/build-app.sh, or choose Local Whisper"
                                 .to_string(),
                         ),
                         (_, Err(error)) => Err(error),

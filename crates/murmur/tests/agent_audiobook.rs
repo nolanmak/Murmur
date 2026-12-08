@@ -1,4 +1,4 @@
-//! #123: documents to plain text, and text to one audiobook file. Fake
+//! nolanmak/murmur-deprecated#123: documents to plain text, and text to one audiobook file. Fake
 //! `say`, `textutil` and `afconvert` only; no audio device or network.
 use murmur::agent::{audiobook, doc_text, speech::Engine, synth::Run};
 use std::{

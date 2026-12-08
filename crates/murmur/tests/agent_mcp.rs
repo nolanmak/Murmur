@@ -1,4 +1,4 @@
-//! #112: `murmur mcp` keeps Agentflow's published tool contract.
+//! nolanmak/murmur-deprecated#112: `murmur mcp` keeps Agentflow's published tool contract.
 use murmur::agent::{Agent, mcp};
 use serde_json::{Value, json};
 use std::sync::Mutex;

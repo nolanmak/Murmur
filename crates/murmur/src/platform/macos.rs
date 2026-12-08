@@ -503,7 +503,7 @@ impl Pill {
         Ok(pill)
     }
     /// A streaming partial: replace the text where it is. The Live pill has
-    /// one fixed width, so nothing is re-laid out, hidden or eased (#100).
+    /// one fixed width, so nothing is re-laid out, hidden or eased (nolanmak/murmur-deprecated#100).
     fn set_live_text(&mut self, text: &str) {
         if self.label.stringValue().to_string() == text {
             return;
@@ -1034,7 +1034,7 @@ impl Shell {
     }
     /// Load and warm Parakeet in the background when the next dictation may
     /// use it, so the first utterance pays no model load or Core ML compile.
-    /// With streaming chosen only the streaming engine is warmed (#100): its
+    /// With streaming chosen only the streaming engine is warmed (nolanmak/murmur-deprecated#100): its
     /// batch fallback loads on demand, so both 0.6B models are not resident
     /// together just in case.
     fn warm_local_engine(&self) {
@@ -2155,7 +2155,7 @@ impl Shell {
             microphone,
         );
         // A streaming engine's partial replaces the listening bars while
-        // Control is held (#100). Display only: it is never inserted.
+        // Control is held (nolanmak/murmur-deprecated#100). Display only: it is never inserted.
         if matches!(look, Look::Listening | Look::Starting)
             && let Some(text) = self.speech_progress.live()
         {

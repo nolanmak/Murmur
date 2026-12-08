@@ -11,7 +11,7 @@ use tokio::{sync::mpsc, time::Instant};
 #[derive(Clone, Default)]
 pub struct Progress(Arc<AtomicU64>, Live);
 
-/// A streaming engine's running text for one attempt (#100): display only,
+/// A streaming engine's running text for one attempt (nolanmak/murmur-deprecated#100): display only,
 /// never inserted. Once the attempt's stream is over it takes no more text.
 #[derive(Clone, Default)]
 struct Live(Arc<std::sync::Mutex<(Option<String>, bool)>>);
@@ -42,12 +42,12 @@ pub enum Stage {
     Cloud,
     Retrying,
     /// A local engine, whose text gets this many vocabulary correction
-    /// targets (#102).
+    /// targets (nolanmak/murmur-deprecated#102).
     Local {
         engine: crate::speech::LocalEngine,
         corrections: u32,
     },
-    /// Local streaming dictation (#100), whose final gets this many
+    /// Local streaming dictation (nolanmak/murmur-deprecated#100), whose final gets this many
     /// vocabulary correction targets.
     Streaming {
         corrections: u32,

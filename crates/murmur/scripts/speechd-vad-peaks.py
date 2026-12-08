@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Peak Silero VAD probability per clip, straight from fotw-speechd (#101).
+"""Peak Silero VAD probability per clip, straight from fotw-speechd (nolanmak/murmur-deprecated#101).
 
 Local Parakeet runs the recognizer only when some 256 ms step reaches 0.9
 (src/local_parakeet.rs, SPEECH_PEAK). This prints each clip's step

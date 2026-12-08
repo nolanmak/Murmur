@@ -1,6 +1,6 @@
 # Login startup QA
 
-Issue: https://github.com/nolanmak/Murmur/issues/54
+Issue: https://github.com/nolanmak/murmur-deprecated/issues/54
 
 ## Automated behavior and native smoke
 
@@ -27,7 +27,7 @@ first-launch check, open the bundle from Finder with the account's normal HOME.
 Record the full artifact checksum alongside the executable checksum if the
 artifact is distributed as an archive.
 
-## Native acceptance matrix (required before closing #54)
+## Native acceptance matrix (required before closing nolanmak/murmur-deprecated#54)
 
 Use the final packaged artifact in a permanent location. Record macOS version,
 commit, SHA-256 of `Contents/MacOS/murmur`, and timing for every session. Do not
@@ -59,10 +59,10 @@ installed LaunchAgent is recovery only and must be absent for first-launch QA.
 On the affected build, `check-login-startup.py` failed with
 `healthy app did not create its login registration within 10 seconds` while the
 app process remained alive. The initial integration test did not compile on main
-because `murmur::login_item` was missing. After importing PR #51, the three new
+because `murmur::login_item` was missing. After importing PR nolanmak/murmur-deprecated#51, the three new
 regressions failed: invalid registration reported enabled, explicit opt-out lost
 on failed enable, and leftover registration surviving opt-out. All are covered
-by the repaired implementation. Native restart results must be recorded on #54;
+by the repaired implementation. Native restart results must be recorded on nolanmak/murmur-deprecated#54;
 they are not inferred from unit tests or this document.
 
 On checkout `185b886`, the new cases in `tests/login_item.rs` reproduced three

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the short and quiet speech set for Local Parakeet's speech gate (#101).
+"""Build the short and quiet speech set for Local Parakeet's speech gate (nolanmak/murmur-deprecated#101).
 
 Parakeet runs only when Silero VAD reaches 0.9 somewhere in the utterance.
 This set checks that the gate keeps real speech that is short (one word) or

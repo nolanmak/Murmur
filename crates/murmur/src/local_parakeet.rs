@@ -1,7 +1,7 @@
-//! Local Parakeet (#101): Parakeet Unified 0.6B (English) through the shared
+//! Local Parakeet (nolanmak/murmur-deprecated#101): Parakeet Unified 0.6B (English) through the shared
 //! `fotw-speechd` helper, Murmur's default local engine.
 //!
-//! Murmur spawns and owns the helper (FlyOnTheWall #243, protocol in its
+//! Murmur spawns and owns the helper (#243, protocol in its
 //! `docs/SPEECHD_PROTOCOL.md`), loads and warms both models when Parakeet is
 //! chosen or the app starts with it, and sends each utterance as one batch
 //! stream after release. Silero VAD in the same helper gates and trims the
@@ -42,7 +42,7 @@ const MAX_SAMPLES: usize = SAMPLE_RATE * 120 + 3200;
 /// The gate's bar for speech. Silero starts a region at 0.5, which is right
 /// for where speech begins, but MUSAN noise and instrumental music reach
 /// 0.54-0.87 for a step and Parakeet then hears "Uh" or "Okay."; real speech,
-/// even a lone "Thank you.", peaks at 1.0 (#101 corpus run).
+/// even a lone "Thank you.", peaks at 1.0 (nolanmak/murmur-deprecated#101 corpus run).
 const SPEECH_PEAK: f32 = 0.9;
 /// Audio frames to the helper: 256 ms, Silero's step.
 const CHUNK: usize = 4096;
@@ -251,7 +251,7 @@ impl Service {
 
     /// Load and warm in the background, at launch or when Parakeet is chosen.
     /// Unload the models after `idle` with no further use: Parakeet was only
-    /// a fallback for local streaming, which keeps its own model warm (#100).
+    /// a fallback for local streaming, which keeps its own model warm (nolanmak/murmur-deprecated#100).
     pub fn release_after(&self, idle: Duration) {
         let seen = self.uses.load(Ordering::Acquire);
         let (uses, load, backend) = (self.uses.clone(), self.load.clone(), self.backend.clone());
@@ -394,7 +394,7 @@ fn speech_span(regions: &[Range<usize>], len: usize) -> Option<Range<usize>> {
 }
 
 /// Segment breaks are not the speaker's formatting and would stop the text
-/// being typed (#98). `<unk>` is the recognizer's unknown-token marker, not
+/// being typed (nolanmak/murmur-deprecated#98). `<unk>` is the recognizer's unknown-token marker, not
 /// text.
 fn one_line(text: &str) -> String {
     text.replace("<unk>", "")
@@ -546,7 +546,7 @@ struct SpeechdInner {
 
 impl SpeechdBackend {
     /// The app's shared helper (`crate::speechd::Helper::shared`), which
-    /// local streaming (#100) uses too.
+    /// local streaming (nolanmak/murmur-deprecated#100) uses too.
     pub fn from_environment() -> Self {
         Self::with_helper(
             crate::speechd::Helper::shared(),

@@ -321,7 +321,7 @@ fn confirmed_stop_survives_cleanup_failure_in_the_persistent_ui() {
 
 #[test]
 fn streaming_partials_show_their_latest_words_truncated_while_recording() {
-    // #100: the pill shows what the streaming engine hears, newest words last.
+    // nolanmak/murmur-deprecated#100: the pill shows what the streaming engine hears, newest words last.
     let long = "the quick brown fox jumps over the lazy dog and then keeps on running far away";
     let shown = live_text(long);
     assert!(shown.chars().count() <= NOTICE_CHARS, "{shown}");
@@ -350,7 +350,7 @@ fn streaming_partials_show_their_latest_words_truncated_while_recording() {
 
 #[test]
 fn the_live_pill_keeps_one_width_so_partials_do_not_reflow_it() {
-    // #100 review: a new partial every ~0.56 s must not resize the pill,
+    // nolanmak/murmur-deprecated#100 review: a new partial every ~0.56 s must not resize the pill,
     // or it eases to the new width and hides its text each time.
     assert_eq!(Look::Live.size(40.0), Look::Live.size(260.0));
     assert_eq!(Look::Live.size(40.0), (NOTICE_MAX_WIDTH, NOTICE_HEIGHT));

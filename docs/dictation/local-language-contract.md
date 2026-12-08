@@ -86,7 +86,7 @@ explicit `fr` setting. Test runtimes, downloaded weights and audio were removed.
 No microphone or real provider credentials were used. This verifies adapter
 integration, not human speech quality, resource benchmarks or native insertion.
 Shared capability extraction, full native language interaction/IME acceptance and the paired evaluation
-remain open for #9 and FlyOnTheWall #119/#118.
+remain open for nolanmak/murmur-deprecated#9 and #119/#118.
 
 
 The native shell's deferred preparation path performs the same language/model

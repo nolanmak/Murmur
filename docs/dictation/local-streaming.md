@@ -1,4 +1,4 @@
-# Local streaming dictation (#100)
+# Local streaming dictation (nolanmak/murmur-deprecated#100)
 
 Words appear in the indicator while Control is held, and the final text is
 typed about 50 ms after release. Everything runs on the Mac: Nemotron 3.5 ASR
@@ -44,7 +44,7 @@ Streaming 0.6B (multilingual, NVIDIA, OpenMDW-1.1) in FlyOnTheWall's
   loads on demand, and is unloaded again after 60 s without use, because both
   together are about 1.85 GB. Choosing another engine unloads streaming's model.
 - **Vocabulary.** The final gets the same vocabulary corrections as every local
-  engine (#102) before snippets and cleanup.
+  engine (nolanmak/murmur-deprecated#102) before snippets and cleanup.
 - **A helper restart** during an utterance means nothing from that stream is
   typed. The helper client replays the load and warmup, and the next
   dictation's preflight waits for it.
@@ -63,12 +63,12 @@ audio. The 560 ms one gives the partials, a new one at most every 0.56 s. The
 1120 ms one gives the final, at 3.4% WER where 560 ms alone gets 4.6%.
 Measurements, and why the first-partial gate was restated from 1.0 s to
 p95 ≤ 1.3 s, are recorded on
-[#100](https://github.com/nolanmak/Murmur/issues/100#issuecomment-6475461561).
+[#100](https://github.com/nolanmak/murmur-deprecated/issues/100#issuecomment-6475461561).
 
 ## Evidence
 
 `examples/streaming_eval.rs` replays the shared corpus
-(`speech-bench/corpus-v2`, FlyOnTheWall #247) through Murmur's real capture
+(`speech-bench/corpus-v2`, #247) through Murmur's real capture
 pipeline. A fake microphone plays each clip in real time, the real helper runs
 under `sandbox-exec` with the network denied, and Local Whisper is replayed
 alongside for comparison:
