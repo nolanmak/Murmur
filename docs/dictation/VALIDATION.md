@@ -11,7 +11,7 @@
   empty/interim-only input, completion timeout and rejecting remote plaintext endpoints.
 - Capture: a release-to-provider fixture test was added before its injectable endpoint API;
   the final integration drives a fake mic through the real resampler and socket adapter.
-- FlyOnTheWall's existing anti-aliasing and broader vendored regression tests are retained.
+- Murmur's existing anti-aliasing and broader vendored regression tests are retained.
 
 ## Checks
 
@@ -19,10 +19,10 @@
 - `cargo clippy --locked --all-targets -- -D warnings`
 - `cargo test --locked --workspace`
 - `python3 scripts/check-repo.py`
-- `scripts/build-app.sh`: developer .app built and ad-hoc signature verified.
+- The then-current standalone developer bundle was built and its ad-hoc signature verified.
 - Native app launched; first-run indicator text inspected through macOS Accessibility
   and a screenshot. The app was restarted after the user reported accepting permissions.
-- Existing FlyOnTheWall Deepgram Keychain entry presence confirmed without reading its value.
+- Existing Murmur Deepgram Keychain entry presence confirmed without reading its value.
 
 Real microphone transcription, Fn event delivery and editor compatibility remain
 user smoke tests; automated success does not establish those native behaviors.

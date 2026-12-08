@@ -48,7 +48,7 @@ impl Helper {
                     match (fotw_speechd_client::locate_helper(), models_root()) {
                         (Some(program), Ok(root)) => Ok(SpeechdConfig::new(program, root)),
                         (None, _) => Err(
-                            "this build does not include the fotw-speechd helper; rebuild with MURMUR_SPEECHD=1 ./crates/murmur/scripts/build-app.sh, or choose Local Whisper"
+                            "this build does not include the fotw-speechd helper; rebuild with FOTW_SPEECHD=1 just bundle, or choose Local Whisper"
                                 .to_string(),
                         ),
                         (_, Err(error)) => Err(error),

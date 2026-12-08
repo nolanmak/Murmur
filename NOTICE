@@ -1,7 +1,7 @@
-FlyOnTheWall
+Murmur
 Copyright 2026 The FlyOnTheWall Contributors
 
-This product includes software developed by the FlyOnTheWall project.
+This product includes software developed by the Murmur project.
 Licensed under the Apache License, Version 2.0.
 
 App icon and web UI favicon
@@ -24,7 +24,7 @@ Third-party software
 --------------------
 
 No third-party source code is vendored in this repository. The fotwd binary
-in FlyOnTheWall.app statically links Rust crates and the C libraries that
+in Murmur.app statically links Rust crates and the C libraries that
 some of them compile from source (SQLCipher, SQLite, OpenSSL, libopus).
 Their copyright notices and license texts are in THIRD_PARTY_NOTICES.md,
 which `just bundle` copies into the app's Contents/Resources directory.

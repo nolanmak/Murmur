@@ -27,7 +27,7 @@ async fn the_spa_and_the_api_work_for_the_real_client() {
 
     let shell = h.get("/", &h.anonymous()).await;
     assert_eq!(shell.status, 200);
-    assert!(shell.body.contains("FlyOnTheWall"));
+    assert!(shell.body.contains("<title>Murmur</title>"));
     assert!(
         shell
             .header("content-security-policy")

@@ -1,6 +1,6 @@
 # Shared speech contracts (#119)
 
-FlyOnTheWall maintains the reusable audio, transcription and credential crates.
+Murmur maintains the reusable audio, transcription and credential crates.
 This increment exposes opt-in `conformance` features for downstream tests and
 separates the native Whisper runtime from the transcription contracts.
 
@@ -10,7 +10,7 @@ separates the native Whisper runtime from the transcription contracts.
 | Audio format, callback and clock types; platform taps | `fotw-audio` | Consent, recovery policy, deadlines and generation fencing |
 | Transcript segments, provider normalization and local-stream lifecycle | `fotw-stt` | Retries, persistence, fallback and delivery |
 | PCM resampling | `fotw-dsp` | Each app owns capture, channel selection and resampler lifetime |
-| Meeting WAL and recovery | FlyOnTheWall daemon | Never moved into Murmur |
+| Meeting WAL and recovery | Murmur daemon | Owned by the meeting recorder |
 | Dictation insertion and final drain | Murmur | Remain application-owned |
 
 ## Features and behavioral checks

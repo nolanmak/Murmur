@@ -1,4 +1,4 @@
-//! `fotw-secrets` — the only place a FlyOnTheWall API key exists in memory.
+//! `fotw-secrets` — the only place a Murmur API key exists in memory.
 //!
 //! See docs/REQUIREMENTS.md 10 and 4.5 (KEY-01 … KEY-08).
 //!

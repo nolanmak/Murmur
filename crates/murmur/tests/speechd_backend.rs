@@ -1,4 +1,4 @@
-//! nolanmak/murmur-deprecated#101: the real `SpeechdBackend` against FlyOnTheWall's model-free
+//! nolanmak/murmur-deprecated#101: the real `SpeechdBackend` against Murmur's model-free
 //! fake helper (`fotw-speechd-fake`, from `crates/fotw-speechd-client`).
 //! No model, Swift, microphone or network: the fake is built offline from the
 //! workspace source, with the workspace lockfile.

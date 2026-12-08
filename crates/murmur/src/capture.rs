@@ -1,4 +1,4 @@
-//! Bounded, allocation-free handoff from FlyOnTheWall's microphone callback.
+//! Bounded, allocation-free handoff from Murmur's microphone callback.
 use crate::resample::{Downmixer, Resampler16k};
 use fotw_audio::{AudioTap, CaptureTimestamp, FrameFlags, FrameSink, StreamFormat, TapError};
 use rtrb::{Producer, RingBuffer};

@@ -1,4 +1,6 @@
-# FlyOnTheWall
+# Murmur
+
+Formerly FlyOnTheWall.
 
 An open-source, local-first meeting recorder for macOS. It captures system audio and your microphone as two separate streams with **no bot joining the call**, transcribes them live through **Deepgram with your own API key** or **on your Mac with whisper.cpp**, and turns each finished meeting into a title, a summary that cites the transcript, and action items whose evidence is checked, using a summary engine you choose. The meeting library is a SQLCipher-encrypted database on your own disk. **The recorded audio beside it is not encrypted yet** — see [Privacy](#privacy).
 
@@ -89,7 +91,7 @@ Nothing marked no needs a key to read: the transcript text in `sessions/<id>/stt
 
 ### What leaves your machine
 
-There is no FlyOnTheWall server. Data leaves only for services you configure, under your own accounts:
+There is no Murmur server. Data leaves only for services you configure, under your own accounts:
 
 - **Audio, to Deepgram** — only while recording, only when a Deepgram key is configured, and never once you switch to on-device transcription with `fotwd stt local`. Both streams go straight to `api.deepgram.com`, and every request carries `mip_opt_out=true`, Deepgram's opt-out from model training.
 - **Transcripts and notes, to your selected summary engine** — hosted choices are the Anthropic API or the acknowledged `claude`/`codex` CLI. Those CLIs send text to their hosted provider; running the CLI locally does not make inference local. Off and Local-only override stored hosted keys and CLI settings. Local-only currently reports that model setup is required; on-device summary generation is not available yet ([#234](https://github.com/nolanmak/FlyOnTheWall/issues/234)). Titles, notes augmentation and meeting documents obey the same destination. Transcription and GitHub export have separate settings.
@@ -99,7 +101,7 @@ There is no FlyOnTheWall server. Data leaves only for services you configure, un
 
 ## Install
 
-There are no prebuilt or signed releases yet. The only way to run FlyOnTheWall is to build it from source on a Mac and sign it with a local development identity, as below.
+There are no prebuilt or signed releases yet. The only way to run Murmur is to build it from source on a Mac and sign it with a local development identity, as below.
 
 ### Prerequisites
 
@@ -116,8 +118,8 @@ There are no prebuilt or signed releases yet. The only way to run FlyOnTheWall i
 ### Build and check
 
 ```sh
-git clone https://github.com/nolanmak/FlyOnTheWall.git
-cd FlyOnTheWall
+git clone https://github.com/nolanmak/FlyOnTheWall.git murmur
+cd murmur
 rustup toolchain install 1.95.0   # the version pinned in rust-toolchain.toml
 just ci                           # core checks for your platform and the standalone lockfile
 ```
@@ -129,23 +131,23 @@ For the optional bundled WebRTC comparison, see [native AEC build prerequisites]
 
 ```sh
 just dev-sign   # once: a persisted self-signed identity, stable across rebuilds
-just run        # build, sign and launch FlyOnTheWall.app
+just run        # build, sign and launch Murmur.app
 ```
 
-`just dev-sign` builds `packaging/build/FlyOnTheWall.app` and signs it with a self-signed code-signing identity. The first time, it creates that identity in its own keychain under `~/.fotw-dev-cert`, trusts it for code signing and adds that keychain to your keychain search list. `just dev-unsign` undoes what it changed.
+`just dev-sign` builds `packaging/build/Murmur.app` and signs it with a self-signed code-signing identity. The first time, it creates that identity in its own keychain under `~/.fotw-dev-cert`, trusts it for code signing and adds that keychain to your keychain search list. `just dev-unsign` undoes what it changed.
 
 The first `just run` on a machine with no meeting library shows your **Recovery Key** in the terminal and asks you to type two of its groups back, before the app opens (see [Your Recovery Key](#your-recovery-key)). No library is created until you do. `just run` then launches the app through LaunchServices with `open -a … --args serve`, and the dashboard opens in your default browser at `http://127.0.0.1:8737`.
 
-The browser is opened with a one-time link that expires after 30 seconds. To get back to the dashboard later, launch the app again, for example with `open packaging/build/FlyOnTheWall.app`; a running app opens a new authorized tab rather than starting a second daemon. macOS asks for microphone and system-audio permission the first time you press **Start**.
+The browser is opened with a one-time link that expires after 30 seconds. To get back to the dashboard later, launch the app again, for example with `open packaging/build/Murmur.app`; a running app opens a new authorized tab rather than starting a second daemon. macOS asks for microphone and system-audio permission the first time you press **Start**.
 
-**Record through the app, never from a shell.** macOS attributes the capture grant to the *responsible process*, so a `fotwd` started from a terminal records under Ghostty/iTerm/Terminal's identity, not FlyOnTheWall's — and an unsigned binary can silently inherit the terminal's existing grant and appear to work while producing nothing for your users. See [CONTRIBUTING.md](CONTRIBUTING.md).
+**Record through the app, never from a shell.** macOS attributes the capture grant to the *responsible process*, so a `fotwd` started from a terminal records under Ghostty/iTerm/Terminal's identity, not Murmur's — and an unsigned binary can silently inherit the terminal's existing grant and appear to work while producing nothing for your users. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Running `fotwd` commands
 
 Configuration, recovery and export commands do not capture audio, so they are fine to run from a terminal (`fotwd record` is the exception). Use the signed binary inside the bundle, so the keychain sees the same code identity as the app. From the repository root:
 
 ```sh
-alias fotwd="$PWD/packaging/build/FlyOnTheWall.app/Contents/MacOS/fotwd"
+alias fotwd="$PWD/packaging/build/Murmur.app/Contents/MacOS/fotwd"
 ```
 
 ### Add a Deepgram key
@@ -230,7 +232,7 @@ Changing destination fences queued jobs and future calls from an active job, can
 
 ## Your Recovery Key
 
-The meeting library is SQLCipher-encrypted with a 32-byte key that lives in the OS keychain. On first run FlyOnTheWall shows you a **Recovery Key** — `fotw1-` followed by eight groups of four — and will not create the library until you have typed two of those groups back and then the phrase `i have written it down`. It is not a formality:
+The meeting library is SQLCipher-encrypted with a 32-byte key that lives in the OS keychain. On first run Murmur shows you a **Recovery Key** — `fotw1-` followed by eight groups of four — and will not create the library until you have typed two of those groups back and then the phrase `i have written it down`. It is not a formality:
 
 **If the keychain entry is lost and you do not have that string, nobody can open your library. Not you, not us.** A wiped machine, a restore onto new hardware, or a keychain that no longer recognises the app all produce that state.
 
@@ -286,7 +288,7 @@ macOS 14.4+ first (Core Audio process taps, Developer ID, no Mac App Store). The
 
 ## License
 
-FlyOnTheWall is licensed under the Apache License 2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE). No GPL/AGPL code enters the tree, and `cargo deny check licenses` enforces the dependency license allowlist in CI.
+Murmur is licensed under the Apache License 2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE). No GPL/AGPL code enters the tree, and `cargo deny check licenses` enforces the dependency license allowlist in CI.
 
 The app icon (`packaging/AppIcon.svg`, `packaging/AppIcon.icns`) and the dashboard favicon (`crates/fotw-web/ui/favicon.svg`) are derived from ["Fly"](https://game-icons.net/1x1/delapouite/fly.html) by Delapouite, licensed under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). The fly is recoloured green and set on a transparent background for the favicon, and on a rounded dark tile for the app icon.
 

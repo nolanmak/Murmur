@@ -1,4 +1,4 @@
-// fotw-speechd: the FluidAudio speech helper for FlyOnTheWall and Murmur
+// fotw-speechd: the FluidAudio speech helper for Murmur
 // (#243). See docs/SPEECHD_PROTOCOL.md and helpers/fotw-speechd/README.md.
 import SpeechdCore
 #if FOTW_FLUIDAUDIO

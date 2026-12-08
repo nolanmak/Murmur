@@ -3,7 +3,7 @@
 Run the adapter fixture from the repository root on a Linux Wayland desktop
 using a system Python with PyGObject and GTK 4 bindings. The fixture exercises
 portal shortcut registration and clipboard ownership with synthetic text. The
-pinned FlyOnTheWall Linux microphone backend is a stub. Live dictation requires
+pinned Murmur Linux microphone backend is a stub. Live dictation requires
 a Linux capture backend before this adapter can be integrated.
 
 ```sh

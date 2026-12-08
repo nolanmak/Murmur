@@ -111,3 +111,12 @@ test('a second source needing attention reopens a collapsed bar', () => {
   render(h, status('exhausted', 'recovering'));
   assert.equal(box.open, false, 'repeating the same problems stays collapsed');
 });
+
+test('the dashboard identifies Murmur and labels the meeting list', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../../ui/index.html'), 'utf8');
+  assert.match(html, /<title>Murmur<\/title>/);
+  assert.match(html, /<h1>Murmur<\/h1>/);
+  const meetings = html.match(/<nav\b[^>]*>([\s\S]*?)<\/nav>/)?.[1];
+  assert.match(meetings, /<h2\b[^>]*>Meetings<\/h2>/);
+  assert.match(meetings, /id="list"/);
+});

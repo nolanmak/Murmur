@@ -2,7 +2,7 @@
 
 `fotw-speechd` is the one helper process that runs FluidAudio's Core ML models
 (Parakeet, Silero VAD, and later the streaming and diarization engines) for
-FlyOnTheWall and Murmur. Both apps are Rust and stay Swift-free: they spawn the
+Murmur. The app stays Swift-free: it spawns the
 helper, talk to it over this protocol, and send it PCM. The helper never opens
 the microphone or any capture device.
 

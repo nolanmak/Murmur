@@ -80,7 +80,7 @@ impl Tray {
             .with_menu(Box::new(menu.clone()))
             .with_icon(make_icon(TrayState::Idle)?)
             .with_icon_as_template(is_template(TrayState::Idle))
-            .with_tooltip("FlyOnTheWall")
+            .with_tooltip("Murmur")
             // Left click opens the menu too: on a menu-bar-only app there is
             // no other surface for it to reach.
             .with_menu_on_left_click(true)

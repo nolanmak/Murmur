@@ -62,7 +62,7 @@ Issues: nolanmak/murmur-deprecated#56 (provider/capture), nolanmak/murmur-deprec
   passed the same command. The local transport tests were introduced before the
   transport; initial compilation failed while that module/dependency was absent.
 - Green: `cargo test --locked --workspace`; `cargo clippy --locked --all-targets -- -D warnings`;
-  `cargo fmt --all -- --check`; `sh scripts/build-app.sh` (signed and verified).
+  `cargo fmt --all -- --check`; the then-current standalone bundle build (signed and verified).
 - `tests/local_stt.rs`: endpoint restrictions, WAV contract, silent/pre-cancel
   no-connect behavior, persisted settings and invalid-write preservation,
   credential closure never called locally, malformed/missing text/redirect/HTTP

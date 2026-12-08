@@ -44,17 +44,23 @@ pub fn resolve(
     match fallback()? {
         Some(key) if !key.trim().is_empty() => Ok(Credentials {
             key: SecretString::new(key),
-            source: "FlyOnTheWall Keychain",
+            source: "Murmur Keychain",
         }),
-        _ => Err(
-            "No Deepgram key. Configure DEEPGRAM_API_KEY or FlyOnTheWall's Keychain key.".into(),
-        ),
+        _ => Err("No Deepgram key. Configure DEEPGRAM_API_KEY or Murmur's Keychain key.".into()),
     }
 }
+fn app_bundle(executable: &Path) -> Option<PathBuf> {
+    let macos = executable.parent()?;
+    let contents = macos.parent()?;
+    let bundle = contents.parent()?;
+    (macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && bundle.extension()? == "app")
+        .then(|| bundle.to_path_buf())
+}
+
 pub fn bundle_env(executable: &Path) -> Option<PathBuf> {
-    let path = crate::login_item::app_bundle(executable)?
-        .parent()?
-        .join(".env");
+    let path = app_bundle(executable)?.parent()?.join(".env");
     path.is_file().then_some(path)
 }
 pub fn load() -> Result<Credentials, String> {

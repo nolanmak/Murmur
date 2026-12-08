@@ -1671,7 +1671,7 @@ async fn the_owner_notice_goes_out_when_a_row_needs_review() {
     assert_eq!(sent[0].to, ["owner@example.com"]);
     assert_eq!(
         sent[0].subject,
-        "FlyOnTheWall: 1 meeting waiting for release review"
+        "Murmur: 1 meeting waiting for release review"
     );
     r.advance(MIN);
     r.tick();

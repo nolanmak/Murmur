@@ -175,6 +175,11 @@ nav {
   border-right: 1px solid var(--line);
 }
 
+#meetings-heading {
+  margin: 0 0 8px;
+  font-size: 1rem;
+}
+
 .meeting {
   display: flex;
   flex-direction: column;

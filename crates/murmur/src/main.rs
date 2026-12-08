@@ -4,17 +4,12 @@ fn main() {
     let desktop_help = if cfg!(target_os = "linux") {
         "run     Open the Murmur dictation window (Start, Stop, Cancel, Copy transcript)"
     } else {
-        "run     Launch the macOS menu-bar app (use the .app bundle)"
-    };
-    let desktop_controls = if cfg!(target_os = "macos") {
-        "\n\nHold Control to dictate; release to insert; Esc cancels.\nRun crates/murmur/scripts/build-app.sh and launch the resulting .app for capture."
-    } else {
-        ""
+        "run     Show where to start dictation on macOS"
     };
     let result = match command.as_str() {
         "--help" | "help" => {
             println!(
-                "Murmur — desktop dictation\n\n{desktop_help}\ndoctor  Report provider configuration without printing secrets\nspeech  Select parakeet, whisper [URL], local [URL], streaming, deepgram or fallback [parakeet|whisper] [URL];\n        speech install-parakeet [--parakeet-from DIR] [--vad-from DIR] installs the Parakeet model;\n        speech install-streaming [--from DIR] installs the streaming (Nemotron 3.5) model\nlanguage CODE  Select an explicit transcription language (default en)\nvocabulary  Import/export/validate a versioned vocabulary profile\ncleanup  Configure a provider, then explicitly turn text cleanup on/off\nprivacy  Choose offline-all (local speech, no cleanup) or configured providers\n{}{desktop_controls}",
+                "Murmur — desktop dictation\n\n{desktop_help}\ndoctor  Report provider configuration without printing secrets\nspeech  Select parakeet, whisper [URL], local [URL], streaming, deepgram or fallback [parakeet|whisper] [URL];\n        speech install-parakeet [--parakeet-from DIR] [--vad-from DIR] installs the Parakeet model;\n        speech install-streaming [--from DIR] installs the streaming (Nemotron 3.5) model\nlanguage CODE  Select an explicit transcription language (default en)\nvocabulary  Import/export/validate a versioned vocabulary profile\ncleanup  Configure a provider, then explicitly turn text cleanup on/off\nprivacy  Choose offline-all (local speech, no cleanup) or configured providers\n{}",
                 murmur::agent::cli::USAGE
             );
             #[cfg(target_os = "linux")]
@@ -40,7 +35,8 @@ fn main() {
         "run" => {
             #[cfg(target_os = "macos")]
             {
-                murmur::platform::macos::run()
+                println!("Dictation runs inside the app. Open it instead.");
+                Ok(())
             }
             #[cfg(target_os = "linux")]
             {

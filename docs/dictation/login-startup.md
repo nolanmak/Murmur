@@ -1,4 +1,7 @@
-# Login startup QA
+# Historical standalone login startup QA
+
+This record applies to the retired standalone macOS app. Its login toggle,
+build scripts, and automated startup checks were removed with that app.
 
 Issue: https://github.com/nolanmak/murmur-deprecated/issues/54
 

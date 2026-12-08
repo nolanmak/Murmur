@@ -1,5 +1,9 @@
 //! macOS-only boundary: AppKit shell, Control event tap and accessibility insertion.
 //! All retained CF/AX objects stay on the main thread. Workers receive no UI pointers.
+// Keep the native dictation implementation for the recorder host. This checkout
+// predates the host integration and the standalone event loop has been removed.
+#![allow(dead_code)]
+
 use crate::vocabulary::ProfileFile as _;
 use crate::{
     core::{CompletionEffect, Dictation, Phase},
@@ -23,7 +27,7 @@ use objc2_app_kit::{
     NSPasteboard, NSRunningApplication, NSScreen, NSScrollView, NSTextField, NSTextView,
     NSTitlePosition, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSTimer};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use std::{
     cell::{Cell, RefCell},
     ffi::{CString, c_char, c_void},
@@ -662,13 +666,6 @@ impl Pill {
         }
     }
 }
-#[derive(Clone, Copy)]
-enum LoginRetry {
-    // Re-read the saved preference; startup may not have been able to inspect it.
-    Sync,
-    SetEnabled(bool),
-}
-
 struct Shell {
     core: Dictation,
     sleep_events: super::macos_sleep::SleepEvents,
@@ -729,9 +726,6 @@ struct Shell {
     remote_toggle: MenuItem,
     remote_profile: MenuItem,
     /// Present only when launched from an app bundle; `cargo run` never installs.
-    login: Option<(crate::login_item::LoginItem, std::path::PathBuf)>,
-    login_toggle: MenuItem,
-    login_retry: Option<LoginRetry>,
     profile: crate::remote::Profile,
     review: crate::remote_review::Review,
     clipboard_lease: crate::remote_clipboard::Lease,
@@ -796,33 +790,6 @@ impl Shell {
         let setup = MenuItem::with_id("setup", "Set up permissions", true, None);
         let reopen = MenuItem::with_id("reopen", "Reopen Murmur", true, None);
         let quit = MenuItem::with_id("quit", "Quit Murmur", true, None);
-        let login = std::env::current_exe()
-            .ok()
-            .and_then(|exe| crate::login_item::app_bundle(&exe))
-            .zip(crate::login_item::LoginItem::for_user())
-            .map(|(bundle, item)| (item, bundle));
-        let login_retry = login.as_ref().and_then(|(item, bundle)| {
-            if let Err(error) = item.sync(bundle) {
-                eprintln!("open at login: cannot update LaunchAgent: {error}");
-                Some(LoginRetry::Sync)
-            } else {
-                None
-            }
-        });
-        let login_toggle = MenuItem::with_id(
-            "open_at_login",
-            if login_retry.is_some() {
-                "Open at login: Setup failed — click to retry"
-            } else {
-                login_label(
-                    login
-                        .as_ref()
-                        .is_some_and(|(item, bundle)| item.is_enabled(bundle)),
-                )
-            },
-            login.is_some(),
-            None,
-        );
         let remote_toggle = MenuItem::with_id("remote_mode", "Remote review mode: Off", true, None);
         if remote_fixture {
             remote_toggle.set_text("Remote review mode: On");
@@ -892,7 +859,6 @@ impl Shell {
             &remote_review,
             &restore,
             &local_restore,
-            &login_toggle,
             &setup,
             &reopen,
             &quit,
@@ -1005,9 +971,6 @@ impl Shell {
             recording_remote_target: None,
             remote_toggle,
             remote_profile,
-            login,
-            login_toggle,
-            login_retry,
             profile: crate::remote::Profile::Mac,
             review: Default::default(),
             clipboard_lease: Default::default(),
@@ -1884,36 +1847,6 @@ impl Shell {
                         profile_name(self.profile)
                     ));
                 }
-                "open_at_login" => {
-                    if let Some((item, bundle)) = &self.login {
-                        let action = self
-                            .login_retry
-                            .unwrap_or_else(|| LoginRetry::SetEnabled(!item.is_enabled(bundle)));
-                        let result = match action {
-                            LoginRetry::Sync => item.sync(bundle).map(|_| ()),
-                            LoginRetry::SetEnabled(enabled) => item.set_enabled(enabled, bundle),
-                        };
-                        match result {
-                            Ok(()) => {
-                                self.login_retry = None;
-                                self.login_toggle
-                                    .set_text(login_label(item.is_enabled(bundle)));
-                            }
-                            Err(error) => {
-                                eprintln!("open at login: cannot update LaunchAgent: {error}");
-                                self.login_retry = Some(action);
-                                self.login_toggle
-                                    .set_text("Open at login: Setup failed — click to retry");
-                                let hint = if error.kind() == std::io::ErrorKind::InvalidInput {
-                                    "Open at login failed — move Murmur to Applications and reopen it"
-                                } else {
-                                    "Open at login failed — check Library/LaunchAgents and Murmur Application Support permissions, then retry"
-                                };
-                                self.show(hint);
-                            }
-                        }
-                    }
-                }
                 "remote_review" if self.core.phase == Phase::Idle && self.recording_remote => {
                     self.review_remote()
                 }
@@ -2182,13 +2115,6 @@ impl Shell {
             self.status(&self.ready());
         }
         self.pill.render(look, now);
-    }
-}
-fn login_label(enabled: bool) -> &'static str {
-    if enabled {
-        "Open at login: On"
-    } else {
-        "Open at login: Off"
     }
 }
 fn profile_name(profile: crate::remote::Profile) -> &'static str {
@@ -2576,42 +2502,6 @@ fn request_microphone() {
         }
     }
 }
-pub fn run() -> Result<(), String> {
-    let mtm = MainThreadMarker::new().ok_or("AppKit requires the main thread")?;
-    let app = NSApplication::sharedApplication(mtm);
-    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-    app.finishLaunching();
-    let shell = Rc::new(RefCell::new(Shell::new(mtm)?));
-    shell.borrow_mut().check_permissions();
-    shell.borrow().warm_local_engine();
-    {
-        let mut s = shell.borrow_mut();
-        let wall = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        if s.restart_log.restarted_recently(wall) {
-            s.show(crate::self_heal::RESTARTED);
-        }
-    }
-    if shell.borrow().remote_mode {
-        shell
-            .borrow_mut()
-            .show("Synthetic fixture · Review for RustDesk");
-    }
-    let weak = Rc::downgrade(&shell);
-    let block = RcBlock::new(move |_: NonNull<NSTimer>| {
-        if let Some(shell) = weak.upgrade()
-            && let Ok(mut s) = shell.try_borrow_mut()
-        {
-            s.pump();
-        }
-    });
-    let _timer =
-        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.02, true, &block) };
-    app.run();
-    Ok(())
-}
-
 /// `$0` is the app bundle, `$1` this process. Waits up to ~5 s for a clean
 /// exit, then kills it (exit can hang behind a blocked Core Audio call), and
 /// opens the bundle only once the old process is gone or after ~10 s.

@@ -1,4 +1,4 @@
-//! Dictation-specific transport: reuse FlyOnTheWall's wire contract and normalizer,
+//! Dictation-specific transport: reuse Murmur's wire contract and normalizer,
 //! but require end-of-stream metadata before committing, rather than a timed sleep.
 use crate::transcript::Transcript;
 use fotw_stt::{

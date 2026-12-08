@@ -13,6 +13,7 @@ pub mod macos_language;
 pub mod macos_vocabulary;
 
 #[cfg(target_os = "macos")]
+#[allow(dead_code)] // Used by the native dictation shell.
 mod macos_sleep;
 
 #[cfg(target_os = "macos")]

@@ -37,7 +37,7 @@ const LAUNCH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The first message the agent sees. Constant: its only variable is `$2`,
 /// the validated meeting id. No backticks, quotes, apostrophes or other `$`.
-pub const PROMPT: &str = "You are helping me with FlyOnTheWall meeting $2. First call the flyonthewall \
+pub const PROMPT: &str = "You are helping me with Murmur meeting $2. First call the flyonthewall \
 get_meeting tool with that id, then wait for my instructions. When I ask you to change the summary, \
 show me the new text and call save_summary only after I say yes.";
 
@@ -60,7 +60,7 @@ pub fn talk_script(fotwd: &Path, sessions: &Path, ws: &Path) -> String {
     let ws = ws.display();
     format!(
         "#!/bin/sh\n\
-         # Written by FlyOnTheWall for Talk (#372). Regenerated on every launch.\n\
+         # Written by Murmur for Talk (#372). Regenerated on every launch.\n\
          # $1 = client (claude|codex), $2 = meeting id (validated by the daemon)\n\
          cd '{ws}' || exit 1\n\
          P=\"{PROMPT}\"\n\
@@ -384,7 +384,7 @@ mod tests {
         (s, id, rec)
     }
 
-    const BUNDLED: &str = "/Applications/Fly On The Wall.app/Contents/MacOS/fotwd";
+    const BUNDLED: &str = "/Applications/Murmur QA.app/Contents/MacOS/fotwd";
 
     #[test]
     fn unsafe_paths_are_refused_and_spaces_are_fine() {
@@ -420,7 +420,7 @@ mod tests {
             "exec claude \"$P\" --mcp-config '/Users/a/Library/Application Support/x/agent-workspace/flyonthewall.mcp.json'"
         ));
         assert!(s.contains(
-            "-c 'mcp_servers.flyonthewall.command=\"/Applications/Fly On The Wall.app/Contents/MacOS/fotwd\"'"
+            "-c 'mcp_servers.flyonthewall.command=\"/Applications/Murmur QA.app/Contents/MacOS/fotwd\"'"
         ));
         assert!(s.contains(
             "args=[\"mcp\",\"/Users/a/Library/Application Support/x/sessions\",\"--client\",\"codex\"]'"

@@ -1,6 +1,6 @@
 # fotw-speechd
 
-The FluidAudio speech helper (#243). FlyOnTheWall and Murmur are Rust; the
+The FluidAudio speech helper (#243). Murmur is written in Rust; the
 models they want (Parakeet, Silero VAD, and later Nemotron, Parakeet realtime
 EOU and the diarizer) are Swift and Core ML. This one signed executable runs
 them, and the apps talk to it over [the protocol](../../docs/SPEECHD_PROTOCOL.md)

@@ -179,6 +179,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: node --test crates/fotw-web/tests/ui/*.cjs
+      - run: bash tests/packaging/rename.sh
 
   test:
     if: github.event_name != 'schedule'

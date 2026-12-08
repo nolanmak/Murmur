@@ -3,7 +3,7 @@
 ## M1: first macOS dictation slice
 
 Native Control flagsChanged events with a 350 ms hold threshold → pure Dictation state machine → microphone worker →
-lock-free bounded ring → FlyOnTheWall resampler → Deepgram WebSocket → final
+lock-free bounded ring → Murmur resampler → Deepgram WebSocket → final
 transcript → original Accessibility target check → guarded clipboard and native paste shortcut.
 
 AppKit and retained AX objects stay on the main thread. Audio and credential
@@ -33,7 +33,7 @@ No public repository or release is authorized by the current private-development
 Deepgram CloseStream requests final audio processing and then emits Metadata.
 Only is_final results enter the normalizer; its committed chunks are drained after
 Metadata. An unexpected socket close, timeout or cancellation fails without insertion.
-The long-meeting transport in FlyOnTheWall closes its client socket immediately
+The long-meeting transport in Murmur closes its client socket immediately
 on close; the new dictation adapter intentionally waits for the provider to finish.
 
 ## References

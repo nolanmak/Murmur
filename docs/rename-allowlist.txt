@@ -1,0 +1,31 @@
+# Paths that retain the former name, followed by the reason (tab-separated).
+.github/ISSUE_TEMPLATE/bug_report.yml	Unchanged GitHub repository URL.
+.github/ISSUE_TEMPLATE/config.yml	Unchanged GitHub repository URL.
+.github/ISSUE_TEMPLATE/feature_request.yml	Unchanged GitHub repository URL.
+.github/pull_request_template.md	Unchanged GitHub repository URL.
+CHANGELOG.md	Upgrade paths for the former bundle and unchanged GitHub URL.
+CONTRIBUTING.md	Unchanged development signing identity and GitHub URL.
+Cargo.toml	Unchanged GitHub repository URL.
+NOTICE	Original copyright attribution.
+README.md	Former product name and unchanged GitHub URLs.
+SECURITY.md	Unchanged GitHub repository URL.
+THIRD_PARTY_NOTICES.md	Unchanged GitHub repository URL.
+crates/fotw-audio/src/platform/macos/tap.rs	Unchanged Core Audio tap and aggregate-device names.
+crates/fotw-stt/src/common_words_en.txt	Dictionary provenance.
+crates/fotw-stt/src/vocabulary_matcher.rs	Literal vocabulary correction example.
+crates/fotw-stt/tests/fixtures/vocabulary-corrections-v1.json	Literal vocabulary fixtures and expected corrections.
+crates/fotwd/src/native_actions.rs	Unchanged GitHub repository URL.
+crates/fotwd/src/onboard/mod.rs	Unchanged development signing identity.
+crates/fotwd/tests/onboard.rs	Fixtures for the unchanged development signing identity.
+crates/murmur/NOTICE	Original copyright attribution.
+crates/murmur/README.md	Unchanged GitHub repository URL.
+docs/ATTENDEE_RELEASE.md	Unchanged GitHub repository URL.
+docs/DURABLE_SPEECH.md	Unchanged GitHub repository URL.
+docs/SHARING_DOCUMENTS.md	Unchanged GitHub repository URL.
+docs/UPGRADE_CHECKPOINT.md	Unchanged GitHub repository URL.
+docs/VOCABULARY.md	Literal vocabulary correction example.
+docs/dictation/PROVENANCE.md	Unchanged GitHub repository URL.
+docs/specs/MURMUR_MERGE.md	Historical design specification.
+docs/specs/SHARE_AND_TALK.md	Historical design specification.
+justfile	Unchanged development signing identity.
+packaging/licenses/about.hbs	Unchanged GitHub repository URL.

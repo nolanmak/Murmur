@@ -223,7 +223,7 @@ fn preamble(ceremony: &mut dyn Ceremony, first_run: bool) {
     // is. Someone who believes otherwise backs up or syncs the folder and
     // hands other people's voices to whoever can read the copy.
     if first_run {
-        ceremony.tell("  FlyOnTheWall has just created your meeting library. Its database —");
+        ceremony.tell("  Murmur has just created your meeting library. Its database —");
         ceremony.tell("  transcripts, notes, summaries — is encrypted with a key stored in");
         ceremony.tell("  your keychain.");
         ceremony.tell("");

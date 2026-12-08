@@ -15,7 +15,7 @@
 //! the bundle:
 //!
 //! ```text
-//! open -a /path/to/FlyOnTheWall.app --args serve --port 8765
+//! open -a /path/to/Murmur.app --args serve --port 8765
 //! ```
 //!
 //! [`DaemonRecorder::launched_as_app`] reports which of the two happened, so

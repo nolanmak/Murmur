@@ -97,7 +97,7 @@ model suite remains explicit and opt-in.
 This is evidence for part of nolanmak/murmur-deprecated#60, not completion of nolanmak/murmur-deprecated#60 or nolanmak/murmur-deprecated#58. It does not
 validate real microphone input, physical network changes, reconnect after
 release, 120-second real dictation, target-app insertion, TCC, sleep/wake, a truly
-cold model, simultaneous FlyOnTheWall/Murmur usage, or paired Deepgram accuracy.
+cold model, simultaneous meeting recording and dictation, or paired Deepgram accuracy.
 A clean 11-second public clip cannot establish noisy-room, name, accent, or
 meeting quality. Existing synthetic arbitration/cancellation tests complement
 this measurement; they do not replace those native acceptance gates.

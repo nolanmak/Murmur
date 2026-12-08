@@ -1,7 +1,7 @@
 # Attendee release
 
 Every meeting is **confidential by default**. Attendee release is the opt-in
-way to share one meeting with the people who were invited to it. FlyOnTheWall
+way to share one meeting with the people who were invited to it. Murmur
 emails them a reviewed copy: a short summary, the decisions, the action items
 and a cleaned transcript. It sends only to invitees whose address is in a
 domain you allow, and nothing goes out until an independent model review of
@@ -9,7 +9,7 @@ the exact email has run. In approval mode, the default, you must also approve
 it.
 
 Mail goes through the Google Workspace CLI (`gws`), using your own login, in
-the same way GitHub export uses `gh`. There is no FlyOnTheWall server and no
+the same way GitHub export uses `gh`. There is no Murmur server and no
 mail relay.
 
 The design record is issue [#326](https://github.com/nolanmak/FlyOnTheWall/issues/326).
@@ -17,7 +17,7 @@ This page describes what the code does.
 
 ## Archive and release
 
-FlyOnTheWall has two ways to share a meeting, and they answer different
+Murmur has two ways to share a meeting, and they answer different
 questions.
 
 | | GitHub export (the **archive**) | Attendee release |
@@ -247,7 +247,7 @@ The engine id is the engine kind plus a model name:
 - `anthropic-api:<model>` for the Anthropic API engine. The model is the one
   the sharing-document path asks for (currently `claude-opus-5`).
 - `claude-cli:default` and `codex-cli:default` for the CLI engines. The CLIs
-  run their own default model, which FlyOnTheWall can't see, so the id says
+  run their own default model, which Murmur can't see, so the id says
   `default` rather than naming a model.
 
 Switching to a different engine starts the count again for that engine id.
@@ -420,9 +420,9 @@ button, which works as it does in the Outbox.
 
 ### Owner notice
 
-If you set a **Notify address** in an allowed domain, FlyOnTheWall emails it
+If you set a **Notify address** in an allowed domain, Murmur emails it
 when releases are waiting. The subject is
-`FlyOnTheWall: N meetings waiting for release review` and the body is empty.
+`Murmur: N meetings waiting for release review` and the body is empty.
 A notice goes out only when a row has entered `needs_review` or `held` since
 the last notice, and at most once an hour. The time of the last notice is
 recorded only after a successful send, so a failed notice is tried again on a
@@ -447,7 +447,7 @@ verified against version 0.22.5.
    gws gmail users getProfile --params '{"userId":"me"}' --format json
    ```
 
-   The last command is the preflight that FlyOnTheWall runs. Its
+   The last command is the preflight that Murmur runs. Its
    `emailAddress` must be in one of your allowed domains. If you created the
    profile with `GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND` set, the daemon needs
    that variable in its environment too. It is the only `GOOGLE_WORKSPACE_*`

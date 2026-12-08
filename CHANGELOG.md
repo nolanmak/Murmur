@@ -1,6 +1,6 @@
 # Changelog
 
-Notable changes to FlyOnTheWall are recorded here. The format follows
+Notable changes to Murmur are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 There are no releases and no version tags yet. The `0.1.0` in `Cargo.toml` is a
@@ -17,6 +17,26 @@ rest yet; only the library database is. Speech-to-text is Deepgram, or
 whisper.cpp on the Mac itself. Audio capture is implemented for macOS only: `fotw-audio` has Windows
 and Linux modules behind its platform seam, and CI checks that it compiles for
 Windows, but neither captures anything.
+
+### Renamed to Murmur
+
+The macOS app is now `/Applications/Murmur.app` (previously
+`/Applications/FlyOnTheWall.app`). Source builds use
+`packaging/build/Murmur.app` in place of `packaging/build/FlyOnTheWall.app`.
+Quit the old app before upgrading and replace its bundle with the new one.
+
+Update any aliases, scripts, LaunchAgents or custom MCP configs that use the
+old bundle path. For example, change
+`/Applications/FlyOnTheWall.app/Contents/MacOS/fotwd` to
+`/Applications/Murmur.app/Contents/MacOS/fotwd`. Talk refreshes its own MCP
+configuration the next time you open Talk.
+
+The meeting library and existing grants for the recorder should carry over
+with the same signing identity. Enable dictation in Murmur to set up any
+missing Accessibility and Input Monitoring grants. If System Settings shows
+two **Murmur** entries under either permission, keep the one for the new
+meeting-and-dictation app (`com.flyonthewall.fotw`). The other entry belongs
+to the retired standalone dictation app (`com.shipsystems.texttospeech`).
 
 ### Added
 

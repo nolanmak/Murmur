@@ -2,7 +2,7 @@
 //! `fotw-speechd` helper, so words appear while Control is held.
 //!
 //! Murmur sends the microphone's 16 kHz PCM to one `nemotron-3.5` stream as
-//! it is captured (FlyOnTheWall `docs/SPEECHD_PROTOCOL.md`). The helper's
+//! it is captured (Murmur `docs/SPEECHD_PROTOCOL.md`). The helper's
 //! partials are display text only: they go to the attempt's
 //! [`Progress`](crate::fallback::Progress) for the indicator and are never
 //! returned. On release the stream is finished and only its final comes back,

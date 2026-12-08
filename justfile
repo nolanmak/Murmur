@@ -1,4 +1,4 @@
-# FlyOnTheWall build + packaging.
+# Murmur build + packaging.
 #
 # Deliberately hand-rolled rather than cargo-bundle / cargo-packager / cargo-dist:
 #   - cargo-dist cannot produce .app bundles at all
@@ -14,7 +14,7 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 bundle_id  := "com.flyonthewall.fotw"
-app_name   := "FlyOnTheWall"
+app_name   := "Murmur"
 build_dir  := "packaging/build"
 app        := build_dir / app_name + ".app"
 dev_cert   := env_var_or_default("FOTW_DEV_CERT_DIR", env_var("HOME") / ".fotw-dev-cert")
@@ -43,6 +43,7 @@ test:
     CARGO_BUILD_JOBS={{jobs}} cargo test -p fotwd --lib --features experimental-aec live_aec
     CARGO_BUILD_JOBS={{jobs}} cargo test -p fotwd --test live_aec_session --features experimental-aec
     node --test crates/fotw-web/tests/ui/*.cjs
+    bash tests/packaging/rename.sh
     python3 -m unittest discover -s tools/speech-eval/tests
     python3 crates/murmur/scripts/check-repo.py
     cd crates/murmur && python3 -m unittest discover -s tests -p 'test_x11_insertion.py'
@@ -180,7 +181,7 @@ seam:
 
 # ---------------------------------------------------------------- bundle
 
-# Assemble FlyOnTheWall.app around the daemon binary.
+# Assemble Murmur.app around the daemon binary.
 bundle profile="release":
     #!/usr/bin/env bash
     set -euo pipefail

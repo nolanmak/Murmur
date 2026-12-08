@@ -2,12 +2,12 @@
 
 Words appear in the indicator while Control is held, and the final text is
 typed about 50 ms after release. Everything runs on the Mac: Nemotron 3.5 ASR
-Streaming 0.6B (multilingual, NVIDIA, OpenMDW-1.1) in FlyOnTheWall's
+Streaming 0.6B (multilingual, NVIDIA, OpenMDW-1.1) in Murmur's
 `fotw-speechd` helper, through FluidAudio and Core ML.
 
 ## Setup
 
-1. Build Murmur with the helper bundled (`MURMUR_SPEECHD=1 ./scripts/build-app.sh`).
+1. Build Murmur with the helper bundled (`FOTW_SPEECHD=1 just run`).
    Without it, streaming reports that it is unavailable and the batch engine
    takes every dictation. Streaming and Local Parakeet share one helper process.
 2. Install the model once: `murmur speech install-streaming` (about 1.2 GB,
@@ -96,5 +96,5 @@ paste is not included.
 
 The ordinary suite stays model-free:
 - `tests/local_streaming.rs` uses a scripted fake engine.
-- `tests/streaming_speechd.rs` runs the real client against FlyOnTheWall's
+- `tests/streaming_speechd.rs` runs the real client against Murmur's
   `fake-dictation` helper engine.

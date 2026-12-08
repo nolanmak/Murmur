@@ -1,6 +1,6 @@
 # `fotw-shell` — manual QA checklist
 
-Use this checklist to qualify the signed FlyOnTheWall app. Automated shell and
+Use this checklist to qualify the signed Murmur app. Automated shell and
 bridge tests cover state transitions and commands. Owned AppKit fixtures
 exercise the indicator and consent controls in isolation. The signed-app
 checks require LaunchServices, macOS permissions, a browser and a desktop.
@@ -25,7 +25,7 @@ timestamps and redact meeting content and dashboard handoff URLs.
 |---|---|---|
 | Launch and reopen while idle, then repeat during a test recording. | The original process and menu item remain. Reopen opens the existing daemon's dashboard. The recording keeps its elapsed time and capture sources. Idle launch and model setup leave the microphone closed. | |
 | Try Start separately from the menu, global hotkey and dashboard in an all-party jurisdiction. Try with acknowledgement unchecked, then acknowledge. | All three require consent. Capture begins only after acknowledgement. | |
-| Repeat Start with a required permission denied in the test account's macOS privacy settings. | The failure names the missing permission and capture stays closed. Confirm that macOS attributes the permission prompt to FlyOnTheWall. | |
+| Repeat Start with a required permission denied in the test account's macOS privacy settings. | The failure names the missing permission and capture stays closed. Confirm that macOS attributes the permission prompt to Murmur. | |
 | Open an old meeting during recording, then close the dashboard and browser. Stop from the pill and repeat using the menu. | Both controls remain usable. Elapsed time and source status stay visible. Finishing and save/failure reflect the daemon's acknowledgements. | |
 | Exercise reconnect and local fallback during a test recording. | The indicator identifies the affected source and the engine actually in use. Stop remains available during capture. | |
 | Change display scaling, then remove the display showing the pill during recording. Repeat the focus, fullscreen, Spaces and sharing checks below. | The pill fits on a remaining display and Stop stays accessible without activating the app. Record what the remote participant can see. | |
@@ -103,10 +103,10 @@ only a real desktop proves they have the effect they are configured for.
 
 | # | Step | Expected | Result |
 |---|---|---|---|
-| 1.1 | Join a Zoom call. Start recording. Click the pill's **Stop** button. | Zoom stays the active application throughout — its title bar does not dim, its toolbar does not grey out, and the FlyOnTheWall name never appears in the menu bar. | |
+| 1.1 | Join a Zoom call. Start recording. Click the pill's **Stop** button. | Zoom stays the active application throughout — its title bar does not dim, its toolbar does not grey out, and the Murmur name never appears in the menu bar. | |
 | 1.2 | Type into a Zoom chat box, then click anywhere on the pill's background. | Keystrokes continue to land in Zoom's chat box. The text cursor never leaves it. | |
 | 1.3 | With Zoom focused, click the Stop button **once**. | The stop happens on the **first** click. (A borderless window that answers `NO` to `canBecomeKeyWindow` swallows the first click; this is the symptom.) | |
-| 1.4 | ⌘-Tab through applications while recording. | FlyOnTheWall does not appear in the switcher. | |
+| 1.4 | ⌘-Tab through applications while recording. | Murmur does not appear in the switcher. | |
 
 ## 2. CON-02 — the indicator is present and legible **(release blockers)**
 
@@ -175,8 +175,8 @@ one, so this section is checking the OS side rather than our side.
 
 | # | Step | Expected | Result |
 |---|---|---|---|
-| 5.1 | Fresh user account, first launch. | **No** Accessibility permission prompt appears, ever. | |
-| 5.2 | Confirm System Settings → Privacy & Security → Accessibility. | FlyOnTheWall is **not** listed. | |
+| 5.1 | Fresh user account, first launch. | No Accessibility prompt appears before dictation is enabled. | |
+| 5.2 | Confirm System Settings → Privacy & Security → Accessibility. | With dictation disabled on a fresh account, Murmur is absent. | |
 | 5.3 | Press ⇧⌘R with Zoom focused. | The consent prompt appears. Focus stays in Zoom. Complete consent before testing Stop. | |
 | 5.4 | Press ⇧⌘R again. | Recording stops. | |
 | 5.5 | Press and hold ⇧⌘R for two seconds. | Recording toggles **once**, not repeatedly (we act on `Pressed` only, but key repeat is worth confirming). | |
@@ -194,13 +194,13 @@ misses.
 | 6.1 | Launch the signed `.app` from Finder. | No Dock icon appears, not even briefly. No application menu bar. | |
 | 6.2 | Launch the bare `fotwd` binary from a terminal (no bundle, so no `Info.plist`). | Still no Dock icon — this is the case `setActivationPolicy` alone covers. | |
 | 6.3 | Start via a `launchd` job at login. | Comes up as an accessory; the menu-bar item appears. | |
-| 6.4 | With the app running, ⌘-Tab. | FlyOnTheWall is absent from the switcher. | |
+| 6.4 | With the app running, ⌘-Tab. | Murmur is absent from the switcher. | |
 
 ### What the launch path does to TCC (issue #51, measured 2026-08-13, macOS 26.3)
 
 `responsibility_get_pid_responsible_for_pid`, against the dev-signed bundle:
 
-- **`open -a FlyOnTheWall.app`** (what `just run` does): the responsible process
+- **`open -a Murmur.app`** (what `just run` does): the responsible process
   is **the app itself**, and `tccd`'s `AUTHREQ_ATTRIBUTION` line carries no
   `responsible=` entry at all — only `accessing={com.flyonthewall.fotw}`.
 - **`Contents/MacOS/fotwd` from a shell**: responsible is
@@ -340,3 +340,21 @@ observable, because `acknowledged` is only ever *read* while a prompt exists
 and every transition into "a prompt exists" resets it; they are kept as
 defence in depth for the day someone edits that third mechanism, which *is*
 covered.
+
+## Murmur rename upgrade
+
+Status: pending on an existing signed macOS installation with the dictation
+host integration from #449. This checkout starts at the import in #452, so
+it cannot exercise the merged dictation path.
+
+In a test account with a populated library and previously granted permissions,
+quit the old app and replace its bundle with the signed Murmur build. Keep the
+same signing identity. Record the macOS version, build revision and outcome for
+each check.
+
+- [ ] Open the existing library without a new Keychain prompt.
+- [ ] Record system audio and confirm it appears in playback.
+- [ ] Dictate into a disposable text field without re-granting Accessibility
+  or Input Monitoring. Record any renewal prompts for the Q2 result.
+- [ ] Confirm System Settings lists Murmur and identify the current entry if
+  the retired standalone app also appears.
