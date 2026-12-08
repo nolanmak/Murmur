@@ -2663,7 +2663,12 @@ impl Drop for Mounted {
 pub fn mount(mtm: MainThreadMarker, embed: Embed) -> Result<Mounted, String> {
     embed::set_embedded(true);
     embed::clear_poison();
-    let (shell, timer) = start(mtm, Some(embed))?;
+    // The last unmount's release may still be stopping the helper; this
+    // mount's helper must not be the one it stops.
+    crate::speechd::resume_shared();
+    let (shell, timer) = start(mtm, Some(embed)).inspect_err(|_| {
+        crate::speechd::release_shared();
+    })?;
     let Root::Sub(submenu) = shell.borrow().menu.clone() else {
         unreachable!("an embedded shell builds a submenu")
     };
