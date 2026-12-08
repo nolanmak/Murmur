@@ -2466,11 +2466,11 @@ Used by:
 Used by:
 
 - futures-channel 0.3.33
-- futures-core 0.3.33
+- futures-core 0.3.34
 - futures-io 0.3.34
 - futures-sink 0.3.34
-- futures-task 0.3.33
-- futures-util 0.3.33
+- futures-task 0.3.34
+- futures-util 0.3.34
 
 ````text
                               Apache License
@@ -4157,7 +4157,7 @@ Used by:
 - filetime 0.2.29
 - flate2 1.1.9
 - fnv 1.0.7
-- form_urlencoded 1.2.2
+- form_urlencoded 1.2.3
 - global-hotkey 0.8.0
 - hashbrown 0.17.1
 - httparse 1.10.1
@@ -4175,7 +4175,10 @@ Used by:
 - percent-encoding 2.3.2
 - png 0.18.1
 - primal-check 0.3.4
-- rtrb 0.3.5
+- regex-automata 0.4.18
+- regex-syntax 0.8.11
+- regex 1.13.1
+- rtrb 0.4.1
 - rustix 1.1.4
 - security-framework-sys 2.17.0
 - security-framework 3.7.0
@@ -4189,8 +4192,8 @@ Used by:
 - tungstenite 0.29.0
 - unicase 2.9.0
 - unicode-segmentation 1.13.3
-- url 2.5.8
-- uuid 1.24.0
+- url 2.5.9
+- uuid 1.28.0
 
 ````text
                               Apache License
@@ -6297,6 +6300,7 @@ Used by:
 - objc2-app-kit 0.3.2
 - objc2-core-foundation 0.3.2
 - objc2-core-graphics 0.3.2
+- objc2-event-kit 0.3.2
 - objc2-quartz-core 0.3.2
 - pin-project-lite 0.2.19
 - proc-macro2 1.0.107
@@ -6310,7 +6314,7 @@ Used by:
 - serde 1.0.229
 - serde_core 1.0.229
 - serde_derive 1.0.229
-- serde_json 1.0.151
+- serde_json 1.0.157
 - serde_path_to_error 0.1.20
 - serde_urlencoded 0.7.1
 - syn 2.0.119
@@ -7607,7 +7611,10 @@ SOFTWARE.
 
 Used by:
 
+- aho-corasick 1.1.5
 - byteorder 1.5.0
+- jiff-core 0.1.8
+- jiff 0.2.46
 - memchr 2.8.3
 - walkdir 2.5.0
 
