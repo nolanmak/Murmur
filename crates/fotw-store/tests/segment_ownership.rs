@@ -12,17 +12,7 @@ use fotw_store::{Db, LATEST_SCHEMA_VERSION, SearchQuery};
 use rusqlite::{Connection, params};
 
 mod common;
-use common::{test_key, tmp_db};
-
-fn raw(path: &std::path::Path) -> Connection {
-    let conn = Connection::open(path).unwrap();
-    conn.execute_batch(&format!(
-        "PRAGMA key = \"x'{}'\";PRAGMA cipher_page_size = 4096;",
-        "01".repeat(32)
-    ))
-    .unwrap();
-    conn
-}
+use common::{raw_fixture_db as raw, test_key, tmp_db};
 
 /// Every migration up to and including 0011: the schema a library is in on
 /// the build before this change.
