@@ -72,6 +72,28 @@ pub fn load_setting(
     }
 }
 
+/// The old standalone app's bundle identifier.
+pub const OLD_BUNDLE_ID: &str = "com.shipsystems.texttospeech";
+
+/// The old app's login agent label; its plist is `<label>.plist`.
+pub const OLD_LOGIN_AGENT: &str = "com.shipsystems.texttospeech.login";
+
+/// Unload and delete the old app's login agent, so it cannot reopen the old
+/// app at the next login and take the hotkey back. `bootout` is given the
+/// label and unloads it; that it was not loaded is not an error. Does
+/// nothing when the plist is absent, so it is safe on every start. Returns
+/// whether there was one.
+pub fn remove_login_agent(launch_agents: &std::path::Path, bootout: impl FnOnce(&str)) -> bool {
+    let plist = launch_agents.join(format!("{OLD_LOGIN_AGENT}.plist"));
+    if !plist.exists() {
+        return false;
+    }
+    // Unloaded before the file goes: launchd keeps a loaded job without it.
+    bootout(OLD_LOGIN_AGENT);
+    let _ = std::fs::remove_file(&plist);
+    true
+}
+
 /// What the Dictation submenu says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -446,6 +468,27 @@ mod tests {
             used,
             |_| Ok(())
         ));
+    }
+
+    #[test]
+    fn removing_the_login_agent_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let plist = dir.path().join("com.shipsystems.texttospeech.login.plist");
+        std::fs::write(&plist, "<plist/>").unwrap();
+        let other = dir.path().join("com.example.other.plist");
+        std::fs::write(&other, "<plist/>").unwrap();
+
+        let booted = RefCell::new(Vec::new());
+        let bootout = |label: &str| booted.borrow_mut().push(label.to_owned());
+        assert!(remove_login_agent(dir.path(), bootout));
+        assert!(!plist.exists());
+        assert_eq!(*booted.borrow(), ["com.shipsystems.texttospeech.login"]);
+
+        // Every later start finds nothing and does nothing.
+        assert!(!remove_login_agent(dir.path(), |_| panic!(
+            "nothing to unload"
+        )));
+        assert!(other.exists(), "no other agent is touched");
     }
 
     #[test]

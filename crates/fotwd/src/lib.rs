@@ -236,6 +236,9 @@ pub mod recorder_lifecycle;
 
 pub mod dictation;
 
+#[cfg(all(target_os = "macos", feature = "dictation"))]
+pub mod dictation_macos;
+
 pub mod quiescence;
 
 /// App-owned, network-isolated local summary inference.
