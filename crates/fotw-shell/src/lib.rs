@@ -1,4 +1,4 @@
-//! `fotw-shell` — FlyOnTheWall's native macOS shell, in pure Rust.
+//! `fotw-shell` — Murmur's native macOS shell, in pure Rust.
 //!
 //! No Swift, no Xcode project, no `.xib`: an `NSPanel` subclass built with
 //! `objc2`, a menu-bar item through `tray-icon`, and Carbon global hotkeys

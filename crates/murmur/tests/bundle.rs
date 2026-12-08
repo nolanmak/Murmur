@@ -73,3 +73,13 @@ fn a_file_deeper_in_a_bundle_belongs_to_that_bundle() {
         Some("com.shipsystems.texttospeech")
     );
 }
+
+#[test]
+fn app_bundle_is_the_app_folder_around_the_executable() {
+    use murmur::bundle::app_bundle;
+    assert_eq!(
+        app_bundle(Path::new("/Apps/Murmur.app/Contents/MacOS/murmur")),
+        Some(PathBuf::from("/Apps/Murmur.app"))
+    );
+    assert_eq!(app_bundle(Path::new("/repo/target/debug/murmur")), None);
+}

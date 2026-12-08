@@ -1,6 +1,6 @@
 # Local-engine contention on the target Mac
 
-This opt-in suite compares the actual FlyOnTheWall `WhisperEngine` (two
+This opt-in suite compares the actual Murmur `WhisperEngine` (two
 recognizers sharing one model context) with Murmur's actual local HTTP adapter
 and its independently managed whisper.cpp server. It uses the existing pinned
 small.en model and public JFK clip. No capture, library, provider credentials,

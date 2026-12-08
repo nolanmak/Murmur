@@ -2,7 +2,7 @@
 
 Local Parakeet is Murmur's default local engine: Parakeet Unified 0.6B
 (English, int8 Core ML) behind Silero VAD, both run by the shared
-`fotw-speechd` helper from FlyOnTheWall (nolanmak/murmur-deprecated#243). It is the default local engine
+`fotw-speechd` helper from the recorder (nolanmak/murmur-deprecated#243). It is the default local engine
 for new installs and the engine Offline-all uses on them; Local Whisper stays
 selectable and is still needed for languages other than English.
 
@@ -75,26 +75,22 @@ Apache-2.0. They are shown under Transcription → Local model licenses and in
 
 ```sh
 export FOTW_FLUIDAUDIO_SOURCE=/path/to/FluidAudio   # 0.17.3 at a6b826ce…
-MURMUR_SPEECHD=1 ./scripts/build-app.sh
+FOTW_SPEECHD=1 just dev-sign
 ```
 
-`scripts/build-speechd.sh` builds `fotw-speechd` from the FlyOnTheWall source
-Cargo.lock pins (Swift 6.2+), and `scripts/sign-app.sh` signs it into
-`Contents/Helpers/fotw-speechd` before the app, with its own identifier,
-the hardened runtime and `packaging/speechd-entitlements.plist` (empty). The
-build fails if the helper is missing, carries the microphone entitlement, or
-is not hardened. Without `MURMUR_SPEECHD=1` no Swift is needed and Local
-Parakeet reports that the build lacks the helper.
-
-The pinned revision contains the helper (#253, bundled as in
-nolanmak/murmur-deprecated#254). `MURMUR_SPEECHD_SOURCE=<FlyOnTheWall checkout>` builds from another
-checkout instead, for local work on the helper only.
+`just speechd-helper` builds `fotw-speechd` (Swift 6.2+), and the signing
+recipes sign it into `Contents/Helpers/fotw-speechd` before the app, with its
+own identifier, the hardened runtime and `packaging/speechd-entitlements.plist`
+(empty). `just verify-bundle` fails if the helper is missing, carries the
+microphone entitlement, or is not hardened. Without `FOTW_SPEECHD=1` no Swift
+is needed and Local Parakeet reports that the build lacks the helper. See
+`helpers/fotw-speechd/README.md`.
 
 ## Tests
 
 - Ordinary suite (offline, no model): `tests/local_parakeet.rs` uses a fake
   loader for the refusal, binding, gating, trimming and one-line rules;
-  `tests/speechd_backend.rs` runs the real adapter against FlyOnTheWall's
+  `tests/speechd_backend.rs` runs the real adapter against the recorder's
   model-free `fotw-speechd-fake`, built offline from the pinned source.
 - Real-model suite (separate, explicit):
   `python3 scripts/eval-local-parakeet.py --helper PATH --models DIR --corpus DIR`

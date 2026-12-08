@@ -1,6 +1,6 @@
 # Contributing
 
-FlyOnTheWall is a macOS meeting recorder written in Rust. This file covers what
+Murmur is a macOS meeting recorder written in Rust. This file covers what
 to install, how to build and test, what the dev-signing setup changes on your
 Mac, how to run the app from source, and what a pull request needs.
 
@@ -293,7 +293,7 @@ So:
    nothing else, in your user trust settings (`security add-trusted-cert -r
    trustRoot -p codeSign`); `codesign` ignores an untrusted identity. No
    administrator trust settings are changed and nothing runs under `sudo`.
-4. **Signatures.** `packaging/build/FlyOnTheWall.app`, `target/debug/fotwd`,
+4. **Signatures.** `packaging/build/Murmur.app`, `target/debug/fotwd`,
    `target/debug/fotw` and the built examples are signed with that identity,
    all under the identifier `com.flyonthewall.fotw`.
 
@@ -346,12 +346,12 @@ just run
    `~/Library/Application Support/com.flyonthewall.fotw/db.sqlite3`, it runs
    the bundle's own `fotwd list` in your terminal. The library database is
    encrypted with a key kept in your login keychain (recorded audio is not; see
-   [README.md](README.md#privacy)), and FlyOnTheWall will not create it until
+   [README.md](README.md#privacy)), and Murmur will not create it until
    you have seen its Recovery Key: the key is printed, you type two of its
    groups back, and then you type the phrase `i have written it down`. Write
    the key on paper. If you stop partway, nothing is created and `just run`
    stops there too.
-3. Launches the app with `open -a "$(pwd)/packaging/build/FlyOnTheWall.app"
+3. Launches the app with `open -a "$(pwd)/packaging/build/Murmur.app"
    --args serve`. The daemon serves the UI on `127.0.0.1` and opens it in your
    browser.
 
@@ -369,7 +369,7 @@ If `just run` finishes and no browser tab opens, read
 `~/Library/Application Support/com.flyonthewall.fotw/fotwd.log`. For example, a
 library whose key is no longer in the keychain is refused there, with
 instructions for `fotwd recover` (run it as
-`packaging/build/FlyOnTheWall.app/Contents/MacOS/fotwd recover`; it records
+`packaging/build/Murmur.app/Contents/MacOS/fotwd recover`; it records
 nothing either). [README.md](README.md) explains the Recovery Key and what to
 back up.
 
@@ -426,12 +426,12 @@ Runs `os_store_round_trips_against_the_real_keychain` (in
 Run it when you change the key store in `crates/fotw-secrets`.
 
 > **Warning: this can lock you out of a real library.** Both tests write under
-> FlyOnTheWall's real keychain service, `com.flyonthewall.fotw`. The KEY-01 test
+> Murmur's real keychain service, `com.flyonthewall.fotw`. The KEY-01 test
 > writes a test value to every account the app uses, `db:masterkey` and the
 > four `apikey:*` entries, and deletes them all at the end. On a user account
-> where FlyOnTheWall already has a library, that replaces the library's master
+> where Murmur already has a library, that replaces the library's master
 > key and then deletes it. Run these tests only in a user account that has no
-> FlyOnTheWall library and no stored API keys.
+> Murmur library and no stored API keys.
 
 On macOS, cargo's test binaries are not signed with the dev identity, and the
 code notes that such a binary writing to the login keychain can raise an
@@ -440,7 +440,7 @@ it, not over SSH.
 
 #### Keychain access across a release update
 
-Before 1.0, test the login Keychain ACL with two distinct FlyOnTheWall builds
+Before 1.0, test the login Keychain ACL with two distinct Murmur builds
 signed with the release Developer ID and notarized and stapled by the release
 pipeline. Use the same macOS architecture for both builds. Run this check on
 the bundled `fotwd`, which is the executable that opens the library:
@@ -453,7 +453,7 @@ The check requires different CDHashes and verifies that the new executable
 satisfies the old executable's designated requirement. To test the ACL itself:
 
 1. In a disposable macOS user account or VM with an unlocked login Keychain
-   and no FlyOnTheWall data, install the old app. Use its bundled `fotwd list`
+   and no Murmur data, install the old app. Use its bundled `fotwd list`
    in a Terminal to complete the Recovery Key ceremony and create the test
    library. Run it again and confirm the old build opens the library without a
    Keychain prompt. Quit the old app and any running `fotwd` processes.

@@ -1,6 +1,6 @@
 # Upgrade checkpoint
 
-Validated dashboard checkpoint: FlyOnTheWall main at `5da188713583b3365827160392552d7c0c5c3e57`,
+Validated dashboard checkpoint: Murmur main at `5da188713583b3365827160392552d7c0c5c3e57`,
 including [#212](https://github.com/nolanmak/FlyOnTheWall/pull/212). This records a
 specific tested source checkpoint, not a published release or laptop acceptance.
 

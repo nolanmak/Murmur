@@ -223,11 +223,11 @@ impl MenuModel {
             notes: MenuButton::new("Open Notes", true),
             disclosure: MenuButton::new("Disclosure Kit…", true),
             settings: MenuButton::new("Settings…", true),
-            about: MenuButton::new("About FlyOnTheWall", true),
+            about: MenuButton::new("About Murmur", true),
             // Deliberately always enabled. Quitting stops the recording, which
             // is a legitimate way to end a session; refusing to quit while
             // recording traps the user in the state they are trying to leave.
-            quit: MenuButton::new("Quit FlyOnTheWall", true),
+            quit: MenuButton::new("Quit Murmur", true),
         }
     }
 

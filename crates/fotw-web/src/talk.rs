@@ -55,7 +55,7 @@ pub enum TalkError {
     /// A path the launcher must quote contains `'`, `"`, `\` or a control
     /// character.
     UnsupportedPath,
-    /// macOS refused to let FlyOnTheWall control Terminal (`-1743`).
+    /// macOS refused to let Murmur control Terminal (`-1743`).
     AutomationDenied,
     /// The workspace could not be written, or `osascript` failed or hung.
     LaunchFailed,

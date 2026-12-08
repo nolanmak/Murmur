@@ -4,7 +4,7 @@
 // written only after a whole install validates, the size-checked readiness
 // test, and one shared operation per model.
 //
-// Changed for FlyOnTheWall: every plan is an exact revision with each file's
+// Changed for this project: every plan is an exact revision with each file's
 // SHA-256 (PinnedModels.swift) instead of `main` plus discovery; there is no
 // mirror and no legacy-cache promotion; an install stages into a fresh
 // directory and is selected only once every file has matched its hash, so a

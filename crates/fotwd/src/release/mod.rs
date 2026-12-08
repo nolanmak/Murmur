@@ -452,7 +452,7 @@ pub enum NoticeOutcome {
 #[must_use]
 pub fn notice_subject(waiting: usize) -> String {
     let noun = if waiting == 1 { "meeting" } else { "meetings" };
-    format!("FlyOnTheWall: {waiting} {noun} waiting for release review")
+    format!("Murmur: {waiting} {noun} waiting for release review")
 }
 
 /// The only path that sends the owner notice (D16): content-free, at most
@@ -1039,7 +1039,7 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(
             sent[0].subject,
-            "FlyOnTheWall: 3 meetings waiting for release review"
+            "Murmur: 3 meetings waiting for release review"
         );
         assert_eq!(sent[0].body, "");
         assert_eq!(sent[0].attachment, None);
@@ -1047,7 +1047,7 @@ mod tests {
         assert_eq!(*store.last.lock().unwrap(), Some(100));
         assert_eq!(
             notice_subject(1),
-            "FlyOnTheWall: 1 meeting waiting for release review"
+            "Murmur: 1 meeting waiting for release review"
         );
     }
 

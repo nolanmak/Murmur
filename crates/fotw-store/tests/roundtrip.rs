@@ -1551,7 +1551,7 @@ fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
 #[test]
 fn the_archive_is_readable_without_the_database_key() {
     // The whole point of "no lock-in": the archive must be usable by something
-    // that is not FlyOnTheWall. Parsing it with a plain JSON reader and no key
+    // that is not Murmur. Parsing it with a plain JSON reader and no key
     // is the proof.
     let (f, db) = fixture();
     db.export_library(&f.archive, &ArchiveOptions::default(), &mut |_| {})

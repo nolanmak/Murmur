@@ -152,7 +152,7 @@ Incomplete cleanup retains the callback/block/queue/device bundle until process
 exit instead of freeing memory still referenced by native code. The supervisor
 blocks both automatic and manual retry, and macOS fences later tap instances for
 that source across recording sessions. The recording health panel asks the user
-to reopen FlyOnTheWall. The other source can continue recording.
+to reopen Murmur. The other source can continue recording.
 
 These tests inject registration/start/stop/unregistration/dependency failures;
 they do not exercise real microphones, process-tap permissions, sleep/wake, or
@@ -175,7 +175,7 @@ macOS adapter; they do not open a real device or request permissions.
 
 ### Concurrent process-tap reproduction on macOS
 
-On a test Mac with macOS 14.4 or later, stop other FlyOnTheWall recordings and
+On a test Mac with macOS 14.4 or later, stop other Murmur recordings and
 keep a local audio file playing through the default output. Run from an
 interactive terminal where you can see any System Audio Recording prompt.
 

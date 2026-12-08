@@ -1,6 +1,6 @@
-# FlyOnTheWall — Requirements & Scoping
+# Murmur — Requirements & Scoping
 
-> **This is the design record from 2026-08, not a description of the current code.** It is the requirements and design document FlyOnTheWall was planned from, with corrections added inline as parts were built. Where it differs from the code or the [README](../README.md), the code and the README are authoritative. The two differences that matter most: speech-to-text is Deepgram only today, and recorded audio (session `.pcm` files while recording, `media/…/*.opus` afterwards) is not yet encrypted at rest. Only the library database is encrypted.
+> **This is the design record from 2026-08, not a description of the current code.** It is the requirements and design document Murmur was planned from, with corrections added inline as parts were built. Where it differs from the code or the [README](../README.md), the code and the README are authoritative. The two differences that matter most: speech-to-text is Deepgram only today, and recorded audio (session `.pcm` files while recording, `media/…/*.opus` afterwards) is not yet encrypted at rest. Only the library database is encrypted.
 
 **Status:** Draft v1 · **Date:** 2026-08-09 · **Owner:** nolanmak
 
@@ -33,7 +33,7 @@ An open-source, local-first desktop meeting recorder. Captures system audio + mi
 
 ## 1. What this is
 
-FlyOnTheWall is a macOS menu-bar app that records both sides of a meeting — the microphone (you) and the system audio output (everyone else) — as two independent streams, with no bot joining the call and no vendor backend in the audio path. It transcribes with a provider the user chooses and pays for directly (Deepgram, ElevenLabs, OpenAI, or fully on-device), then produces a document that fuses the transcript with the sparse notes the user typed during the call. Transcripts, notes and summaries live in an encrypted SQLite database on the user's own disk. *(2026-09: recorded audio sits beside that database and is not yet encrypted at rest, see §9.5 correction 6; Deepgram is the only speech-to-text provider implemented so far.)*
+Murmur is a macOS menu-bar app that records both sides of a meeting — the microphone (you) and the system audio output (everyone else) — as two independent streams, with no bot joining the call and no vendor backend in the audio path. It transcribes with a provider the user chooses and pays for directly (Deepgram, ElevenLabs, OpenAI, or fully on-device), then produces a document that fuses the transcript with the sparse notes the user typed during the call. Transcripts, notes and summaries live in an encrypted SQLite database on the user's own disk. *(2026-09: recorded audio sits beside that database and is not yet encrypted at rest, see §9.5 correction 6; Deepgram is the only speech-to-text provider implemented so far.)*
 
 ### Why not just use Granola, Otter, or a bot?
 
@@ -1033,7 +1033,7 @@ Sync is a non-goal, but these keep the door open at ~2 weeks instead of a rewrit
 
 **Egress.** A hard allowlist in the HTTP/WS layer: `api.deepgram.com`, `api.elevenlabs.io` (+ the four regional residency hosts), `api.openai.com`, `api.anthropic.com`, plus the GitHub update endpoint. A startup assertion and a CI test fail the build if any audio-carrying request targets anything else. **This is the technical backing for "no vendor backend relays your audio" — without it, that claim is marketing.**
 
-> **Correction (2026-09).** Not built as described. `is_allowed` in `crates/fotwd/src/transport.rs` has no callers outside that file, and the Deepgram WebSocket in `crates/fotw-stt/src/deepgram_stream.rs` connects with `connect_async` directly, so no allowlist, startup assertion or CI test gates the audio-carrying connection today. Audio still goes straight to the provider, with no FlyOnTheWall server in between.
+> **Correction (2026-09).** Not built as described. `is_allowed` in `crates/fotwd/src/transport.rs` has no callers outside that file, and the Deepgram WebSocket in `crates/fotw-stt/src/deepgram_stream.rs` connects with `connect_async` directly, so no allowlist, startup assertion or CI test gates the audio-carrying connection today. Audio still goes straight to the provider, with no Murmur server in between.
 
 **Provider privacy flags, injected at transport with no bypass.** See KEY-03. Per-provider posture as of 2026-08-09:
 
@@ -1044,7 +1044,7 @@ Sync is a non-goal, but these keep the door open at ~2 weeks instead of a rewrit
 | Anthropic | ✅ no training; content not retained by default | — | Fable 5 / Mythos 5 are Covered Models requiring 30-day retention and are excluded from ZDR |
 | ElevenLabs | ⚠️ **retains by default; Zero Retention Mode is enterprise-only** | `enable_logging=false` (no-op on non-enterprise) | show an explicit in-product warning |
 
-FlyOnTheWall sends `mip_opt_out=true` to request exclusion from Deepgram's Model Improvement Partnership. Deepgram's program documentation describes processing-limited retention. The self-serve terms and DPA applicable to PAYG accounts still need review for retention and deletion obligations and any exceptions. Keep public privacy copy limited to the opt-out request until those contractual terms are verified. [Deepgram MIP documentation](https://developers.deepgram.com/docs/the-deepgram-model-improvement-partnership-program)
+Murmur sends `mip_opt_out=true` to request exclusion from Deepgram's Model Improvement Partnership. Deepgram's program documentation describes processing-limited retention. The self-serve terms and DPA applicable to PAYG accounts still need review for retention and deletion obligations and any exceptions. Keep public privacy copy limited to the opt-out request until those contractual terms are verified. [Deepgram MIP documentation](https://developers.deepgram.com/docs/the-deepgram-model-improvement-partnership-program)
 
 **Telemetry: none, compiled out — not a disabled flag.** No analytics SDK, no phone-home, no update ping without opt-in. The telemetry crate, if ever added, must not depend on `fotw-secrets` — enforced at the crate boundary. Crash reporting, if offered, is opt-in per install, ships symbolicated stack + OS version only, and scrubs home paths.
 
@@ -1066,7 +1066,7 @@ Egress is only half the problem. The daemon holds every transcript and can read 
 | ING-06 | **Explicit `Origin` check inside the WS handler before `on_upgrade`** — `axum 0.8.9`'s `ws.rs` contains **zero occurrences of "origin"** | a hostile page reading **live transcript deltas of a meeting in progress**. Same-origin integration tests will not catch this. |
 | ING-07 | Single-use ≤10 s WS ticket from an authenticated POST | browsers cannot set headers on a WS handshake, so this must be designed in, not retrofitted with a cookie |
 | ING-08 | **No cookies, ever.** `localStorage` (keyed by full origin *including port*, paired with the stable default port so tabs share one login) + `Authorization: Bearer` | cookie port-blindness — RFC 6265 scopes by host, so a cookie from `127.0.0.1:51234` is sent to every other localhost service. Zero ambient credentials makes CSRF structurally impossible. |
-| ING-09 | **Uniform bare 404** for every auth/host/origin failure — no body, no `WWW-Authenticate`, no differential latency | fingerprinting. A `401` with a realm tells a port-scanning page *"FlyOnTheWall is running — this user is in a meeting right now."* |
+| ING-09 | **Uniform bare 404** for every auth/host/origin failure — no body, no `WWW-Authenticate`, no differential latency | fingerprinting. A `401` with a realm tells a port-scanning page *"Murmur is running — this user is in a meeting right now."* |
 | ING-10 | One-time ≤30 s handoff token in the launch URL, burned on redemption, stripped via `history.replaceState`; `Referrer-Policy: no-referrer` | `open::that` execs `/usr/bin/open <url>`, putting the token in the **process argv** and in **synced browser history** |
 | ING-11 | Strict CSP on the SPA shell | transcripts contain attacker-influenced text — a participant can say anything, and a calendar description can carry markup |
 | ING-12 | State file mode 0600 in a 0700 dir, temp-file + `rename(2)` | another *user account* on a shared Mac reading the port and secret |

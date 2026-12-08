@@ -1,6 +1,6 @@
 # Security policy
 
-FlyOnTheWall records meetings, keeps their transcripts in a local library, and
+Murmur records meetings, keeps their transcripts in a local library, and
 serves a dashboard on `127.0.0.1`. A flaw in it can expose conversations of
 people who never chose to use it, so please report problems privately.
 
@@ -35,7 +35,7 @@ private way to get in touch and contains no details of the problem.
 
 ## What to expect
 
-FlyOnTheWall has a single maintainer working on it in their own time, so
+Murmur has a single maintainer working on it in their own time, so
 handling is best effort. There is no guaranteed response time, no support
 contract and no bug bounty. What you can expect:
 
@@ -83,7 +83,7 @@ code in [crates/fotw-web/src/lib.rs](crates/fotw-web/src/lib.rs):
 
 In-scope examples: a web page or DNS-rebinding setup that can read the library or
 a live transcript, change settings, or start a recording; a way for a page to
-tell that FlyOnTheWall is running; script injection through text that reaches the
+tell that Murmur is running; script injection through text that reaches the
 dashboard, such as a transcript or a meeting title; another macOS user account
 reading the port and secret.
 
@@ -109,7 +109,7 @@ forbids.
 ### GitHub export
 
 A finished meeting can be pushed to a repository the user configures. The push
-runs through the user's own authenticated `gh` CLI, so FlyOnTheWall never holds
+runs through the user's own authenticated `gh` CLI, so Murmur never holds
 a GitHub token, and every push is recorded in `audit.jsonl`. Code:
 [crates/fotwd/src/github.rs](crates/fotwd/src/github.rs) and
 [crates/fotw-web/src/github.rs](crates/fotw-web/src/github.rs).
@@ -169,7 +169,7 @@ no need to report them. A pull request that closes the first one is welcome.
 - **What has left the machine cannot be deleted from it.** Audio sent to
   Deepgram, transcripts sent to Anthropic or a CLI engine, and anything pushed
   to GitHub are subject to those services' own retention. Deleting a meeting in
-  FlyOnTheWall does not reach them.
+  Murmur does not reach them.
 - **Development builds and macOS permissions.** An unsigned or ad-hoc-signed
   build run from a terminal can inherit the terminal's audio permission. That is
   a development hazard documented in [CONTRIBUTING.md](CONTRIBUTING.md), not a

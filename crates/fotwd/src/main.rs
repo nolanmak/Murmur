@@ -1,4 +1,4 @@
-//! `fotwd` — the FlyOnTheWall daemon, and the command line for its library.
+//! `fotwd` — the Murmur daemon, and the command line for its library.
 //!
 //! `fotwd serve` is what the app bundle runs: the loopback web dashboard,
 //! recordings started from it, transcription with Deepgram or on-device
@@ -633,7 +633,7 @@ fn export_all_command(args: &[String]) -> ExitCode {
     println!("  ⚠  THIS ARCHIVE WILL NOT BE ENCRYPTED.");
     println!("     Your library database is stored encrypted. This archive is not:");
     println!("     every transcript, note and summary will be readable by anyone who");
-    println!("     can read these files. Deleting a meeting in FlyOnTheWall will not");
+    println!("     can read these files. Deleting a meeting in Murmur will not");
     println!("     reach into it.");
     if include_audio {
         println!("     The audio files are copied as they are on disk, where they are");
@@ -1105,7 +1105,7 @@ async fn record(root: PathBuf, seconds: u64, acknowledged: bool) -> ExitCode {
 fn onboard() -> ExitCode {
     use fotwd::onboard::{Environment, HostProbe, PROBE_WINDOW, Report, Step, interpret};
 
-    println!("FlyOnTheWall onboarding");
+    println!("Murmur onboarding");
     println!();
     #[cfg(target_os = "macos")]
     if platform::macos::likely_builtin_speaker_route() {
@@ -1193,7 +1193,7 @@ fn detect(seconds: u64) -> ExitCode {
     // a StartCapture.
     let mut shell = ShellCore::new();
 
-    println!("FlyOnTheWall detect — {seconds}s, recording nothing");
+    println!("Murmur detect — {seconds}s, recording nothing");
     println!("  conjunction: a known conferencing app AND that app holding the mic");
     println!();
 

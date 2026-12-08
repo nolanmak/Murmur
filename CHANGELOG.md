@@ -1,6 +1,7 @@
 # Changelog
 
-Notable changes to FlyOnTheWall are recorded here. The format follows
+Notable changes to Murmur (FlyOnTheWall until the rename below) are recorded
+here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 There are no releases and no version tags yet. The `0.1.0` in `Cargo.toml` is a
@@ -8,6 +9,16 @@ placeholder, not a release, and how versions will be numbered is decided at the
 first one.
 
 ## [Unreleased]
+
+### Changed
+
+- **The app is now named Murmur, and voice dictation is built in.** The old
+  standalone Murmur dictation app is merged into this one: dictation runs in
+  the app's own process, is turned on from the menu-bar icon's **Dictation**
+  submenu, and is off by default unless the old app was used on this Mac. The
+  bundle is `Murmur.app`; its identifier, keychain service and data folder are
+  unchanged. See [docs/RENAME_TO_MURMUR.md](docs/RENAME_TO_MURMUR.md) for what
+  to update by hand.
 
 Everything on `main` today. It is an early build: macOS 14.4 or later only,
 built from source.
