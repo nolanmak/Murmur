@@ -117,15 +117,25 @@ struct NeverStoppingTap {
 }
 
 impl NeverStoppingTap {
-    fn pair() -> (Box<dyn AudioTap>, Arc<AtomicBool>) {
-        let released = Arc::new(AtomicBool::new(false));
+    fn pair() -> (Box<dyn AudioTap>, ReleaseStopOnDrop) {
+        let release = ReleaseStopOnDrop::default();
         (
             Box::new(Self {
                 id: TapId::system_default(),
-                released: Arc::clone(&released),
+                released: Arc::clone(&release.0),
             }),
-            released,
+            release,
         )
+    }
+}
+
+// Also unblock stop() during unwinding, before the runtime waits for it.
+#[derive(Default)]
+struct ReleaseStopOnDrop(Arc<AtomicBool>);
+
+impl Drop for ReleaseStopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
     }
 }
 
@@ -297,7 +307,7 @@ impl Drop for RunawayOwner {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_tap_that_never_returns_from_stop_still_ends_the_session() {
     let root = tmpdir("wedged-stop");
-    let (tap, released) = NeverStoppingTap::pair();
+    let (tap, release) = NeverStoppingTap::pair();
     let mut control = SessionControl::new();
     control.deadlines = FinishDeadlines {
         close: Duration::from_millis(200),
@@ -316,10 +326,7 @@ async fn a_tap_that_never_returns_from_stop_still_ends_the_session() {
     let began = Instant::now();
     let ended = finished.recv_timeout(Duration::from_secs(20));
     let waited = began.elapsed();
-    // Released before any assertion: a panic would drop the runtime, and a
-    // runtime with a worker still inside `stop()` never finishes shutting
-    // down. A failing test must fail, not hang.
-    released.store(true, Ordering::Relaxed);
+    drop(release);
 
     let outcome = ended
         .unwrap_or_else(|_| {
@@ -348,8 +355,8 @@ async fn a_tap_that_never_returns_from_stop_still_ends_the_session() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_wedged_close_frees_the_recorder_for_the_next_meeting() {
     let root = tmpdir("wedged-recorder");
-    let released = Arc::new(AtomicBool::new(false));
-    let for_opener = Arc::clone(&released);
+    let release = ReleaseStopOnDrop::default();
+    let for_opener = Arc::clone(&release.0);
 
     let rec = DaemonRecorder::with_parts(
         root.join("sessions"),
@@ -384,7 +391,7 @@ async fn a_wedged_close_frees_the_recorder_for_the_next_meeting() {
     }
     let state = rec.status().state;
     let waited = began.elapsed();
-    released.store(true, Ordering::Relaxed);
+    drop(release);
 
     assert_eq!(
         state,
