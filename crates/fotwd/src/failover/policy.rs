@@ -107,14 +107,8 @@ impl HandoffPolicy {
             SttErrorClass::RateLimit | SttErrorClass::Concurrency => {
                 self.opened_since = None;
                 self.pressure_since.get_or_insert(now_ms);
-                // Do not retry earlier than the server permits. If waiting
-                // would exceed this policy's budget, use local immediately.
-                if error
-                    .retry_after_ms
-                    .is_some_and(|wait| wait > self.pressure_remaining(now_ms))
-                {
-                    self.decision = Decision::Switch(SwitchReason::RateLimitBudget);
-                }
+                // The transport waits for Retry-After. This policy can end
+                // that wait at its deadline, even if the transport is asleep.
             }
         }
         self.tick(now_ms, self.speech_at_final)
@@ -186,22 +180,6 @@ impl HandoffPolicy {
             self.decision = Decision::Switch(SwitchReason::SpeechStall);
         }
         self.decision
-    }
-
-    fn pressure_remaining(&self, now_ms: u64) -> u64 {
-        let budget = self
-            .limits
-            .rate_pressure_budget_ms
-            .min(self.limits.retry_budget_ms);
-        let pressure = budget.saturating_sub(
-            self.pressure_since
-                .map_or(0, |start| now_ms.saturating_sub(start)),
-        );
-        let transport = self.limits.retry_budget_ms.saturating_sub(
-            self.transport_since
-                .map_or(0, |start| now_ms.saturating_sub(start)),
-        );
-        pressure.min(transport)
     }
 
     fn recovered(&mut self) {

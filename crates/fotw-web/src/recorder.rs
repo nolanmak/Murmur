@@ -140,6 +140,9 @@ pub struct SpeechSourceStatus {
     pub from_ms: Option<u64>,
     /// Stable switch-reason code. None for an initial engine.
     pub switch_reason: Option<String>,
+    /// Actual provider before the switch, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_provider: Option<String>,
     /// Uncommitted audio duration; None when the runtime cannot measure it.
     pub pending_audio_ms: Option<u64>,
     /// Backend streaming capabilities; None means unknown, not supported.

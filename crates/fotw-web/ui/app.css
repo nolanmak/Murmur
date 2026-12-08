@@ -325,6 +325,14 @@ button, summary { min-height: 36px; }
   color: var(--accent);
 }
 
+.transcript-switch {
+  margin: 10px 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  font-size: 0.85rem;
+}
+
 /* Three columns rather than three inline spans: without this the offset, the
    speaker and the words butt together as "0:00S0The problem is", which is how
    it first shipped. The time column is fixed-width so the words align down the

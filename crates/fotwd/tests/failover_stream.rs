@@ -189,6 +189,7 @@ async fn session_pump_recovers_both_tracks_without_losing_original_capture_forma
         assert_eq!(source.provider, fotw_stt::local::PROVIDER);
         assert_eq!(source.model, "fixture-local");
         assert_eq!(source.switch_reason.as_deref(), Some("auth"));
+        assert_eq!(source.from_provider.as_deref(), Some("deepgram"));
         assert_eq!(source.state, fotw_web::recorder::SpeechState::Complete);
         assert_eq!(source.pending_audio_ms, Some(0));
         assert_eq!(source.worker_running, Some(false));
@@ -369,6 +370,126 @@ async fn auth_handoff_replays_more_than_thirty_seconds_and_preserves_the_session
         recovered.commits().iter().flat_map(|c| &c.segments).count(),
         finals.len()
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auth_after_a_cloud_final_marks_the_ten_minute_boundary_and_recovers_the_tail() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let disconnect = Arc::new(tokio::sync::Notify::new());
+    let gate = disconnect.clone();
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+        let mut samples = 0;
+        while samples < 16_000 {
+            if let Message::Binary(bytes) = socket.next().await.unwrap().unwrap() {
+                samples += bytes.len() / 2;
+            }
+        }
+        socket
+            .send(Message::Text(
+                r#"{
+            "type":"Results","start":0,"duration":1,"is_final":true,"speech_final":true,
+            "channel":{"alternatives":[{"transcript":"cloud words","confidence":0.9,"words":[
+                {"word":"cloud","start":0,"end":0.5,"confidence":0.9},
+                {"word":"words","start":0.5,"end":1,"confidence":0.9}
+            ]}]}
+        }"#
+                .into(),
+            ))
+            .await
+            .unwrap();
+        gate.notified().await;
+        drop(socket);
+
+        let (mut retry, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            let mut byte = [0; 1];
+            retry.read_exact(&mut byte).await.unwrap();
+            request.push(byte[0]);
+            assert!(request.len() < 8_192);
+        }
+        retry
+            .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+    });
+
+    let cloud = DeepgramStreamConfig::new(
+        "fixture-not-a-key",
+        fotw_stt::deepgram::DeepgramConfig::new("s", Source::System),
+    )
+    .with_endpoint(DeepgramEndpoint::loopback(port))
+    .with_session_offset_ms(599_000)
+    .with_backoff(fotw_stt::BackoffPolicy::fast());
+    let dir = tempfile::tempdir().unwrap();
+    let (stream, mut events) =
+        FailoverStream::open(dir.path(), FailoverConfig::new(cloud, Arc::new(Factory)))
+            .await
+            .unwrap();
+    wait_open(&mut events).await;
+    let pcm: Vec<i16> = (0..16_000)
+        .map(|n| if (n / 480) % 2 == 0 { 1_000 } else { 8_000 })
+        .collect();
+    stream.write(&pcm).unwrap();
+    let cloud_final = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match events.recv().await.unwrap() {
+                Event::Transcript(StreamEvent::Final(segment)) => break segment,
+                Event::ProviderSwitch(epoch) => {
+                    panic!("switched before the cloud final: {epoch:?}")
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        (cloud_final.start_ms, cloud_final.end_ms),
+        (599_000, 600_000)
+    );
+    assert_eq!(cloud_final.text, "cloud words");
+
+    stream.write(&pcm).unwrap();
+    disconnect.notify_one();
+    let marker = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match events.recv().await.unwrap() {
+                Event::ProviderSwitch(epoch) => break epoch,
+                Event::Transcript(StreamEvent::Final(segment)) => {
+                    panic!("final before marker: {segment:?}")
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(marker.reason, Some(SwitchReason::Auth));
+    assert_eq!(marker.from_sample, 600_000 * 16);
+    assert_eq!(stream.status().from_provider.as_deref(), Some("deepgram"));
+    assert!(stream.finish().await, "{:?}", stream.status());
+    assert_eq!(stream.status().committed_sample, 601_000 * 16);
+    let local_finals: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|event| match event {
+            Event::Transcript(StreamEvent::Final(segment)) => Some(segment),
+            Event::ProviderSwitch(epoch) => panic!("unexpected second switch: {epoch:?}"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(local_finals.first().unwrap().start_ms, cloud_final.end_ms);
+    assert_eq!(local_finals.last().unwrap().end_ms, 601_000);
+    server.await.unwrap();
+    drop(stream);
+    let journal = CoverageJournal::open(dir.path(), "s", Source::System).unwrap();
+    assert_eq!(journal.current_epoch(), &marker);
+    assert_eq!(journal.commits()[0].segments[0].id, cloud_final.id);
 }
 
 struct BlockingFactory {

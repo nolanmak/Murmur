@@ -490,6 +490,14 @@ impl CoverageJournal {
     pub const fn current_epoch(&self) -> &ProviderEpoch {
         &self.epoch
     }
+
+    pub(super) fn previous_provider(&self) -> Option<&str> {
+        self.epochs
+            .iter()
+            .rev()
+            .nth(1)
+            .map(|epoch| epoch.engine.provider.as_str())
+    }
     /// Previously committed transcript payloads, with stable segment identities.
     #[must_use]
     pub fn commits(&self) -> &[CommittedAudio] {
