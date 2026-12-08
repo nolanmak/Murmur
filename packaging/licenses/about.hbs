@@ -331,7 +331,14 @@ local model (`crates/fotw-stt/src/vad.rs`, from
 `native/MuesliNative/Sources/MuesliNativeApp/TranscriptionRuntime.swift`) and
 the transcript artifact cleanup (`crates/fotw-stt/src/cleanup.rs`, from
 `TranscriptionEngineArtifactsFilter.swift` and
-`native/MuesliNative/Sources/MuesliCore/InsightsWordAnalyzer.swift`). Each
+`native/MuesliNative/Sources/MuesliCore/InsightsWordAnalyzer.swift`). The
+post-meeting cleanup in fotwd (#246) is translated from it too: the
+boundary-only window merge (`crates/fotwd/src/post_pass/merge.rs`, from
+`MeetingRecordingTranscriber.swift`'s `removingOverlap`), the bounded window
+reader (`crates/fotwd/src/post_pass/windows.rs`, from its
+`RecordingAudioWindowReader`) and the turn builder
+(`crates/fotwd/src/post_pass/turns.rs`, from `MicTurnNormalizer.swift`,
+`SystemTurnNormalizer.swift` and `TranscriptReconciler.swift`). Each
 ported file names its source in its header. Muesli is licensed as follows:
 
 ````text
@@ -392,6 +399,11 @@ Parts of fotw-speechd, and fotw-stt's local vocabulary correction
 (`crates/fotw-stt/src/vocabulary_matcher.rs`, compiled into fotwd itself), are
 ported from Muesli, https://github.com/Muesli-HQ/muesli, at commit
 97e455794112126a896cae17f5c829e8ffa820c8. Each ported file names its source.
+The streaming dictation engine (Murmur #100) is among them:
+`helpers/fotw-speechd/Sources/SpeechdCore/StepStreaming.swift`, from
+`native/MuesliNative/Sources/MuesliNativeApp/StreamingDictationController.swift`,
+and `helpers/fotw-speechd/Sources/SpeechdFluid/NemotronStreamingEngine.swift`,
+from `Nemotron35StreamingBackend.swift` in the same directory.
 
 ````text
 MIT License
@@ -457,6 +469,27 @@ file against SHA-256 hashes. Their licenses:
 | Silero VAD | https://huggingface.co/FluidInference/silero-vad-coreml | MIT |
 | Parakeet realtime EOU 120M | https://huggingface.co/FluidInference/parakeet-realtime-eou-120m-coreml | NVIDIA Open Model License |
 | Nemotron 3.5 ASR Streaming 0.6B | https://huggingface.co/FluidInference/Nemotron-3.5-ASR-Streaming-Multilingual-0.6b-CoreML | OpenMDW-1.1 |
+| Speaker diarizer (`pyannote_segmentation`, `wespeaker_v2`) | https://huggingface.co/FluidInference/speaker-diarization-coreml/tree/df2625ac79a7ac6b65ad868fee6d80f320da4232 | Unconfirmed (#277); see below |
+
+The speaker diarizer (#246) is the pair of Core ML models FluidAudio 0.17.3's
+`DiarizerManager` loads, at the revision FluidAudio pins. The model card at
+that revision declares `license: other`, `license_name: scoped-cc-by-4.0`,
+and its NOTICE.md applies CC BY 4.0 only to the repository's Community-1
+artifacts (derived from pyannote's speaker-diarization-community-1, CC BY
+4.0, with PLDA parameters from BUT Speech@FIT, CC BY 4.0). It lists
+`pyannote_segmentation.mlmodelc` and `wespeaker_v2.mlmodelc`, the two files
+installed here, as legacy exclusions "retained for compatibility but … not
+covered by this Community-1 provenance and license-scope confirmation. Their
+original source and licensing must be evaluated separately." The card does not
+name their upstream. Its citations name pyannote's powerset segmentation
+(Plaquet and Bredin, 2023; published by pyannote as `pyannote/segmentation-3.0`
+under the MIT license) and WeSpeaker (Wang et al., 2023; its VoxCeleb ResNet34
+embedding is published as `pyannote/wespeaker-voxceleb-resnet34-LM` under
+CC BY 4.0), but it does not say these files were converted from them. Until
+that is confirmed (#277, diarizer license confirmation) the license is shown as
+"license unconfirmed (see #277)"; the model stays installable. Attribution as the card
+asks: pyannote, WeSpeaker, BUT Speech@FIT and Fluid Inference; the files are
+Fluid Inference's Core ML conversions.
 
 ## Rust crates
 
