@@ -130,3 +130,22 @@ fn processing_backstop_outlasts_every_worker_deadline() {
     ));
     assert!(!murmur::core::processing_overdue(Duration::from_secs(183)));
 }
+
+/// What unmounting dictation from a host app relies on (docs/specs/
+/// MURMUR_MERGE.md D6): it cancels, and a cancelled dictation's transcript
+/// is dropped however late its worker reports, whether the key was still
+/// held or already released.
+#[test]
+fn a_dictation_cancelled_by_unmounting_inserts_nothing() {
+    for released in [false, true] {
+        let mut core = murmur::core::Dictation::default();
+        assert!(core.start_manual());
+        let attempt = core.generation();
+        if released {
+            assert!(core.stop());
+        }
+        assert!(core.cancel());
+        assert_eq!(core.complete(attempt, Ok("late words".into())), None);
+        assert_eq!(core.phase, murmur::core::Phase::Idle);
+    }
+}

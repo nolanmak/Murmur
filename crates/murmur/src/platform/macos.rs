@@ -1,5 +1,6 @@
 //! macOS-only boundary: AppKit shell, Control event tap and accessibility insertion.
 //! All retained CF/AX objects stay on the main thread. Workers receive no UI pointers.
+use super::macos_embed::{self as embed, Clicks};
 use crate::vocabulary::ProfileFile as _;
 use crate::{
     core::{CompletionEffect, Dictation, Phase},
@@ -15,7 +16,7 @@ use crate::{
 };
 use block2::RcBlock;
 use fotw_audio::{AudioPlatform, DeviceId, FormatRequest, Permission, PermissionState};
-use muda::{Menu, MenuEvent, MenuItem};
+use muda::{Menu, MenuItem};
 use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
 use objc2_app_kit::{
     NSAlert, NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSBox, NSBoxType,
@@ -679,7 +680,11 @@ struct Shell {
     tap: Option<EventTap>,
     result: mpsc::Receiver<Completion>,
     completed: mpsc::Sender<Completion>,
-    _tray: TrayIcon,
+    /// The standalone app's menu-bar item. Embedded, the host owns the only one.
+    _tray: Option<TrayIcon>,
+    clicks: Clicks,
+    /// Embedded: the host's say on restarting the process it shares (D11).
+    may_relaunch: Option<Box<dyn Fn() -> bool>>,
     status: MenuItem,
     speech: crate::speech::Selection,
     transcription_menu: super::macos_transcription::TranscriptionMenu,
@@ -710,7 +715,7 @@ struct Shell {
     microphone_notice: Option<&'static str>,
     self_heal: crate::self_heal::SelfHeal,
     restart_log: crate::self_heal::RestartLog,
-    menu: Menu,
+    menu: Root,
     reopen: MenuItem,
     restart_prominent: bool,
     pill_clicked: Rc<Cell<bool>>,
@@ -745,26 +750,36 @@ struct Shell {
     prewarm_checked: Instant,
 }
 impl Shell {
-    fn new(mtm: MainThreadMarker) -> Result<Self, String> {
+    fn new(mtm: MainThreadMarker, embed: Option<Embed>) -> Result<Self, String> {
         // Opt-in native integration fixture. No credentials or microphone are used.
         let remote_fixture = std::env::args().any(|arg| arg == "--remote-fixture");
         let local_fixture =
             cfg!(debug_assertions) && std::env::args().any(|arg| arg == "--local-fixture");
-        let menu = Menu::new();
-        let status = MenuItem::with_id("status", "Hold Control to dictate", false, None);
+        let embedded = embed.is_some();
+        let Items {
+            root: menu,
+            status,
+            transcription_menu,
+            language_menu,
+            vocabulary_menu,
+            cleanup_menu,
+            reopen,
+            remote_toggle,
+            remote_profile,
+            login_toggle,
+        } = Items::build(
+            embedded,
+            local_fixture,
+            Paths {
+                profile: crate::vocabulary::Profile::path(),
+                cleanup: crate::cleanup_config::Settings::path(),
+                policy: crate::cleanup_config::NetworkPolicy::path(),
+            },
+        )?;
         let speech = crate::speech::Selection::load(crate::speech::Settings::path());
         if speech.error().is_some() {
             status.set_text(INVALID_SPEECH);
         }
-        let transcription_menu = super::macos_transcription::TranscriptionMenu::new()?;
-        let language_menu =
-            super::macos_language::LanguageMenu::new(crate::vocabulary::Profile::path())?;
-        let vocabulary_menu =
-            super::macos_vocabulary::VocabularyMenu::new(crate::vocabulary::Profile::path())?;
-        let cleanup_menu = super::macos_cleanup::CleanupMenu::new(
-            crate::cleanup_config::Settings::path(),
-            crate::cleanup_config::NetworkPolicy::path(),
-        )?;
         transcription_menu.refresh(
             speech.provider(),
             cleanup_menu.speech_label(
@@ -772,6 +787,9 @@ impl Shell {
                 offline_label(speech.settings()),
             ),
         );
+        // The Edit menu gives the vocabulary editor its copy and paste
+        // shortcuts. An accessory app shows no menu bar, and the recorder
+        // installs no main menu of its own, so this is safe embedded too.
         let native_menu = Menu::new();
         let application_menu = muda::Submenu::new("Murmur", true);
         application_menu
@@ -784,23 +802,17 @@ impl Shell {
             .append(&super::macos_vocabulary::edit_menu()?)
             .map_err(|e| e.to_string())?;
         native_menu.init_for_nsapp();
-        let cancel = MenuItem::with_id("cancel", "Cancel dictation (Esc)", true, None);
-        let start = MenuItem::with_id("start", "Start dictation", true, None);
-        let stop = MenuItem::with_id("stop", "Stop dictation", true, None);
-        let copy = MenuItem::with_id(
-            "copy",
-            "Copy Last Transcript (replaces clipboard)",
-            true,
-            None,
-        );
-        let setup = MenuItem::with_id("setup", "Set up permissions", true, None);
-        let reopen = MenuItem::with_id("reopen", "Reopen Murmur", true, None);
-        let quit = MenuItem::with_id("quit", "Quit Murmur", true, None);
-        let login = std::env::current_exe()
-            .ok()
-            .and_then(|exe| crate::login_item::app_bundle(&exe))
-            .zip(crate::login_item::LoginItem::for_user())
-            .map(|(bundle, item)| (item, bundle));
+        // Embedded, launch at login is the host app's business: the login
+        // item is never installed, shown or read (D10).
+        let login = if embedded {
+            None
+        } else {
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| crate::login_item::app_bundle(&exe))
+                .zip(crate::login_item::LoginItem::for_user())
+                .map(|(bundle, item)| (item, bundle))
+        };
         let login_retry = login.as_ref().and_then(|(item, bundle)| {
             if let Err(error) = item.sync(bundle) {
                 eprintln!("open at login: cannot update LaunchAgent: {error}");
@@ -809,110 +821,38 @@ impl Shell {
                 None
             }
         });
-        let login_toggle = MenuItem::with_id(
-            "open_at_login",
-            if login_retry.is_some() {
-                "Open at login: Setup failed — click to retry"
-            } else {
-                login_label(
-                    login
-                        .as_ref()
-                        .is_some_and(|(item, bundle)| item.is_enabled(bundle)),
-                )
-            },
-            login.is_some(),
-            None,
-        );
-        let remote_toggle = MenuItem::with_id("remote_mode", "Remote review mode: Off", true, None);
+        login_toggle.set_text(if login_retry.is_some() {
+            "Open at login: Setup failed — click to retry"
+        } else {
+            login_label(
+                login
+                    .as_ref()
+                    .is_some_and(|(item, bundle)| item.is_enabled(bundle)),
+            )
+        });
+        login_toggle.set_enabled(login.is_some());
         if remote_fixture {
             remote_toggle.set_text("Remote review mode: On");
         }
-        let remote_review = MenuItem::with_id("remote_review", "Review for RustDesk…", true, None);
-        let remote_profile = MenuItem::with_id(
-            "remote_profile",
-            "Remote paste shortcut: macOS ⌘V",
-            true,
-            None,
-        );
-        let restore =
-            MenuItem::with_id("remote_restore", "Restore previous clipboard…", true, None);
-        let fixture_paste =
-            MenuItem::with_id("fixture_paste", "Insert synthetic test phrase", true, None);
-        let fixture_capture = MenuItem::with_id(
-            "fixture_capture",
-            "Capture synthetic test target",
-            true,
-            None,
-        );
-        let fixture_send = MenuItem::with_id(
-            "fixture_send",
-            "Insert at captured synthetic target",
-            true,
-            None,
-        );
-        let fixture_complete = MenuItem::with_id(
-            "fixture_complete",
-            "Simulate synthetic dictation result",
-            true,
-            None,
-        );
-        let fixture_empty = MenuItem::with_id(
-            "fixture_empty",
-            "Simulate empty dictation result",
-            true,
-            None,
-        );
-        let fixture_duplicate = MenuItem::with_id(
-            "fixture_duplicate",
-            "Simulate duplicate dictation result",
-            true,
-            None,
-        );
-        let local_restore = MenuItem::with_id(
-            "local_restore",
-            "Restore clipboard from local paste…",
-            true,
-            None,
-        );
-        menu.append(&status).map_err(|e| e.to_string())?;
-        menu.append(&transcription_menu.menu)
-            .map_err(|e| e.to_string())?;
-        menu.append(&language_menu.menu)
-            .map_err(|e| e.to_string())?;
-        menu.append(&vocabulary_menu.menu)
-            .map_err(|e| e.to_string())?;
-        menu.append(&cleanup_menu.menu).map_err(|e| e.to_string())?;
-        for item in [
-            &start,
-            &stop,
-            &cancel,
-            &copy,
-            &remote_toggle,
-            &remote_profile,
-            &remote_review,
-            &restore,
-            &local_restore,
-            &login_toggle,
-            &setup,
-            &reopen,
-            &quit,
-        ] {
-            menu.append(item).map_err(|e| e.to_string())?;
-        }
-        if local_fixture {
-            menu.append(&fixture_paste).map_err(|e| e.to_string())?;
-            menu.append(&fixture_capture).map_err(|e| e.to_string())?;
-            menu.append(&fixture_send).map_err(|e| e.to_string())?;
-            menu.append(&fixture_complete).map_err(|e| e.to_string())?;
-            menu.append(&fixture_empty).map_err(|e| e.to_string())?;
-            menu.append(&fixture_duplicate).map_err(|e| e.to_string())?;
-        }
-        let tray = TrayIconBuilder::new()
-            .with_title("Control")
-            .with_tooltip("Murmur")
-            .with_menu(Box::new(menu.clone()))
-            .build()
-            .map_err(|e| e.to_string())?;
+        let (clicks, may_relaunch, tray) = match embed {
+            Some(embed) => (
+                Clicks::Forwarded(embed.menu_events),
+                Some(embed.may_relaunch),
+                None,
+            ),
+            None => {
+                let Root::Bar(bar) = &menu else {
+                    unreachable!("the standalone menu is a menu bar item's menu")
+                };
+                let tray = TrayIconBuilder::new()
+                    .with_title("Control")
+                    .with_tooltip("Murmur")
+                    .with_menu(Box::new(bar.clone()))
+                    .build()
+                    .map_err(|e| e.to_string())?;
+                (Clicks::Global, None, Some(tray))
+            }
+        };
         let pill = Pill::new(mtm)?;
         let pill_clicked = Rc::new(Cell::new(false));
         let pill_monitor = {
@@ -954,6 +894,8 @@ impl Shell {
             result,
             completed,
             _tray: tray,
+            clicks,
+            may_relaunch,
             status,
             speech,
             transcription_menu,
@@ -1528,6 +1470,24 @@ impl Shell {
         self.control.store(1, Ordering::Release);
         self.status("Finishing… · Esc to cancel");
     }
+    /// Leave nothing of dictation running (D6). Loaded models are released
+    /// by the caller, since they outlive any one shell.
+    fn unmount(&mut self) {
+        // Cancel, not stop: a dictation in progress must insert nothing.
+        self.microphone_readiness.cancel();
+        self.review.cancel();
+        self.control.store(2, Ordering::Release);
+        self.core.cancel();
+        self.focus = None;
+        self.indicator.disarm();
+        // Disables the event tap and takes it off the run loop.
+        self.tap = None;
+        if let Some(monitor) = self._pill_monitor.take() {
+            // The token came from `addLocalMonitorForEventsMatchingMask`.
+            unsafe { NSEvent::removeMonitor(&monitor) };
+        }
+        self.pill.panel.orderOut(None);
+    }
     fn suspend_for_sleep(&mut self) {
         self.microphone_readiness.cancel();
         self.control.store(2, Ordering::Release);
@@ -1546,9 +1506,10 @@ impl Shell {
             // Discard stale shortcuts without losing monitor recovery.
             unsafe { CGEventTapEnable(tap.port.0, true) }
         }
-        while let Ok(event) = MenuEvent::receiver().try_recv() {
+        while let Some(id) = self.clicks.next() {
             // Explicit app exit wins; stale dictation/menu commands do not replay.
-            if event.id.as_ref() == "quit" {
+            // Embedded there is no Quit item, and the process is the host's.
+            if id == "quit" && !embed::embedded() {
                 std::process::exit(0);
             }
         }
@@ -1596,6 +1557,11 @@ impl Shell {
     /// hangs on a blocked native call), so two instances never share the
     /// hotkey or the microphone.
     fn relaunch(&mut self) -> Result<std::convert::Infallible, &'static str> {
+        if let Some(allowed) = &self.may_relaunch
+            && !allowed()
+        {
+            return Err(RESTART_DEFERRED);
+        }
         let bundle = std::env::current_exe()
             .ok()
             .and_then(|exe| permissions::app_bundle(&exe))
@@ -1669,7 +1635,7 @@ impl Shell {
             .menu
             .items()
             .iter()
-            .position(|item| item.id().as_ref() == "quit");
+            .position(|item| item.id() == &embed::id("quit"));
         if self.menu.remove(&self.reopen).is_err() {
             return;
         }
@@ -1785,13 +1751,14 @@ impl Shell {
                 }
             }
         }
-        while let Ok(event) = MenuEvent::receiver().try_recv() {
-            if super::macos_cleanup::CleanupMenu::handles(event.id.as_ref()) {
+        while let Some(id) = self.clicks.next() {
+            let id = id.as_str();
+            if super::macos_cleanup::CleanupMenu::handles(id) {
                 if self.core.phase != Phase::Idle {
                     self.show("Finish dictation before changing cleanup or privacy");
                     continue;
                 }
-                if let Some(result) = self.cleanup_menu.handle(event.id.as_ref()) {
+                if let Some(result) = self.cleanup_menu.handle(id) {
                     self.refresh_speech_menu();
                     self.warm_local_engine();
                     match result {
@@ -1801,7 +1768,7 @@ impl Shell {
                 }
                 continue;
             }
-            if super::macos_vocabulary::VocabularyMenu::handles(event.id.as_ref()) {
+            if super::macos_vocabulary::VocabularyMenu::handles(id) {
                 if self.core.phase != Phase::Idle {
                     self.show("Finish dictation before editing vocabulary");
                     continue;
@@ -1815,7 +1782,7 @@ impl Shell {
                     tap._context.busy.set(true);
                     tap._context.space.borrow_mut().suspend();
                 }
-                let result = self.vocabulary_menu.handle(event.id.as_ref());
+                let result = self.vocabulary_menu.handle(id);
                 if let Some(tap) = &self.tap {
                     tap._context.space.borrow_mut().suspend();
                     tap._context.busy.set(
@@ -1834,25 +1801,25 @@ impl Shell {
                 }
                 // Commands made behind a modal must not start recording after
                 // it closes; the next action must be a fresh deliberate command.
-                while MenuEvent::receiver().try_recv().is_ok() {}
+                self.clicks.discard();
                 match result {
                     Ok(message) => self.show(&message),
                     Err(error) => self.show(&error),
                 }
                 continue;
             }
-            if let Some(result) = self.language_menu.handle(event.id.as_ref()) {
+            if let Some(result) = self.language_menu.handle(id) {
                 match result {
                     Ok(message) => self.show(&message),
                     Err(error) => self.show(&error),
                 }
                 continue;
             }
-            if let Some(action) = self.transcription_menu.handle(event.id.as_ref()) {
+            if let Some(action) = self.transcription_menu.handle(id) {
                 self.handle_transcription(action);
                 continue;
             }
-            match event.id.as_ref() {
+            match id {
                 "remote_mode" => {
                     if self.local_lease.pending() || self.clipboard_lease.pending() {
                         self.show("Restore previous clipboard before changing modes");
@@ -1884,7 +1851,7 @@ impl Shell {
                         profile_name(self.profile)
                     ));
                 }
-                "open_at_login" => {
+                "open_at_login" if !embed::embedded() => {
                     if let Some((item, bundle)) = &self.login {
                         let action = self
                             .login_retry
@@ -2007,7 +1974,8 @@ impl Shell {
                     let Err(error) = self.relaunch();
                     self.show(error);
                 }
-                "quit" => {
+                // Embedded, the process is the host's to end.
+                "quit" if !embed::embedded() => {
                     self.control.store(2, Ordering::Release);
                     std::process::exit(0)
                 }
@@ -2576,12 +2544,90 @@ fn request_microphone() {
         }
     }
 }
+/// The standalone app: its own activation policy, tray icon and run loop.
 pub fn run() -> Result<(), String> {
     let mtm = MainThreadMarker::new().ok_or("AppKit requires the main thread")?;
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     app.finishLaunching();
-    let shell = Rc::new(RefCell::new(Shell::new(mtm)?));
+    let (_shell, _timer) = start(mtm, None)?;
+    app.run();
+    Ok(())
+}
+
+/// What a host app gives the dictation shell it mounts in its own process.
+pub struct Embed {
+    /// Asked before dictation restarts the process to free a stuck
+    /// microphone. False means not now.
+    pub may_relaunch: Box<dyn Fn() -> bool>,
+    /// Clicks on dictation's menu items, forwarded by the host: the host is
+    /// the only reader of the process-wide menu events.
+    pub menu_events: mpsc::Receiver<muda::MenuId>,
+}
+
+/// A dictation shell running inside a host app. Dropping it leaves nothing of
+/// dictation running. It holds main-thread objects, so it is `!Send`.
+pub struct Mounted {
+    shell: Rc<RefCell<Shell>>,
+    timer: Retained<NSTimer>,
+    submenu: muda::Submenu,
+    poisoned: Rc<Cell<bool>>,
+}
+
+impl Mounted {
+    /// Dictation's menu. The host shows its items in its own tray menu.
+    #[must_use]
+    pub fn submenu(&self) -> &muda::Submenu {
+        &self.submenu
+    }
+
+    /// Whether dictation stopped itself after an internal error. The host
+    /// drops a poisoned mount.
+    #[must_use]
+    pub fn poisoned(&self) -> bool {
+        self.poisoned.get()
+    }
+}
+
+impl Drop for Mounted {
+    fn drop(&mut self) {
+        self.timer.invalidate();
+        // The timer is the only other borrower and it has just stopped.
+        if let Ok(mut shell) = self.shell.try_borrow_mut() {
+            shell.unmount();
+        }
+        crate::speechd::release_shared();
+    }
+}
+
+/// Run the dictation shell inside the caller's process and run loop. The
+/// caller owns the activation policy, the tray icon and `NSApplication::run`;
+/// this touches none of them.
+///
+/// # Errors
+///
+/// A message when the shell cannot be built.
+pub fn mount(mtm: MainThreadMarker, embed: Embed) -> Result<Mounted, String> {
+    embed::set_embedded(true);
+    let (shell, timer) = start(mtm, Some(embed))?;
+    let Root::Sub(submenu) = shell.borrow().menu.clone() else {
+        unreachable!("an embedded shell builds a submenu")
+    };
+    Ok(Mounted {
+        shell,
+        timer,
+        submenu,
+        poisoned: Rc::new(Cell::new(false)),
+    })
+}
+
+/// Build the shell and start its 20 ms pump: everything `run` and `mount`
+/// share.
+fn start(
+    mtm: MainThreadMarker,
+    embed: Option<Embed>,
+) -> Result<(Rc<RefCell<Shell>>, Retained<NSTimer>), String> {
+    let shell = Rc::new(RefCell::new(Shell::new(mtm, embed)?));
     shell.borrow_mut().check_permissions();
     shell.borrow().warm_local_engine();
     {
@@ -2606,10 +2652,188 @@ pub fn run() -> Result<(), String> {
             s.pump();
         }
     });
-    let _timer =
+    let timer =
         unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.02, true, &block) };
-    app.run();
-    Ok(())
+    Ok((shell, timer))
+}
+
+/// The dictation menu's container: the standalone tray's menu, or the
+/// submenu an embedding host shows inside its own.
+#[derive(Clone)]
+enum Root {
+    Bar(Menu),
+    Sub(muda::Submenu),
+}
+
+impl Root {
+    fn append(&self, item: &dyn muda::IsMenuItem) -> Result<(), String> {
+        match self {
+            Self::Bar(menu) => menu.append(item),
+            Self::Sub(menu) => menu.append(item),
+        }
+        .map_err(|e| e.to_string())
+    }
+    fn insert(&self, item: &dyn muda::IsMenuItem, position: usize) -> Result<(), String> {
+        match self {
+            Self::Bar(menu) => menu.insert(item, position),
+            Self::Sub(menu) => menu.insert(item, position),
+        }
+        .map_err(|e| e.to_string())
+    }
+    fn remove(&self, item: &dyn muda::IsMenuItem) -> Result<(), String> {
+        match self {
+            Self::Bar(menu) => menu.remove(item),
+            Self::Sub(menu) => menu.remove(item),
+        }
+        .map_err(|e| e.to_string())
+    }
+    fn items(&self) -> Vec<muda::MenuItemKind> {
+        match self {
+            Self::Bar(menu) => menu.items(),
+            Self::Sub(menu) => menu.items(),
+        }
+    }
+}
+
+/// Where the menus that edit files keep them.
+struct Paths {
+    profile: Result<std::path::PathBuf, String>,
+    cleanup: Result<std::path::PathBuf, String>,
+    policy: Result<std::path::PathBuf, String>,
+}
+
+/// The dictation menu and the items the shell updates later.
+struct Items {
+    root: Root,
+    status: MenuItem,
+    transcription_menu: super::macos_transcription::TranscriptionMenu,
+    language_menu: super::macos_language::LanguageMenu,
+    vocabulary_menu: super::macos_vocabulary::VocabularyMenu,
+    cleanup_menu: super::macos_cleanup::CleanupMenu,
+    reopen: MenuItem,
+    remote_toggle: MenuItem,
+    remote_profile: MenuItem,
+    login_toggle: MenuItem,
+}
+
+impl Items {
+    /// Embedded, the menu is every standalone item in the same order except
+    /// "Open at login" and "Quit", which belong to the host app (D7).
+    fn build(embedded: bool, local_fixture: bool, paths: Paths) -> Result<Self, String> {
+        let item = |name: &str, text: &str| MenuItem::with_id(embed::id(name), text, true, None);
+        let root = if embedded {
+            Root::Sub(muda::Submenu::with_id(embed::id("menu"), "Dictation", true))
+        } else {
+            Root::Bar(Menu::new())
+        };
+        let status = MenuItem::with_id(embed::id("status"), "Hold Control to dictate", false, None);
+        let transcription_menu = super::macos_transcription::TranscriptionMenu::new()?;
+        let language_menu = super::macos_language::LanguageMenu::new(paths.profile.clone())?;
+        let vocabulary_menu = super::macos_vocabulary::VocabularyMenu::new(paths.profile)?;
+        let cleanup_menu = super::macos_cleanup::CleanupMenu::new(paths.cleanup, paths.policy)?;
+        let cancel = item("cancel", "Cancel dictation (Esc)");
+        let start = item("start", "Start dictation");
+        let stop = item("stop", "Stop dictation");
+        let copy = item("copy", "Copy Last Transcript (replaces clipboard)");
+        let setup = item("setup", "Set up permissions");
+        let reopen = item("reopen", "Reopen Murmur");
+        let quit = item("quit", "Quit Murmur");
+        let login_toggle = item("open_at_login", login_label(false));
+        let remote_toggle = item("remote_mode", "Remote review mode: Off");
+        let remote_review = item("remote_review", "Review for RustDesk…");
+        let remote_profile = item("remote_profile", "Remote paste shortcut: macOS ⌘V");
+        let restore = item("remote_restore", "Restore previous clipboard…");
+        let local_restore = item("local_restore", "Restore clipboard from local paste…");
+        root.append(&status)?;
+        root.append(&transcription_menu.menu)?;
+        root.append(&language_menu.menu)?;
+        root.append(&vocabulary_menu.menu)?;
+        root.append(&cleanup_menu.menu)?;
+        for entry in [
+            &start,
+            &stop,
+            &cancel,
+            &copy,
+            &remote_toggle,
+            &remote_profile,
+            &remote_review,
+            &restore,
+            &local_restore,
+            &login_toggle,
+            &setup,
+            &reopen,
+            &quit,
+        ] {
+            let hosts = entry.id() == login_toggle.id() || entry.id() == quit.id();
+            if !(embedded && hosts) {
+                root.append(entry)?;
+            }
+        }
+        if local_fixture {
+            for (name, text) in [
+                ("fixture_paste", "Insert synthetic test phrase"),
+                ("fixture_capture", "Capture synthetic test target"),
+                ("fixture_send", "Insert at captured synthetic target"),
+                ("fixture_complete", "Simulate synthetic dictation result"),
+                ("fixture_empty", "Simulate empty dictation result"),
+                ("fixture_duplicate", "Simulate duplicate dictation result"),
+            ] {
+                root.append(&item(name, text))?;
+            }
+        }
+        Ok(Self {
+            root,
+            status,
+            transcription_menu,
+            language_menu,
+            vocabulary_menu,
+            cleanup_menu,
+            reopen,
+            remote_toggle,
+            remote_profile,
+            login_toggle,
+        })
+    }
+}
+
+/// One line of a menu, for tests: nesting depth, id, text.
+#[doc(hidden)]
+pub type MenuLine = (usize, String, String);
+
+/// The dictation menu as built for the given mode, flattened, with its
+/// editable files under `dir`. Separators are left out. For tests.
+#[doc(hidden)]
+pub fn menu_outline(embedded: bool, dir: &std::path::Path) -> Result<Vec<MenuLine>, String> {
+    fn walk(items: Vec<muda::MenuItemKind>, depth: usize, out: &mut Vec<MenuLine>) {
+        for kind in items {
+            let id = kind.id().0.clone();
+            match kind {
+                muda::MenuItemKind::MenuItem(i) => out.push((depth, id, i.text())),
+                muda::MenuItemKind::Check(i) => out.push((depth, id, i.text())),
+                muda::MenuItemKind::Icon(i) => out.push((depth, id, i.text())),
+                muda::MenuItemKind::Submenu(menu) => {
+                    out.push((depth, id, menu.text()));
+                    walk(menu.items(), depth + 1, out);
+                }
+                muda::MenuItemKind::Predefined(_) => {}
+            }
+        }
+    }
+    let was = embed::embedded();
+    embed::set_embedded(embedded);
+    let items = Items::build(
+        embedded,
+        false,
+        Paths {
+            profile: Ok(dir.join("vocabulary.json")),
+            cleanup: Ok(dir.join("cleanup.json")),
+            policy: Ok(dir.join("network-policy.json")),
+        },
+    );
+    embed::set_embedded(was);
+    let mut out = Vec::new();
+    walk(items?.root.items(), 0, &mut out);
+    Ok(out)
 }
 
 /// `$0` is the app bundle, `$1` this process. Waits up to ~5 s for a clean
@@ -2624,6 +2848,10 @@ while kill -0 "$1" 2>/dev/null; do
 done
 sleep 0.5
 exec /usr/bin/open "$0""#;
+
+/// Shown when the host refuses a restart because it is busy (D11).
+const RESTART_DEFERRED: &str =
+    "A meeting is being recorded or saved. Murmur will restart when it finishes.";
 
 const INVALID_SPEECH: &str =
     "Speech settings invalid — choose an engine in the Transcription menu to repair";

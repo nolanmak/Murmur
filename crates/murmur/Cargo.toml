@@ -45,3 +45,7 @@ harness = false
 [[test]]
 name = "local_pasteboard"
 harness = false
+
+[[test]]
+name = "embedded_menu"
+harness = false

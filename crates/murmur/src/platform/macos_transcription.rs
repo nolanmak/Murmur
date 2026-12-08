@@ -29,11 +29,15 @@ pub const LICENSES: [&str; 6] = [
 
 impl TranscriptionMenu {
     pub fn new() -> Result<Self, String> {
-        let menu = Submenu::with_id("transcription_menu", "Transcription", true);
+        let menu = Submenu::with_id(
+            super::macos_embed::id("transcription_menu"),
+            "Transcription",
+            true,
+        );
         let mut items = Vec::new();
         for provider in Provider::ALL {
             let item = CheckMenuItem::with_id(
-                format!("transcription:{}", id(&provider)),
+                super::macos_embed::id(format!("transcription:{}", id(&provider))),
                 crate::engine_command::label(&provider),
                 true,
                 false,
@@ -44,12 +48,26 @@ impl TranscriptionMenu {
         }
         menu.append(&PredefinedMenuItem::separator())
             .map_err(|e| e.to_string())?;
-        let install = MenuItem::with_id(INSTALL, "Install Parakeet model…", true, None);
+        let install = MenuItem::with_id(
+            super::macos_embed::id(INSTALL),
+            "Install Parakeet model…",
+            true,
+            None,
+        );
         menu.append(&install).map_err(|e| e.to_string())?;
-        let licenses = Submenu::new("Local model licenses", true);
+        let licenses = Submenu::with_id(
+            super::macos_embed::anonymous(),
+            "Local model licenses",
+            true,
+        );
         for line in LICENSES {
             licenses
-                .append(&MenuItem::new(line, false, None))
+                .append(&MenuItem::with_id(
+                    super::macos_embed::anonymous(),
+                    line,
+                    false,
+                    None,
+                ))
                 .map_err(|e| e.to_string())?;
         }
         menu.append(&licenses).map_err(|e| e.to_string())?;

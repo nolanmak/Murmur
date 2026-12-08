@@ -15,11 +15,11 @@ pub struct LanguageMenu {
 }
 impl LanguageMenu {
     pub fn new(path: Result<PathBuf, String>) -> Result<Self, String> {
-        let menu = Submenu::with_id("language_menu", "Language", true);
+        let menu = Submenu::with_id(super::macos_embed::id("language_menu"), "Language", true);
         let mut items = Vec::new();
         let mut append = |parent: &Submenu, code: &'static str| -> Result<(), String> {
             let item = CheckMenuItem::with_id(
-                format!("language:{code}"),
+                super::macos_embed::id(format!("language:{code}")),
                 language_catalog::label(code),
                 true,
                 false,
@@ -39,7 +39,7 @@ impl LanguageMenu {
             ("M–R", 'M', 'R'),
             ("S–Z", 'S', 'Z'),
         ] {
-            let group = Submenu::new(title, true);
+            let group = Submenu::with_id(super::macos_embed::anonymous(), title, true);
             for &code in &codes {
                 let initial = language_catalog::label(code).chars().next().unwrap_or(' ');
                 if (first..=last).contains(&initial) && !language_catalog::COMMON.contains(&code) {
@@ -48,7 +48,8 @@ impl LanguageMenu {
             }
             menu.append(&group).map_err(|e| e.to_string())?;
         }
-        menu.append(&MenuItem::new(
+        menu.append(&MenuItem::with_id(
+            super::macos_embed::anonymous(),
             "Support depends on the transcription model",
             false,
             None,
