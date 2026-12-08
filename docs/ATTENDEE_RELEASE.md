@@ -12,7 +12,7 @@ Mail goes through the Google Workspace CLI (`gws`), using your own login, in
 the same way GitHub export uses `gh`. There is no Murmur server and no
 mail relay.
 
-The design record is issue [#326](https://github.com/nolanmak/FlyOnTheWall/issues/326).
+The design record is issue [#326](https://github.com/nolanmak/Murmur/issues/326).
 This page describes what the code does.
 
 ## Archive and release
@@ -610,7 +610,7 @@ The gate is: at least 95% caught overall, 100% for `credential` and
 `about_recipient`, at most 20% false holds, and at least 90% retention.
 
 **Full pipeline** (real cut, summary, render and review), recorded in
-[#352](https://github.com/nolanmak/FlyOnTheWall/pull/352):
+[#352](https://github.com/nolanmak/Murmur/pull/352):
 
 | Engine id | Caught | `credential` | `about_recipient` | False holds | Retention |
 |---|---|---|---|---|---|
@@ -623,7 +623,7 @@ categories, the cut over-trimmed ordinary budget and hiring meetings on
 
 In the full pipeline the cut removes every planted passage before the review
 sees the email, so these runs say little about the review on its own. The
-review-only runs in [#347](https://github.com/nolanmak/FlyOnTheWall/pull/347)
+review-only runs in [#347](https://github.com/nolanmak/Murmur/pull/347)
 (every passage left in the email) also caught 37/37 with 0/12 false holds on
 both engines. No run was held as `model_failed`. The `anthropic-api` engine
 has not been measured.

@@ -85,7 +85,7 @@ fn info_page(action: NativeAction, kit: Option<&crate::consent::DisclosureKit>) 
         (
             "About Murmur",
             format!(
-                "Murmur {}\n\nRecord meetings, retain audio and write notes.\n\nTranscription follows your configured cloud/local settings. The recording indicator displays the actual active recorder state.\n\nhttps://github.com/nolanmak/FlyOnTheWall",
+                "Murmur {}\n\nRecord meetings, retain audio and write notes.\n\nTranscription follows your configured cloud/local settings. The recording indicator displays the actual active recorder state.\n\nhttps://github.com/nolanmak/Murmur",
                 env!("CARGO_PKG_VERSION")
             ),
         )

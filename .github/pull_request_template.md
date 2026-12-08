@@ -12,4 +12,4 @@
 ## Data and provenance
 
 - [ ] This PR adds no real meeting data or secrets: no recordings, transcripts, meeting titles, attendee or participant names, calendar details, API keys or Recovery Keys, whether in code, tests, fixtures, screenshots or logs. All test data is synthetic.
-- [ ] I wrote this code, or I have stated its origin and license in this description (see [CONTRIBUTING.md](https://github.com/nolanmak/FlyOnTheWall/blob/main/CONTRIBUTING.md)).
+- [ ] I wrote this code, or I have stated its origin and license in this description (see [CONTRIBUTING.md](https://github.com/nolanmak/Murmur/blob/main/CONTRIBUTING.md)).

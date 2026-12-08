@@ -10,7 +10,7 @@ body:
 
         **Never paste transcripts, recordings, meeting titles, attendee names, API keys, Recovery Keys, or unredacted `fotwd.log` / `audit.jsonl` content.** If an example helps, make one up.
 
-        **Security vulnerabilities do not belong here.** Report them privately as described in [SECURITY.md](https://github.com/nolanmak/FlyOnTheWall/blob/main/SECURITY.md).
+        **Security vulnerabilities do not belong here.** Report them privately as described in [SECURITY.md](https://github.com/nolanmak/Murmur/blob/main/SECURITY.md).
 
   - type: checkboxes
     id: data-check
