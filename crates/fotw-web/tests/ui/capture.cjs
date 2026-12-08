@@ -64,3 +64,15 @@ test('an unconfirmed save cannot keep advertising the previous saved choice as v
   ctx.api=async()=>{throw new Error('response lost after request')};await ctx.onCaptureSave();
   assert.match(node('capture-summary').textContent,/unconfirmed/);
 });
+test('a saved exclusion that cannot be applied is shown after save and reload', async () => {
+  const {ctx, node} = harness();
+  ctx.renderCaptureSettings(response());
+  node('capture-spotify').checked = true;
+  ctx.api = async () => ({...response(true), unavailable: 'Install Spotify'});
+  await ctx.onCaptureSave();
+  assert.equal(node('capture-spotify').checked, true);
+  assert.match(node('capture-summary').textContent, /Spotify.*unavailable/);
+  assert.match(node('capture-status').textContent, /Install Spotify.*Start/);
+  await ctx.loadCapture();
+  assert.match(node('capture-summary').textContent, /Spotify.*unavailable/);
+});

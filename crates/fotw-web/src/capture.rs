@@ -26,8 +26,10 @@ pub struct CaptureSettingsResponse {
     pub settings: Option<CaptureSettingsDoc>,
     /// Stable application exclusions are supported by this OS/runtime.
     pub supported: bool,
-    /// Storage, capability or validation failure.
+    /// Failure reading or saving the persisted choice.
     pub error: Option<String>,
+    /// Reason the saved choice would currently refuse Start.
+    pub unavailable: Option<String>,
 }
 
 /// Daemon persistence seam; no capture or credentials in HTTP handlers.

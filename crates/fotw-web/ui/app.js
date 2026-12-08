@@ -2020,7 +2020,10 @@ function renderCaptureSettings(body) {
   captureSupported = body.supported === true;
   captureDraftKnown = !!body.settings;
   const excluded = body.settings ? [body.settings.ignore_spotify && "Spotify", body.settings.ignore_brave && "Brave"].filter(Boolean) : null;
-  el.captureSummary.textContent = excluded ? "Audio exclusions for next recording: " + (excluded.join(", ") || "none") + (excluded.length && !captureSupported ? " (unsupported)" : "") : "Audio exclusions: saved choice unavailable";
+  const availability = !captureSupported ? " (unsupported)" : body.unavailable ? " (unavailable)" : "";
+  el.captureSummary.textContent = excluded
+    ? "Audio exclusions for next recording: " + (excluded.join(", ") || "none") + (excluded.length ? availability : "")
+    : "Audio exclusions: saved choice unavailable";
   if (body.settings) {
     el.captureSpotify.checked = body.settings.ignore_spotify === true;
     el.captureBrave.checked = body.settings.ignore_brave === true;
@@ -2028,7 +2031,9 @@ function renderCaptureSettings(body) {
   el.captureDisclosure.textContent = "Exclude Spotify or all Brave audio from the system-audio track, including meetings in Brave. Chrome and other meeting apps remain included. Your microphone remains recorded; speaker music can still reach it. Use headphones to avoid that.";
   el.captureStatus.textContent = body.error || (!captureSupported
     ? "Audio exclusions require macOS 26 or newer. If a saved exclusion is enabled, filtered Start is refused. Turn both off explicitly to record the full mix."
-    : "Saved for the next recording. The active meeting keeps its existing audio policy.");
+    : body.unavailable
+      ? body.unavailable + " Start will refuse recording until the saved exclusions can be applied."
+      : "Saved for the next recording. The active meeting keeps its existing audio policy.");
   el.captureSettings.hidden = false;
   paintCapturePolicy();
 }
