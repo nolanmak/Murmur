@@ -7,15 +7,35 @@
 
 #![allow(dead_code)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Once;
 
-use fotw_store::DbKey;
+use fotw_store::{Db, DbKey};
+use rusqlite::Connection;
 use tempfile::TempDir;
 
 /// The one key the test suite uses. Deliberately not random: `x'0101..'` is
 /// greppable, so a test that accidentally writes it somewhere shows up.
 pub fn test_key() -> DbKey {
     DbKey::from_bytes([0x01; 32])
+}
+
+/// Open an encrypted fixture without applying migrations.
+pub fn raw_fixture_db(path: &Path) -> Connection {
+    // Let Db's guarded open finish SQLCipher's process-wide initialization
+    // before any fixture bypasses that guard to create a historical schema.
+    static INITIALIZE: Once = Once::new();
+    INITIALIZE.call_once(|| {
+        Db::open_in_memory(&test_key()).unwrap();
+    });
+
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch(&format!(
+        "PRAGMA key = \"x'{}'\";PRAGMA cipher_page_size = 4096;",
+        "01".repeat(32)
+    ))
+    .unwrap();
+    conn
 }
 
 /// A fresh temp root with the canonical `<root>/db.sqlite3` layout from §9.2.

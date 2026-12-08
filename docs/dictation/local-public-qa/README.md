@@ -17,9 +17,11 @@ hashes, runtime and adapter binary hashes, source commit, and environment are re
 [m4-small-en.json](m4-small-en.json). Audio and transcripts are not committed.
 The public clip contains human speech; it is not synthetic audio.
 
+From the workspace root:
+
 ```sh
-cargo build --locked --example local_transcribe
-python3 scripts/qa-public-local.py \
+cargo build --offline --locked -p murmur --example local_transcribe
+python3 crates/murmur/scripts/qa-public-local.py \
   --model /absolute/path/to/ggml-small.en.bin \
   --wav /absolute/path/to/jfk.wav \
   --vad-model /absolute/path/to/ggml-silero-v6.2.0.bin \
