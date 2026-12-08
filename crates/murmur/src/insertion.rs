@@ -112,7 +112,8 @@ pub fn preflight(seen: Option<Probe>, remote: bool) -> Preflight {
     match seen {
         Some(Probe::Secure) => Preflight::Refuse(Failure::SecureTarget),
         Some(Probe::Editable) if !remote => Preflight::Use,
-        Some(Probe::NotEditable) | None if !remote => Preflight::Refuse(Failure::NoFocusedField),
+        Some(Probe::NotEditable) if !remote => Preflight::Refuse(Failure::UnsupportedTarget),
+        None if !remote => Preflight::Refuse(Failure::NoFocusedField),
         _ => Preflight::ReviewOnly,
     }
 }

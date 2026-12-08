@@ -233,7 +233,7 @@ mod start {
         }
         assert_eq!(
             preflight(Some(Probe::NotEditable), false),
-            Preflight::Refuse(Failure::NoFocusedField)
+            Preflight::Refuse(Failure::UnsupportedTarget)
         );
         assert_eq!(
             preflight(Some(Probe::NotEditable), true),
