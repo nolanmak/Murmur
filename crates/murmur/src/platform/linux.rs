@@ -1,0 +1,539 @@
+//! Linux desktop controls. GTK owns the window and clipboard, Rust owns each capture attempt.
+pub mod capabilities;
+mod microphone;
+
+use capabilities::{DisplayProbe, Probe, Probes, Session, StartupError, detect};
+
+use crate::capture::{self, InputPreparation, MicrophoneStartup};
+use crate::core::{CompletionEffect, Dictation, Phase};
+use crate::vocabulary::ProfileFile as _;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU8, Ordering},
+    mpsc::{self, Receiver, RecvTimeoutError},
+};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+const UI_HELP: &str = "Cannot open the Murmur window. Run from a graphical desktop with Python 3, PyGObject and GTK 3 installed.";
+
+#[derive(serde::Serialize)]
+struct View<'a> {
+    status: &'a str,
+    detail: &'a str,
+    start: bool,
+    stop: bool,
+    cancel: bool,
+    transcript: &'a str,
+    copy: bool,
+}
+
+#[derive(Default)]
+struct Desktop {
+    dictation: Dictation,
+    microphone: MicrophoneStartup,
+    attempt: Option<Attempt>,
+    outcome: Option<(&'static str, String)>,
+    transcript: String,
+    audio_issue: Option<String>,
+    clipboard_ready: bool,
+}
+
+struct Attempt {
+    generation: u64,
+    control: Arc<AtomicU8>,
+    receiving: Arc<AtomicBool>,
+    result: Receiver<Result<String, String>>,
+    worker: JoinHandle<()>,
+    stopped: Option<Instant>,
+}
+
+impl Desktop {
+    fn start(&mut self) {
+        use capture::MicrophoneState::Idle;
+        if self.audio_issue.is_some()
+            || self.attempt.is_some()
+            || self.microphone.state() != Idle
+            || !self.dictation.start_manual()
+        {
+            return;
+        }
+
+        self.outcome = None;
+        self.transcript.clear();
+        let control = Arc::new(AtomicU8::new(0));
+        let receiving = Arc::new(AtomicBool::new(false));
+        let startup = self.microphone.clone();
+        let worker_control = control.clone();
+        let worker_receiving = receiving.clone();
+        let (send, result) = mpsc::sync_channel(1);
+        let worker = thread::Builder::new()
+            .name("murmur-dictation".into())
+            .spawn(move || {
+                let result = crate::core::contain_worker(|| {
+                    dictate(worker_control, worker_receiving, startup)
+                });
+                let _ = send.send(result);
+            });
+        match worker {
+            Ok(worker) => {
+                self.attempt = Some(Attempt {
+                    generation: self.dictation.generation(),
+                    control,
+                    receiving,
+                    result,
+                    worker,
+                    stopped: None,
+                })
+            }
+            Err(_) => {
+                self.dictation.finish();
+                self.error("Cannot start dictation. Close and reopen Murmur, then retry.".into());
+            }
+        }
+    }
+
+    fn error(&mut self, message: String) {
+        let detail = if message.to_ascii_lowercase().contains("microphone") {
+            format!("{message}\n\n{}", microphone::INPUT_HELP)
+        } else {
+            message
+        };
+        self.outcome = Some(("Dictation unavailable", detail));
+    }
+
+    fn command(&mut self, command: &str) {
+        match command {
+            "start" => self.start(),
+            "stop" if self.dictation.stop() => {
+                let attempt = self.attempt.as_mut().expect("active dictation");
+                attempt.stopped = Some(Instant::now());
+                attempt.control.store(1, Ordering::Release);
+            }
+            "cancel" if self.dictation.cancel() => {
+                let attempt = self.attempt.as_ref().expect("active dictation");
+                attempt.control.store(2, Ordering::Release);
+                self.outcome = Some(("Cancelled", "No transcript was delivered.".into()));
+            }
+            "copied"
+                if self.clipboard_ready
+                    && self.dictation.phase == Phase::Idle
+                    && !self.transcript.is_empty() =>
+            {
+                self.outcome = Some((
+                    "Transcript copied",
+                    "Paste into your destination app.".into(),
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    fn poll(&mut self) {
+        let Some(attempt) = &self.attempt else { return };
+        let result = match attempt.result.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err("Dictation ended unexpectedly. Try again.".into())
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                if self.dictation.phase == Phase::Processing
+                    && attempt
+                        .stopped
+                        .is_some_and(|at| crate::core::processing_overdue(at.elapsed()))
+                {
+                    self.command("cancel");
+                    self.error("Processing timed out. Try a shorter dictation.".into());
+                }
+                return;
+            }
+        };
+        // An attempt remains owned until its worker exits. A late result after
+        // cancellation has no delivery effect, even if it contains text.
+        let attempt = self.attempt.take().expect("completed attempt");
+        let _ = attempt.worker.join();
+        match self.dictation.complete(attempt.generation, result) {
+            Some(CompletionEffect::Transcript(text)) => {
+                self.transcript = text;
+                self.outcome = Some((
+                    "Review transcript",
+                    if self.clipboard_ready {
+                        "Select Copy transcript, then paste into your destination app."
+                    } else {
+                        "Clipboard unavailable. Read your transcript below."
+                    }
+                    .into(),
+                ));
+            }
+            Some(CompletionEffect::Empty) => {
+                self.outcome = Some((
+                    crate::core::NO_SPEECH,
+                    "Check the input level in Sound Settings and try again.".into(),
+                ))
+            }
+            Some(CompletionEffect::Error(error)) => self.error(error),
+            None => {}
+        }
+    }
+
+    fn view(&self) -> View<'_> {
+        use capture::MicrophoneState as Mic;
+        let mic = self.microphone.state();
+        let phase = self.dictation.phase;
+        let receiving = self
+            .attempt
+            .as_ref()
+            .is_some_and(|attempt| attempt.receiving.load(Ordering::Acquire));
+        let activity = crate::indicator::desktop_activity(phase, mic, receiving);
+        let (status, detail) = if matches!(mic, Mic::Unconfirmed | Mic::CleanupFailed) {
+            (
+                "Microphone needs attention",
+                "Close and reopen Murmur to recover the microphone.",
+            )
+        } else if let Some(detail) = &self.audio_issue {
+            ("Microphone unavailable", detail.as_str())
+        } else if phase == Phase::Idle {
+            self.outcome.as_ref().map_or(
+                (
+                    activity,
+                    "Use Start to dictate. Review and copy the result here.",
+                ),
+                |(status, text)| (*status, text.as_str()),
+            )
+        } else {
+            (activity, "")
+        };
+        View {
+            status,
+            detail,
+            start: phase == Phase::Idle
+                && self.attempt.is_none()
+                && mic == Mic::Idle
+                && self.audio_issue.is_none(),
+            stop: activity == "Recording",
+            cancel: phase != Phase::Idle,
+            transcript: &self.transcript,
+            copy: self.clipboard_ready && !self.transcript.is_empty(),
+        }
+    }
+
+    fn close(&mut self) {
+        self.command("cancel");
+        let deadline = Instant::now() + capture::MIC_START_DEADLINE + capture::MIC_STOP_DEADLINE;
+        while (self.attempt.is_some()
+            || !matches!(
+                self.microphone.state(),
+                capture::MicrophoneState::Idle
+                    | capture::MicrophoneState::Unconfirmed
+                    | capture::MicrophoneState::CleanupFailed
+            ))
+            && Instant::now() < deadline
+        {
+            self.poll();
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+fn dictate(
+    control: Arc<AtomicU8>,
+    receiving: Arc<AtomicBool>,
+    startup: MicrophoneStartup,
+) -> Result<String, String> {
+    let settings = crate::speech::Selection::load(crate::speech::Settings::path());
+    let offline =
+        crate::cleanup_config::NetworkPolicy::load(&crate::cleanup_config::NetworkPolicy::path()?)?
+            .offline_all;
+    let profile = crate::vocabulary::Profile::load(&crate::vocabulary::Profile::path()?)?;
+    let provider = settings
+        .capture_provider_with_privacy(offline, crate::config::load)
+        .map_err(|error| {
+            format!(
+                "{error}\nConfigure speech with murmur speech, or select an installed local engine."
+            )
+        })?;
+    capture::block_on_detached(capture::run_provider_with_preparation(
+        InputPreparation::new(microphone::Microphone::prepare),
+        provider,
+        control,
+        receiving,
+        crate::fallback::Progress::default(),
+        startup,
+        fotw_audio::device_change::DeviceChangeSignal::new(),
+        profile,
+    ))?
+}
+
+fn startup_capabilities(
+    line: &str,
+    audio: impl FnOnce() -> Probe,
+) -> Result<capabilities::Capabilities, String> {
+    let (display, bus, clipboard) = match line {
+        "display-missing" => (DisplayProbe::Missing, Probe::Missing, Probe::Unsupported),
+        _ => match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+            [
+                "ready",
+                backend @ ("x11" | "wayland"),
+                bus @ ("ready" | "missing" | "failed"),
+                clipboard @ ("ready" | "failed"),
+            ] => (
+                DisplayProbe::Connected(if *backend == "x11" {
+                    Session::X11
+                } else {
+                    Session::Wayland
+                }),
+                match *bus {
+                    "ready" => Probe::Ready,
+                    "missing" => Probe::Missing,
+                    _ => Probe::Failed,
+                },
+                if *clipboard == "ready" {
+                    Probe::Ready
+                } else {
+                    Probe::Failed
+                },
+            ),
+            _ => (DisplayProbe::Failed, Probe::Unsupported, Probe::Unsupported),
+        },
+    };
+    detect(display, || Probes {
+        bus,
+        audio: audio(),
+        clipboard,
+        indicator: Probe::Ready,
+        ..Probes::default()
+    })
+    .map_err(|error| match error {
+        StartupError::Headless => {
+            "No graphical Linux session found. Run Murmur in an X11 or Wayland desktop session."
+                .into()
+        }
+        StartupError::DisplayUnavailable => UI_HELP.into(),
+    })
+}
+
+pub fn run() -> Result<(), String> {
+    run_frontend(Command::new("python3").args(["-u", "-c", include_str!("linux/window.py")]))
+}
+
+fn run_frontend(command: &mut Command) -> Result<(), String> {
+    let mut ui = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| UI_HELP.to_string())?;
+    let mut input = ui.stdin.take().expect("piped UI input");
+    let output = ui.stdout.take().expect("piped UI output");
+    let (send, receive) = mpsc::sync_channel(8);
+    let reader = thread::Builder::new()
+        .name("murmur-desktop-input".into())
+        .spawn(move || {
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                if send.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+    let Ok(reader) = reader else {
+        let _ = ui.kill();
+        let _ = ui.wait();
+        return Err("Cannot start the Murmur window input handler.".into());
+    };
+
+    let mut audio_issue = None;
+    let startup = match receive.recv_timeout(Duration::from_secs(5)) {
+        Ok(line) => startup_capabilities(&line, || {
+            audio_issue = microphone::default_input()
+                .err()
+                .map(|error| format!("{error} Reopen Murmur after restoring microphone access."));
+            if audio_issue.is_none() {
+                Probe::Ready
+            } else {
+                Probe::Failed
+            }
+        }),
+        Err(RecvTimeoutError::Timeout) => {
+            Err("Timed out checking the Linux graphical desktop.".into())
+        }
+        Err(RecvTimeoutError::Disconnected) => Err(UI_HELP.into()),
+    };
+    let caps = match startup {
+        Ok(caps) => caps,
+        Err(error) => {
+            drop(receive);
+            let _ = ui.kill();
+            let _ = ui.wait();
+            let _ = reader.join();
+            return Err(error);
+        }
+    };
+    eprintln!(
+        "Linux desktop {:?} | Session bus {:?} | Audio {:?} | Global shortcut {:?} | Insertion {:?} | Clipboard {:?} | Window indicator {:?}",
+        caps.session,
+        caps.bus,
+        caps.audio,
+        caps.shortcut,
+        caps.insertion,
+        caps.clipboard,
+        caps.indicator
+    );
+    let mut desktop = Desktop {
+        audio_issue,
+        clipboard_ready: caps.clipboard.is_ready(),
+        ..Desktop::default()
+    };
+    let mut last = String::new();
+    loop {
+        desktop.poll();
+        let next = serde_json::to_string(&desktop.view()).expect("serializable desktop view");
+        if next != last {
+            if writeln!(input, "{next}").is_err() {
+                break;
+            }
+            last = next;
+        }
+        match receive.recv_timeout(Duration::from_millis(50)) {
+            Ok(command) => desktop.command(&command),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    drop(input);
+    drop(receive);
+    desktop.close();
+    let status = ui.wait().map_err(|_| UI_HELP.to_string())?;
+    let _ = reader.join();
+    if status.success() {
+        Ok(())
+    } else {
+        Err(UI_HELP.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start_fixture(
+        desktop: &mut Desktop,
+    ) -> (mpsc::SyncSender<Result<String, String>>, Arc<AtomicU8>) {
+        let (send, result) = mpsc::sync_channel(1);
+        let control = Arc::new(AtomicU8::new(0));
+        assert!(desktop.dictation.start_manual());
+        desktop.attempt = Some(Attempt {
+            generation: desktop.dictation.generation(),
+            control: control.clone(),
+            receiving: Arc::default(),
+            result,
+            worker: thread::spawn(|| {}),
+            stopped: None,
+        });
+        (send, control)
+    }
+
+    #[test]
+    fn startup_handshake_gates_audio_and_reports_partial_support() {
+        for (line, message) in [
+            ("display-missing", "No graphical Linux session found"),
+            ("display-failed", UI_HELP),
+            ("ready x11 bogus ready", UI_HELP),
+            ("ready unknown ready ready", UI_HELP),
+        ] {
+            let result = startup_capabilities(line, || panic!("audio probed without a display"));
+            assert!(result.err().unwrap().starts_with(message));
+        }
+
+        for (line, session, bus, audio, clipboard) in [
+            (
+                "ready x11 missing ready",
+                Session::X11,
+                Probe::Missing,
+                Probe::Failed,
+                Probe::Ready,
+            ),
+            (
+                "ready wayland failed failed",
+                Session::Wayland,
+                Probe::Failed,
+                Probe::Ready,
+                Probe::Failed,
+            ),
+        ] {
+            let caps = startup_capabilities(line, || audio).unwrap();
+            assert_eq!(caps.session, session);
+            assert_eq!(caps.bus, bus);
+            assert_eq!(caps.audio, audio);
+            assert_eq!(caps.clipboard, clipboard);
+            assert!(caps.indicator.is_ready());
+            assert!(!caps.insertion.is_ready());
+            assert!(!caps.shortcut.is_ready());
+        }
+    }
+
+    #[test]
+    fn headless_frontend_is_reaped_even_if_it_waits_for_input() {
+        let result = run_frontend(
+            Command::new("/bin/sh").args(["-c", "printf 'display-missing\\n'; read -r unused"]),
+        );
+        assert!(
+            result
+                .unwrap_err()
+                .starts_with("No graphical Linux session found")
+        );
+    }
+
+    #[test]
+    fn unavailable_controls_do_not_prevent_window_feedback() {
+        let mut desktop = Desktop {
+            audio_issue: Some("Synthetic audio probe failure".into()),
+            transcript: "Synthetic transcript".into(),
+            ..Desktop::default()
+        };
+        desktop.command("start");
+        desktop.command("copied");
+        assert!(desktop.attempt.is_none());
+        let view = desktop.view();
+        assert!(!view.start);
+        assert!(!view.copy);
+        assert_eq!(view.detail, "Synthetic audio probe failure");
+        assert_eq!(view.transcript, "Synthetic transcript");
+    }
+
+    #[test]
+    fn manual_stop_review_and_copy_then_cancel_late_completion() {
+        let mut desktop = Desktop {
+            clipboard_ready: true,
+            ..Desktop::default()
+        };
+        assert!(desktop.view().start);
+        let (send, control) = start_fixture(&mut desktop);
+        assert_eq!(desktop.view().status, "Starting microphone…");
+        assert!(!desktop.view().stop);
+        assert!(desktop.view().cancel);
+
+        desktop.command("stop");
+        assert_eq!(control.load(Ordering::Acquire), 1);
+        assert_eq!(desktop.view().status, "Processing…");
+        send.send(Ok("Synthetic transcript".into())).unwrap();
+        desktop.poll();
+        assert_eq!(desktop.view().status, "Review transcript");
+        assert_eq!(desktop.view().transcript, "Synthetic transcript");
+
+        desktop.command("copied");
+        assert_eq!(desktop.view().status, "Transcript copied");
+
+        desktop.transcript.clear();
+        let (send, control) = start_fixture(&mut desktop);
+        desktop.command("cancel");
+        assert_eq!(control.load(Ordering::Acquire), 2);
+        assert!(!desktop.view().start);
+        send.send(Ok("Stale synthetic transcript".into())).unwrap();
+        desktop.poll();
+        assert_eq!(desktop.view().status, "Cancelled");
+        assert!(desktop.view().transcript.is_empty());
+        assert!(desktop.view().start);
+    }
+}
