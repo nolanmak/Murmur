@@ -8,7 +8,7 @@ people who never chose to use it, so please report problems privately.
 
 Use GitHub's private vulnerability reporting:
 
-**<https://github.com/nolanmak/FlyOnTheWall/security/advisories/new>**
+**<https://github.com/nolanmak/Murmur/security/advisories/new>**
 
 Only you and the maintainers can see a report filed there. **Do not open a public
 issue, pull request or discussion for a vulnerability**, and do not describe it

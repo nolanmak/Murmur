@@ -196,4 +196,4 @@ Windows, but neither captures anything.
   microphone entitlement, and now also runs `codesign --verify --deep --strict`.
   Without the variable the bundle is unchanged.
 
-[Unreleased]: https://github.com/nolanmak/FlyOnTheWall/commits/main
+[Unreleased]: https://github.com/nolanmak/Murmur/commits/main

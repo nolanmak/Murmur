@@ -1,10 +1,9 @@
 # Where the product's former name may still appear, and why.
 # crates/fotwd/tests/rename.rs fails on any other tracked file that contains
 # it. One entry per line: `path :: reason`. A path ending in `/` covers a
-# directory. Two uses are allowed everywhere and need no entry: the
+# directory. One use is allowed everywhere and needs no entry: the
 # development signing identity's name, which is part of the app's identity
-# (docs/specs/MURMUR_MERGE.md D2), and the repository's address until the
-# repository itself is renamed.
+# (docs/specs/MURMUR_MERGE.md D2).
 
 docs/specs/ :: Design records, including the merge spec that defines the rename.
 docs/RENAME_TO_MURMUR.md :: The release note has to name the old app and its old paths.

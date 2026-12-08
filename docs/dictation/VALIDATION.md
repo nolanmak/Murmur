@@ -70,7 +70,7 @@ a release task; TTS_SIGN_IDENTITY supports an existing development identity.
   not proof that every possible secret or private detail is detectable.
 - `cargo audit` reported no known dependency vulnerabilities. Formatting, repository
   boundary checks, and relative links in updated documentation passed.
-- The public main code commit's [macOS/Linux CI](https://github.com/nolanmak/Murmur/actions/runs/35417506513)
+- The public main code commit's [macOS/Linux CI](https://github.com/nolanmak/murmur-deprecated/actions/runs/35417506513)
   passed. This review changes documentation only and does not certify new native
   microphone, editor, or device behavior.
 

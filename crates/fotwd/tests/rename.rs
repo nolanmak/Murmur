@@ -10,11 +10,11 @@ fn old_name() -> String {
     ["Fly", "On", "The", "Wall"].concat()
 }
 
-/// Uses of the old name that are not the product's name, allowed anywhere:
+/// A use of the old name that is not the product's name, allowed anywhere:
 /// the development signing identity, which is part of the app's identity and
-/// never changes (D2), and the repository's address until stage 6 renames it.
-fn identity_uses(old: &str) -> [String; 2] {
-    [format!("{old} Dev"), format!("nolanmak/{old}")]
+/// never changes (D2).
+fn identity_uses(old: &str) -> [String; 1] {
+    [format!("{old} Dev")]
 }
 
 fn root() -> std::path::PathBuf {
@@ -166,4 +166,18 @@ fn the_web_ui_is_titled_murmur_and_lists_meetings() {
         page.contains(r#"<nav id="list" aria-label="Meetings">"#),
         "the meeting list is named Meetings"
     );
+}
+
+#[test]
+fn links_point_at_the_renamed_repository() {
+    let old = format!("nolanmak/{}", old_name());
+    let listed = Command::new("git")
+        .args(["grep", "-l", &old, "--", ".", ":!docs/specs"])
+        .current_dir(root())
+        .output()
+        .expect("git runs");
+    let files = String::from_utf8_lossy(&listed.stdout);
+    assert!(files.trim().is_empty(), "still linking to {old}: {files}");
+    let manifest = std::fs::read_to_string(root().join("Cargo.toml")).unwrap();
+    assert!(manifest.contains(r#"repository = "https://github.com/nolanmak/Murmur""#));
 }

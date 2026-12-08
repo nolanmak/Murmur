@@ -1,7 +1,7 @@
 # Upgrade checkpoint
 
 Validated dashboard checkpoint: Murmur main at `5da188713583b3365827160392552d7c0c5c3e57`,
-including [#212](https://github.com/nolanmak/FlyOnTheWall/pull/212). This records a
+including [#212](https://github.com/nolanmak/Murmur/pull/212). This records a
 specific tested source checkpoint, not a published release or laptop acceptance.
 
 The dashboard has local/offline-backup selection, explicit model setup, durable
@@ -49,7 +49,7 @@ working old version remains the fallback until the actual laptop workflow passes
   [native evidence and remaining acceptance](native-connected-shell-progress.md).
   The owned-view checks do not validate installed signed-app TCC, global shortcuts,
   focus or actual meeting capture. Acceptance in
-  [#58](https://github.com/nolanmak/FlyOnTheWall/issues/58) remains open.
+  [#58](https://github.com/nolanmak/Murmur/issues/58) remains open.
 - Genuine AEC still needs backend qualification, especially overlapping speech.
   Runtime wiring and signal tests do not establish acoustic acceptance.
 - Signed-app device disconnect/reconnect, Bluetooth, sleep/wake, long recording,
@@ -58,8 +58,8 @@ working old version remains the fallback until the actual laptop workflow passes
 - Notes/UI still require the remaining native keyboard/IME, accessibility and
   physical recording-clock acceptance. Unacknowledged edits have no crash guarantee.
 - Paired provider/model quality and broader resource measurements remain open in
-  [#118](https://github.com/nolanmak/FlyOnTheWall/issues/118).
+  [#118](https://github.com/nolanmak/Murmur/issues/118).
 
-The full [roadmap #124](https://github.com/nolanmak/FlyOnTheWall/issues/124) remains
+The full [roadmap #124](https://github.com/nolanmak/Murmur/issues/124) remains
 active. This checkpoint is not overall LGTM, release validation, or a promise that
 an upgrade cannot interrupt a working installation.

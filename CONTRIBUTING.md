@@ -6,7 +6,7 @@ Mac, how to run the app from source, and what a pull request needs.
 
 **Found a security problem?** Do not open an issue or a pull request. Report it
 privately, as [SECURITY.md](SECURITY.md) describes, through
-<https://github.com/nolanmak/FlyOnTheWall/security/advisories/new>.
+<https://github.com/nolanmak/Murmur/security/advisories/new>.
 
 ## Provenance of code you submit
 
