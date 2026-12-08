@@ -38,18 +38,22 @@ pub struct VocabularyMenu {
 }
 impl VocabularyMenu {
     pub fn new(path: Result<PathBuf, String>) -> Result<Self, String> {
-        let menu = Submenu::new("Vocabulary and Snippets", true);
-        let snippets = Submenu::new("Edit snippets", true);
-        let status = MenuItem::new("", false, None);
+        let menu = Submenu::with_id(
+            super::macos_embed::anonymous(),
+            "Vocabulary and Snippets",
+            true,
+        );
+        let snippets = Submenu::with_id(super::macos_embed::anonymous(), "Edit snippets", true);
+        let status = MenuItem::with_id(super::macos_embed::anonymous(), "", false, None);
         menu.append(&MenuItem::with_id(
-            "vocabulary:hints",
+            super::macos_embed::id("vocabulary:hints"),
             "Recognition hints…",
             true,
             None,
         ))
         .map_err(|e| e.to_string())?;
         menu.append(&MenuItem::with_id(
-            "vocabulary:add",
+            super::macos_embed::id("vocabulary:add"),
             "Add snippet…",
             true,
             None,
@@ -92,13 +96,16 @@ impl VocabularyMenu {
                 }
                 while self.snippets.remove_at(0).is_some() {}
                 if profile.snippets.is_empty() {
-                    let _ = self
-                        .snippets
-                        .append(&MenuItem::new("No snippets yet", false, None));
+                    let _ = self.snippets.append(&MenuItem::with_id(
+                        super::macos_embed::anonymous(),
+                        "No snippets yet",
+                        false,
+                        None,
+                    ));
                 }
                 for snippet in &profile.snippets {
                     let _ = self.snippets.append(&MenuItem::with_id(
-                        format!("vocabulary:snippet:{}", snippet.name),
+                        super::macos_embed::id(format!("vocabulary:snippet:{}", snippet.name)),
                         &snippet.name,
                         true,
                         None,

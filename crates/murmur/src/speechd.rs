@@ -85,6 +85,16 @@ impl Helper {
         Ok(started)
     }
 
+    /// Stop the helper process, which frees every model it loaded. The next
+    /// [`client`](Self::client) starts a new one.
+    pub async fn stop(&self) {
+        let stopped = self.client.lock().await.take();
+        *self.current.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if let Some(client) = stopped {
+            client.shutdown().await;
+        }
+    }
+
     /// The running helper, if any; never starts one (unloading needs none).
     pub fn running(&self) -> Option<SpeechdClient> {
         let client = self.current.lock().unwrap_or_else(|e| e.into_inner());
@@ -112,4 +122,56 @@ pub fn models_root() -> Result<std::path::PathBuf, String> {
         std::path::PathBuf::from(std::env::var_os("HOME").ok_or("Cannot locate home directory")?)
             .join("Library/Application Support/Murmur/models"),
     )
+}
+
+/// Release what dictation holds in memory: both services forget their loads
+/// and the helper process stops. Used when a host app unmounts dictation
+/// (docs/specs/MURMUR_MERGE.md D6).
+pub async fn release(
+    streaming: Option<&Arc<crate::local_streaming::Service>>,
+    parakeet: Option<&Arc<crate::local_parakeet::Service>>,
+    helper: Option<&Arc<Helper>>,
+) {
+    // Unloading tells the services their models are gone. A refusal (a
+    // stream still open) does not matter: stopping the helper ends it.
+    if let Some(service) = streaming {
+        let _ = service.unload().await;
+        service.forget();
+    }
+    if let Some(service) = parakeet {
+        let _ = service.unload().await;
+        service.forget();
+    }
+    if let Some(helper) = helper {
+        helper.stop().await;
+    }
+}
+
+/// [`release`] for the app's own services, in the background. Whatever was
+/// never created is left uncreated.
+pub fn release_shared() {
+    let streaming = crate::local_streaming::Endpoint::shared_if_created();
+    let parakeet = crate::local_parakeet::Endpoint::shared_if_created();
+    let helper = SHARED.get().cloned();
+    if streaming.is_none() && parakeet.is_none() && helper.is_none() {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("murmur-release".into())
+        .spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            runtime.block_on(release(
+                streaming.as_ref(),
+                parakeet.as_ref(),
+                helper.as_ref(),
+            ));
+        });
+    if spawned.is_err() {
+        eprintln!("dictation's speech helper was not stopped: no thread");
+    }
 }

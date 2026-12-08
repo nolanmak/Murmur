@@ -279,6 +279,11 @@ impl Service {
         result
     }
 
+    /// Drop the remembered load, so the next use loads again.
+    pub fn forget(&self) {
+        *self.load.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     /// [`unload`](Self::unload) in the background, for the UI.
     pub fn release(self: &Arc<Self>) {
         let service = self.clone();
@@ -330,6 +335,11 @@ impl Endpoint {
             binding: None,
             language: None,
         }
+    }
+
+    /// The app's service if anything has used it; never creates it.
+    pub fn shared_if_created() -> Option<Arc<Service>> {
+        SHARED.get().cloned()
     }
 
     /// The app's one helper-backed service, created on first use. Creating it

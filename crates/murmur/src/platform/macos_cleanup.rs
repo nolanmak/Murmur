@@ -31,22 +31,27 @@ impl CleanupMenu {
         settings: Result<PathBuf, String>,
         policy: Result<PathBuf, String>,
     ) -> Result<Self, String> {
-        let menu = Submenu::new("Text cleanup: Off", true);
+        let menu = Submenu::with_id(super::macos_embed::anonymous(), "Text cleanup: Off", true);
         let enabled = CheckMenuItem::with_id(
-            "cleanup:toggle",
+            super::macos_embed::id("cleanup:toggle"),
             "Send utterance text to configured cleanup",
             false,
             false,
             None,
         );
         let offline = CheckMenuItem::with_id(
-            "cleanup:offline",
+            super::macos_embed::id("cleanup:offline"),
             "Offline-all: local speech, no cleanup",
             true,
             false,
             None,
         );
-        let destination = MenuItem::new("Provider not configured", false, None);
+        let destination = MenuItem::with_id(
+            super::macos_embed::anonymous(),
+            "Provider not configured",
+            false,
+            None,
+        );
         menu.append(&enabled).map_err(|e| e.to_string())?;
         menu.append(&offline).map_err(|e| e.to_string())?;
         menu.append(&destination).map_err(|e| e.to_string())?;

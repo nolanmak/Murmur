@@ -162,3 +162,35 @@ async fn a_model_installed_while_the_helper_runs_loads_without_a_restart() {
         .expect("the running helper loads the newly installed model");
     assert_eq!(binding.revision, "r1");
 }
+
+/// Unmounting dictation from a host app (docs/specs/MURMUR_MERGE.md D6):
+/// the helper process stops, which frees every model it held, and a later
+/// mount loads them again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn releasing_stops_the_helper_and_a_later_use_starts_it_again() {
+    let models = tempfile::tempdir().unwrap();
+    let config = fotw_speechd_client::SpeechdConfig::new(fake_helper(), models.path());
+    let helper = murmur::speechd::Helper::new(Ok(config));
+    let backend = SpeechdBackend::with_helper(helper.clone(), "fake-batch", Some("fake-vad"));
+    let service = Arc::new(Service::new(Arc::new(backend)).unwrap());
+    let endpoint = Endpoint::new(service.clone());
+    endpoint
+        .prepare("en", Duration::from_secs(10))
+        .await
+        .expect("fake engines load and warm");
+    let pid = |helper: &murmur::speechd::Helper| helper.running().and_then(|c| c.helper_pid());
+    let first = pid(&helper).expect("a helper is running");
+    assert!(service.state().is_some(), "the load is remembered");
+
+    murmur::speechd::release(None, Some(&service), Some(&helper)).await;
+
+    assert!(helper.running().is_none(), "the helper process is stopped");
+    assert!(service.state().is_none(), "the load is forgotten");
+
+    endpoint
+        .prepare("en", Duration::from_secs(10))
+        .await
+        .expect("a later mount loads the engines again");
+    let second = pid(&helper).expect("a helper is running again");
+    assert_ne!(second, first, "in a new helper process");
+}

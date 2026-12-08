@@ -273,6 +273,24 @@ impl Service {
         }
     }
 
+    /// Release both models in the helper now. Refused while a stream is open.
+    pub async fn unload(&self) -> Result<(), String> {
+        let result = self
+            .handle()
+            .spawn(self.backend.unload())
+            .await
+            .unwrap_or_else(|_| Err("the unload stopped".into()));
+        if result.is_ok() {
+            self.forget();
+        }
+        result
+    }
+
+    /// Drop the remembered load, so the next use loads again.
+    pub fn forget(&self) {
+        *self.load.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     /// The finished load's outcome, without starting one: `None` while it is
     /// running or before the first.
     pub fn state(&self) -> Option<Result<Binding, LoadError>> {
@@ -426,6 +444,11 @@ impl Endpoint {
             service,
             binding: None,
         }
+    }
+
+    /// The app's service if anything has used it; never creates it.
+    pub fn shared_if_created() -> Option<Arc<Service>> {
+        SHARED.get().cloned()
     }
 
     /// The app's one helper-backed service, created on first use. Creating it
