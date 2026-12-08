@@ -119,3 +119,23 @@ pub fn preflight(seen: Option<Probe>, remote: bool) -> Preflight {
 /// Application-level requests for exposing Chromium and Electron accessibility trees.
 pub const ACCESSIBILITY_ATTRIBUTES: [&str; 2] =
     ["AXManualAccessibility", "AXEnhancedUserInterface"];
+
+pub(crate) fn initialize_accessibility<A>(app: &A, mut request: impl FnMut(&A, &'static str)) {
+    for name in ACCESSIBILITY_ATTRIBUTES {
+        request(app, name);
+    }
+}
+
+/// Request Accessibility exposure before reading focus. Unsupported requests
+/// leave the focus reads and their eligibility checks in charge.
+pub fn initialized_focus<A, T>(
+    app: Option<&A>,
+    request: impl FnMut(&A, &'static str),
+    system_focus: impl FnOnce() -> Option<T>,
+    app_focus: impl FnOnce(&A) -> Option<T>,
+) -> Option<T> {
+    if let Some(app) = app {
+        initialize_accessibility(app, request);
+    }
+    system_focus().or_else(|| app.and_then(app_focus))
+}

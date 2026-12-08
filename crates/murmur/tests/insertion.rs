@@ -210,7 +210,7 @@ mod settle {
 }
 
 mod start {
-    use murmur::insertion::{ACCESSIBILITY_ATTRIBUTES, Preflight, Probe, preflight};
+    use murmur::insertion::{Preflight, Probe, initialized_focus, preflight};
     use murmur::local_delivery::Failure;
 
     #[test]
@@ -242,11 +242,42 @@ mod start {
     }
 
     #[test]
-    fn accessibility_initialization_requests_both_chromium_and_electron_attributes() {
-        assert_eq!(
-            ACCESSIBILITY_ATTRIBUTES,
-            ["AXManualAccessibility", "AXEnhancedUserInterface"]
-        );
+    fn accessibility_requests_precede_focus_reads_and_allow_missing_apps() {
+        use std::cell::RefCell;
+
+        for app in [Some("Electron app"), None] {
+            let calls = RefCell::new(Vec::new());
+            let focused = initialized_focus(
+                app.as_ref(),
+                |_, name| {
+                    // An unsupported native request yields no focus information.
+                    calls.borrow_mut().push(name);
+                },
+                || {
+                    calls.borrow_mut().push("system focus");
+                    None
+                },
+                |_| {
+                    calls.borrow_mut().push("app focus");
+                    Some(Probe::NotEditable)
+                },
+            );
+            if app.is_some() {
+                assert_eq!(focused, Some(Probe::NotEditable));
+                assert_eq!(
+                    *calls.borrow(),
+                    [
+                        "AXManualAccessibility",
+                        "AXEnhancedUserInterface",
+                        "system focus",
+                        "app focus",
+                    ]
+                );
+            } else {
+                assert_eq!(focused, None);
+                assert_eq!(*calls.borrow(), ["system focus"]);
+            }
+        }
     }
 }
 #[test]

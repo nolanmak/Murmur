@@ -6,8 +6,8 @@ use crate::{
     core::{CompletionEffect, Dictation, Phase},
     indicator::{self, Indicator, Look},
     insertion::{
-        ACCESSIBILITY_ATTRIBUTES, Preflight, Probe, Target, allowed, preflight, same_window,
-        settle_focus,
+        Preflight, Probe, Target, allowed, initialize_accessibility, initialized_focus, preflight,
+        same_window, settle_focus,
     },
     local_clipboard::Lease as LocalLease,
     local_delivery::{Failure as DeliveryFailure, Outcome as DeliveryOutcome},
@@ -113,12 +113,9 @@ fn cfstr(s: &str) -> Owned {
     let s = CString::new(s).expect("static AX name or validated text");
     Owned(unsafe { CFStringCreateWithCString(ptr::null(), s.as_ptr(), 0x08000100) })
 }
-fn request_accessibility(app: &Owned) {
-    // Unsupported attributes are harmless. Focus still has to expose an eligible input.
-    for name in ACCESSIBILITY_ATTRIBUTES {
-        let key = cfstr(name);
-        unsafe { AXUIElementSetAttributeValue(app.0, key.0, kCFBooleanTrue) };
-    }
+fn request_accessibility(app: &Owned, name: &str) {
+    let key = cfstr(name);
+    unsafe { AXUIElementSetAttributeValue(app.0, key.0, kCFBooleanTrue) };
 }
 fn attribute(element: CF, name: &str) -> Option<Owned> {
     let mut out = ptr::null();
@@ -154,16 +151,13 @@ impl Focus {
         }
         let system = Owned(unsafe { AXUIElementCreateSystemWide() });
         let focused_app = attribute(system.0, "AXFocusedApplication");
-        if let Some(app) = focused_app.as_ref() {
-            request_accessibility(app);
-        }
-        let element = attribute(system.0, "AXFocusedUIElement")
-            .or_else(|| {
-                focused_app
-                    .as_ref()
-                    .and_then(|app| attribute(app.0, "AXFocusedUIElement"))
-            })
-            .ok_or("Click an editable text field first")?;
+        let element = initialized_focus(
+            focused_app.as_ref(),
+            request_accessibility,
+            || attribute(system.0, "AXFocusedUIElement"),
+            |app| attribute(app.0, "AXFocusedUIElement"),
+        )
+        .ok_or("Click an editable text field first")?;
         let mut pid = 0;
         unsafe { AXUIElementGetPid(element.0, &mut pid) };
         let role = attribute(element.0, "AXRole")
@@ -1435,7 +1429,7 @@ impl Shell {
             return;
         }
         let app = Owned(unsafe { AXUIElementCreateApplication(pid) });
-        request_accessibility(&app);
+        initialize_accessibility(&app, request_accessibility);
         self.prewarmed = (pid, Instant::now());
     }
     fn begin_attempt(&mut self, focus: Option<Focus>, status: &str) {
