@@ -4,10 +4,10 @@ fn main() {
     let desktop_help = if cfg!(target_os = "linux") {
         "run     Open the Murmur dictation window (Start, Stop, Cancel, Copy transcript)"
     } else {
-        "run     Launch the macOS menu-bar app (use the .app bundle)"
+        "run     On macOS dictation runs inside the Murmur app; open the app instead"
     };
     let desktop_controls = if cfg!(target_os = "macos") {
-        "\n\nHold Control to dictate; release to insert; Esc cancels.\nRun crates/murmur/scripts/build-app.sh and launch the resulting .app for capture."
+        "\n\nIn the Murmur app: hold Control to dictate; release to insert; Esc cancels."
     } else {
         ""
     };
@@ -37,26 +37,20 @@ fn main() {
         "review-preview" => murmur::platform::macos::preview_remote_review(),
         #[cfg(target_os = "linux")]
         "x11-insert" => x11_insert(),
-        "run"
-            if std::env::current_exe()
-                .ok()
-                .and_then(|exe| murmur::bundle::run_redirect(&exe))
-                .is_some() =>
-        {
-            // Inside the recorder app dictation runs in the app's process.
+        // On macOS dictation runs inside the Murmur app's own process; there
+        // is no standalone shell to start (docs/specs/MURMUR_MERGE.md D14).
+        #[cfg(target_os = "macos")]
+        "run" => {
             println!("{}", murmur::bundle::RUN_IN_APP);
             Ok(())
         }
+        #[cfg(not(target_os = "macos"))]
         "run" => {
-            #[cfg(target_os = "macos")]
-            {
-                murmur::platform::macos::run()
-            }
             #[cfg(target_os = "linux")]
             {
                 murmur::platform::linux::run()
             }
-            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            #[cfg(not(target_os = "linux"))]
             {
                 Err("Desktop dictation requires macOS or Linux".to_string())
             }

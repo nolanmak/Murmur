@@ -114,7 +114,7 @@ elapsed. This remains a synthetic worker probe, not app/model resource evidence.
   BSD-3-Clause, Rust 1.91 minimum; lockfile pins the evaluated release. Its
   [public API](https://docs.rs/sonora/0.2.0/sonora/) accepts separate immutable
   render/capture input and output buffers. The tool's Rust 1.95 requirement
-  matches FlyOnTheWall. See `SONORA-LICENSE` and the repository's
+  matches Murmur. See `SONORA-LICENSE` and the repository's
   `THIRD_PARTY_NOTICES.md` for dependency notices.
 - [Native WebRTC binding 2.1.0](https://docs.rs/crate/webrtc-audio-processing/2.1.0):
   the existing #49 direction; the optional comparison below executes it. Its bundled

@@ -24,7 +24,7 @@ health. No hardware microphone was opened for these tests. Physical USB/Bluetoot
 format changes and rebuilding after them remain native acceptance gates.
 
 Before updating Murmur's producer pin, its capture conversion must also retain
-partial stereo frames across ring-drain boundaries. FlyOnTheWall already passes
+partial stereo frames across ring-drain boundaries. Murmur already passes
 interleaved frames through the streaming resampler before downmixing; Murmur's
 current downmix-before-resample path can discard a split frame. This follow-up
 is required for the new multichannel format reporting, not completed by these

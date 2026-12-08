@@ -248,7 +248,7 @@ async fn reopen_for_launch(
 
 fn check_reentry_mode(native_requested: bool, existing_native: bool) -> Result<(), String> {
     if native_requested && !existing_native {
-        Err("A dashboard-only FlyOnTheWall daemon is already running. Its dashboard remains available. Finish and save its recording, quit the old fotwd process in Activity Monitor, then reopen the app for native controls.".into())
+        Err("A dashboard-only Murmur daemon is already running. Its dashboard remains available. Finish and save its recording, quit the old fotwd process in Activity Monitor, then reopen the app for native controls.".into())
     } else {
         Ok(())
     }
@@ -792,8 +792,8 @@ async fn serve_until_stopped(
     // recording they only discover afterwards.
     if !crate::recording::DaemonRecorder::launched_as_app() {
         println!("  ! Start will record through this terminal's audio grant, not");
-        println!("    FlyOnTheWall's. For a real meeting, launch the bundle:");
-        println!("      open -a FlyOnTheWall.app --args serve --port <n>");
+        println!("    Murmur's. For a real meeting, launch the bundle:");
+        println!("      open -a Murmur.app --args serve --port <n>");
     }
 
     println!("  listening  : http://{addr}");

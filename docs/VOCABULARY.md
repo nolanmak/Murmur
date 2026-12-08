@@ -70,7 +70,7 @@ the entry's (two when the threshold is lowered), and its first letter the same
 or a sound-alike. Adjacent words that spell a camel-case entry (`web assembly`,
 `Fluid Audio`) are joined unless every one of them is a frequent English word:
 `linked in`, `I phone`, `power point` and `fly on the wall` stay prose. Add a
-multi-word correction (`fly on the wall` → `FlyOnTheWall`) to rewrite such a
+multi-word correction (`fly on the wall` → `Murmur`) to rewrite such a
 phrase deliberately. `tests/fixtures/vocabulary-corrections-v1.json`
 pins every rule, and `conformance::vocabulary()` runs it for consumers.
 

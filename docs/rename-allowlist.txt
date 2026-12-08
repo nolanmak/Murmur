@@ -1,0 +1,18 @@
+# Where the product's former name may still appear, and why.
+# crates/fotwd/tests/rename.rs fails on any other tracked file that contains
+# it. One entry per line: `path :: reason`. A path ending in `/` covers a
+# directory. Two uses are allowed everywhere and need no entry: the
+# development signing identity's name, which is part of the app's identity
+# (docs/specs/MURMUR_MERGE.md D2), and the repository's address until the
+# repository itself is renamed.
+
+docs/specs/ :: Design records, including the merge spec that defines the rename.
+docs/RENAME_TO_MURMUR.md :: The release note has to name the old app and its old paths.
+CHANGELOG.md :: History of releases made under the former name.
+README.md :: One line saying what the project was formerly called.
+NOTICE :: The copyright holder is "The FlyOnTheWall Contributors", and the former name is given once.
+crates/murmur/NOTICE :: Credits the FlyOnTheWall project by the name it had when the code was reused.
+docs/dictation/PROVENANCE.md :: Record of which FlyOnTheWall revisions dictation's code came from.
+crates/fotw-audio/src/platform/macos/tap.rs :: Core Audio tap and aggregate-device names stay; they may be bound to the audio grant (D4).
+crates/fotw-stt/tests/fixtures/vocabulary-corrections-v1.json :: Test data: the word is a vocabulary entry being corrected, not the product's name.
+crates/fotw-stt/src/vocabulary_matcher.rs :: Explains the same vocabulary example as the fixture.

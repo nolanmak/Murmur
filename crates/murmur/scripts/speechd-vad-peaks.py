@@ -9,7 +9,7 @@ without the recognizer in the way.
     python3 scripts/speechd-vad-peaks.py HELPER MODELS_ROOT BASE_DIR CLIP...
 
 CLIP paths are relative to BASE_DIR, 16 kHz mono PCM16 WAV. Speaks protocol
-version 1 (FlyOnTheWall docs/SPEECHD_PROTOCOL.md) over the helper's stdio;
+version 1 (docs/SPEECHD_PROTOCOL.md) over the helper's stdio;
 opens no socket and downloads nothing.
 """
 import json

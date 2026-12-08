@@ -47,3 +47,15 @@ pub fn identifier(path: &Path) -> Option<String> {
 pub fn run_redirect(exe: &Path) -> Option<&'static str> {
     (identifier(exe).as_deref() == Some(APP_BUNDLE_ID)).then_some(RUN_IN_APP)
 }
+
+/// The `.app` bundle containing `executable`, if it is `X.app/Contents/MacOS/<exe>`.
+#[must_use]
+pub fn app_bundle(executable: &Path) -> Option<std::path::PathBuf> {
+    let macos = executable.parent()?;
+    let contents = macos.parent()?;
+    let bundle = contents.parent()?;
+    (macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && bundle.extension()? == "app")
+        .then(|| bundle.to_path_buf())
+}

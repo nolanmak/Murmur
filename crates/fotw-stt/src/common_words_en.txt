@@ -1,5 +1,5 @@
 # Frequent English words that a near miss never replaces. Hand-written for
-# FlyOnTheWall; base forms only (plural, -ed, -ing, -er, -est and -ly forms
+# Murmur; base forms only (plural, -ed, -ing, -er, -est and -ly forms
 # are derived at lookup). Lowercase, whitespace-separated, # starts a comment.
 
 # Function words

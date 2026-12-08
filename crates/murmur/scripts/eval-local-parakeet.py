@@ -28,9 +28,9 @@ import unicodedata
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# Scoring is FlyOnTheWall tools/speech-eval/speech_eval.py
+# Scoring is this repository's tools/speech-eval/speech_eval.py
 # ("nfc-casefold-technical-numeric-v2"), the normalization the nolanmak/murmur-deprecated#118 numbers
-# used, copied so this script needs no FlyOnTheWall checkout.
+# used, copied so this script needs no checkout of the repository.
 NORMALIZATION = "nfc-casefold-technical-numeric-v2"
 NUMBER = r"(?:[$€£]?[+-]?|[+-]?[$€£]?)\d+(?:[.,]\d+)*(?:%)?"
 TOKEN = re.compile(NUMBER + r"(?!\w|[._:/’'-]+\w)|\w+(?:[._:/’'-]+\w+)*(?:\+\+(?:\d+)?|#)?", re.UNICODE)

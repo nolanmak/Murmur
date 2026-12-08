@@ -1,7 +1,7 @@
 //! nolanmak/murmur-deprecated#100: the real `SpeechdBackend` and stream loop against
-//! FlyOnTheWall's model-free helper (`fotw-speechd-fake`, `fake-dictation`
+//! the recorder's model-free helper (`fotw-speechd-fake`, `fake-dictation`
 //! engine). No model, Swift, microphone or network: the fake is compiled
-//! offline from the FlyOnTheWall source Cargo already checked out for this
+//! offline from the workspace source Cargo already has for this
 //! build, resolved with this repository's lockfile.
 use murmur::fallback::Progress;
 use murmur::local_streaming::{Backend, Endpoint, Service, SpeechdBackend};

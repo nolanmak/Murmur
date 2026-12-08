@@ -152,7 +152,7 @@ globalThis.FOTWCalendar = {
         paint(doc);
       } catch (_) {
         busy = false; enable();
-        message.textContent = 'Could not reach FlyOnTheWall. Try again.';
+        message.textContent = 'Could not reach Murmur. Try again.';
         // A dropped refresh must not end the wait for a sign-in.
         schedule();
       }

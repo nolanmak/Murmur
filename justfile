@@ -1,4 +1,4 @@
-# FlyOnTheWall build + packaging.
+# Murmur build + packaging.
 #
 # Deliberately hand-rolled rather than cargo-bundle / cargo-packager / cargo-dist:
 #   - cargo-dist cannot produce .app bundles at all
@@ -14,7 +14,7 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 bundle_id  := "com.flyonthewall.fotw"
-app_name   := "FlyOnTheWall"
+app_name   := "Murmur"
 build_dir  := "packaging/build"
 app        := build_dir / app_name + ".app"
 dev_cert   := env_var_or_default("FOTW_DEV_CERT_DIR", env_var("HOME") / ".fotw-dev-cert")
@@ -181,7 +181,7 @@ seam:
 
 # ---------------------------------------------------------------- bundle
 
-# Assemble FlyOnTheWall.app around the daemon binary.
+# Assemble Murmur.app around the daemon binary.
 bundle profile="release":
     #!/usr/bin/env bash
     set -euo pipefail

@@ -1,4 +1,4 @@
-//! `fotwd` — the FlyOnTheWall daemon.
+//! `fotwd` — the Murmur daemon.
 //!
 //! Owns capture, transcription and storage, and (later) serves the web UI on
 //! loopback. Exposed as a library so the same session machinery is reachable
@@ -81,7 +81,7 @@ pub fn open_library(root: &Path) -> Result<Db, String> {
     let store = secrets::keystore().map_err(|e| {
         format!(
             "no OS keychain available: {e}\n  \
-             FlyOnTheWall will not fall back to storing keys in a file."
+             Murmur will not fall back to storing keys in a file."
         )
     })?;
     let data_root = root.parent().unwrap_or(root);
@@ -170,7 +170,7 @@ pub fn open_library_with(
 fn lost_key_message(db_path: &Path, blob_path: &Path) -> String {
     let mut out = format!(
         "there is a library at {} but its master key is not in this machine's keychain.\n\n  \
-         FlyOnTheWall will NOT generate a replacement. A new key would not open this\n  \
+         Murmur will NOT generate a replacement. A new key would not open this\n  \
          file, and SQLCipher reports a wrong key as \"file is not a database\" — a\n  \
          corruption message for a library that is intact.\n\n",
         db_path.display()

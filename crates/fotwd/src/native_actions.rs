@@ -83,9 +83,9 @@ fn info_page(action: NativeAction, kit: Option<&crate::consent::DisclosureKit>) 
         )
     } else {
         (
-            "About FlyOnTheWall",
+            "About Murmur",
             format!(
-                "FlyOnTheWall {}\n\nRecord meetings, retain audio and write notes.\n\nTranscription follows your configured cloud/local settings. The recording indicator displays the actual active recorder state.\n\nhttps://github.com/nolanmak/FlyOnTheWall",
+                "Murmur {}\n\nRecord meetings, retain audio and write notes.\n\nTranscription follows your configured cloud/local settings. The recording indicator displays the actual active recorder state.\n\nhttps://github.com/nolanmak/FlyOnTheWall",
                 env!("CARGO_PKG_VERSION")
             ),
         )

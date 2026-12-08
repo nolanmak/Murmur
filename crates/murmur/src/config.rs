@@ -44,11 +44,9 @@ pub fn resolve(
     match fallback()? {
         Some(key) if !key.trim().is_empty() => Ok(Credentials {
             key: SecretString::new(key),
-            source: "FlyOnTheWall Keychain",
+            source: "Murmur Keychain",
         }),
-        _ => Err(
-            "No Deepgram key. Configure DEEPGRAM_API_KEY or FlyOnTheWall's Keychain key.".into(),
-        ),
+        _ => Err("No Deepgram key. Configure DEEPGRAM_API_KEY or the app's Keychain key.".into()),
     }
 }
 /// [`resolve`] for either kind of process. Embedded in the recorder's app,
@@ -68,7 +66,7 @@ pub fn resolve_for(
     }
 }
 pub fn bundle_env(executable: &Path) -> Option<PathBuf> {
-    let path = crate::login_item::app_bundle(executable)?
+    let path = crate::bundle::app_bundle(executable)?
         .parent()?
         .join(".env");
     path.is_file().then_some(path)

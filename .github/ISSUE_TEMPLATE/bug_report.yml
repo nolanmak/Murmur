@@ -1,5 +1,5 @@
 name: Bug report
-description: Something in FlyOnTheWall does not work the way it is documented to.
+description: Something in Murmur does not work the way it is documented to.
 title: "[Bug]: "
 labels: ["bug"]
 body:
@@ -77,7 +77,7 @@ body:
         behave differently depending on how it was started (see CONTRIBUTING.md).
       options:
         - just run
-        - Double-clicked FlyOnTheWall.app
+        - Double-clicked Murmur.app
         - fotwd serve, run from a terminal
         - fotwd record, run from a terminal
         - fotw doctor or fotw record

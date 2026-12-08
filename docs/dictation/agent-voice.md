@@ -40,7 +40,7 @@ inside the app. Open it instead.", because dictation runs in the app's own
 process.
 
 ```sh
-ln -sf /path/to/FlyOnTheWall.app/Contents/MacOS/murmur ~/.local/bin/murmur
+ln -sf /path/to/Murmur.app/Contents/MacOS/murmur ~/.local/bin/murmur
 claude mcp add murmur -s user -- ~/.local/bin/murmur mcp
 codex mcp add murmur -- ~/.local/bin/murmur mcp
 murmur agent voice status        # deepgram [MODEL] | system | speed N
