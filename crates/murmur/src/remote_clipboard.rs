@@ -17,6 +17,7 @@ pub struct Snapshot {
 pub enum Error {
     Busy,
     Unsupported,
+    MultipleItems,
     Unavailable,
     Changed,
     WriteFailed,
@@ -27,7 +28,10 @@ impl Error {
         match self {
             Self::Busy => "Remote copy blocked · restore previous clipboard, then review again",
             Self::Unsupported => {
-                "Clipboard unsupported for remote copy · copy a single plain-text item, then review again"
+                "Unsupported clipboard formats · copy plain text, then review again"
+            }
+            Self::MultipleItems => {
+                "Clipboard has multiple items · copy one item, then review again"
             }
             Self::Unavailable => {
                 "Remote clipboard data unavailable · copy plain text or retry review"
@@ -37,7 +41,7 @@ impl Error {
                 "Remote clipboard write failed · restore previous clipboard, then review again"
             }
             Self::InvalidText => {
-                "Remote copy needs one nonempty line without control characters · record again"
+                "Remote copy needs one nonempty line without control characters, up to 16 MiB · record again"
             }
         }
     }
