@@ -264,12 +264,12 @@ The library and the audio live in `~/Library/Application Support/com.flyonthewal
 | `fotwd.log` | daemon diagnostics |
 | `daemon.json` | the running daemon's port and bearer token (mode 0600), rewritten at every start |
 
-Summary templates, once installed, live in `~/.flyonthewall/templates` (or `$FOTW_TEMPLATES_DIR`). Provider keys and the library key are in the macOS keychain, not in either folder.
+Summary templates, once installed, live in `~/.murmur/templates` (or `$FOTW_TEMPLATES_DIR`; an existing `~/.flyonthewall/templates` from before the rename is kept). Provider keys and the library key are in the macOS keychain, not in either folder.
 
 ### What to back up
 
 - **The whole `com.flyonthewall.fotw` folder.** At minimum `db.sqlite3` and `db.sqlite3.recovery` together: on a new machine the Recovery Key needs the sealed file to open the database. A backup tool that works from a disk snapshot, as Time Machine does, captures `db.sqlite3` and its `-wal` file at the same moment; a plain copy made while the daemon is writing may not.
-- **`~/.flyonthewall/templates`**, if you have edited templates.
+- **`~/.murmur/templates`** (or `~/.flyonthewall/templates` on an older install), if you have edited templates.
 - **Your Recovery Key**, on paper, somewhere other than this Mac and its backups.
 
 A backup of this folder contains your meeting audio in the clear, and retention deletes audio from `media/` on its own schedule, so a backup may hold audio the app has already removed.

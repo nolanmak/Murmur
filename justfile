@@ -18,7 +18,11 @@ app_name   := "Murmur"
 build_dir  := "packaging/build"
 app        := build_dir / app_name + ".app"
 dev_cert   := env_var_or_default("FOTW_DEV_CERT_DIR", env_var("HOME") / ".fotw-dev-cert")
-dev_ident  := "FlyOnTheWall Dev"
+# "Murmur Dev" on a new setup; a Mac that already signs with the identity
+# made before the rename, "FlyOnTheWall Dev", keeps it, because a new
+# certificate would make macOS ask for every permission again
+# (scripts/dev-identity.sh). FOTW_DEV_IDENT overrides both.
+dev_ident  := env_var_or_default("FOTW_DEV_IDENT", `scripts/dev-identity.sh "${FOTW_DEV_CERT_DIR:-$HOME/.fotw-dev-cert}"`)
 # Keep local builds off every core so an interactive machine stays usable.
 jobs       := env_var_or_default("CARGO_BUILD_JOBS", "3")
 # Opt-in: FOTW_SPEECHD=1 builds the FluidAudio speech helper (#243) and puts
@@ -383,7 +387,7 @@ dev-sign: (bundle "debug")
     # on this machine, trusted by this user account only, and never signs a
     # release, which `release-sign` does with a Developer ID identity.
 
-    # Whether the keychain holds a "FlyOnTheWall Dev" certificate together with
+    # Whether the keychain holds the "{{dev_ident}}" certificate together with
     # its private key, trusted or not. Captured before matching; see the
     # pipefail NOTE in verify-bundle.
     has_identity() {
