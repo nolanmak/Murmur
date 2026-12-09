@@ -7,6 +7,7 @@ from threading import Timer
 import gi
 
 gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 if not Gtk.init_check()[0]:
@@ -147,6 +148,49 @@ def session_bus():
         deadline.cancel()
 
 
+def wayland_shortcut(bus):
+    # The packaged binary supplies the embedded adapter beside this script.
+    from types import ModuleType
+
+    module = ModuleType("murmur_wayland")
+    exec(compile(sys.argv[1], "wayland_adapter.py", "exec"), module.__dict__)
+    shortcut = module.LiveShortcut(send)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    layout.pack_start(box, False, False, 0)
+    enable = Gtk.Button(label="Enable desktop shortcut")
+    message = Gtk.Label(xalign=0, wrap=True)
+    message.set_max_width_chars(36)
+    box.add(enable)
+    box.add(message)
+    portal = None
+
+    def refresh():
+        enable.set_sensitive(bus == "ready" and (portal is None or portal.closed))
+        message.set_text(shortcut.shortcut_status)
+
+    def connect(_):
+        nonlocal portal
+        trigger = os.environ.get("MURMUR_WAYLAND_SHORTCUT", "CTRL+ALT+d").strip()
+        if not module.valid_trigger(trigger):
+            shortcut.unavailable("Set MURMUR_WAYLAND_SHORTCUT to a chord such as CTRL+ALT+d and reopen Murmur")
+            refresh()
+            return
+        portal = module.ShortcutPortal(Gio, GLib, shortcut, refresh)
+        shortcut.shortcut_status = "Checking desktop shortcut portal…"
+        refresh()
+        portal.open(trigger)
+
+    def close():
+        if portal is not None:
+            portal.close()
+
+    if bus != "ready":
+        shortcut.unavailable("Local desktop session bus unavailable. Reopen Murmur in your desktop session")
+    enable.connect("clicked", connect)
+    refresh()
+    return shortcut, close
+
+
 def run():
     display = Gdk.Display.get_default()
     backend = {
@@ -158,6 +202,9 @@ def run():
         sys.exit(1)
 
     bus = session_bus()
+    shortcut, close_shortcut = (
+        wayland_shortcut(bus) if backend == "wayland" else (None, None)
+    )
 
     fd = sys.stdin.fileno()
     os.set_blocking(fd, False)
@@ -173,7 +220,10 @@ def run():
             return GLib.SOURCE_REMOVE
         pending.extend(chunk)
         while (end := pending.find(b"\n")) >= 0:
-            render(json.loads(pending[:end]))
+            view = json.loads(pending[:end])
+            render(view)
+            if shortcut is not None:
+                shortcut.update(view)
             del pending[:end + 1]
         return GLib.SOURCE_CONTINUE
 
@@ -183,7 +233,11 @@ def run():
     GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, read_views)
     clipboard_ready = clipboard is not None and display.supports_selection_notification()
     send(f"ready {backend} {bus} {'ready' if clipboard_ready else 'failed'}")
-    Gtk.main()
+    try:
+        Gtk.main()
+    finally:
+        if close_shortcut is not None:
+            close_shortcut()
 
 
 if __name__ == "__main__":
