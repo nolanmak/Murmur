@@ -535,6 +535,13 @@ that is confirmed (#277, diarizer license confirmation) the license is shown as
 asks: pyannote, WeSpeaker, BUT Speech@FIT and Fluid Inference; the files are
 Fluid Inference's Core ML conversions.
 
+Before a public release with this pin, resolve #277 with written licensing
+confirmation that covers both Core ML conversions at the pinned revision, or
+with conversion provenance that ties each pinned artifact to a specific
+upstream release and establishes the applicable terms and attribution. If the
+terms are non-permissive, use a replacement with confirmed licensing, pin its
+revision and file hashes, and rerun the #246 diarization error rate gate.
+
 ## Rust crates
 
 These are the crates compiled into fotwd for aarch64-apple-darwin and
