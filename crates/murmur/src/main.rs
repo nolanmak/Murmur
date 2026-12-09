@@ -219,6 +219,10 @@ fn doctor() -> Result<(), String> {
         murmur::vocabulary::VocabularyMatcher::new(&vocabulary).len()
     );
     let settings = murmur::speech::Settings::load(&murmur::speech::Settings::path()?)?;
+    match murmur::remote_session::current() {
+        Some(remote) => println!("Remote control: {}.", remote.message()),
+        None => println!("Remote control: none; dictation may start."),
+    }
     println!(
         "Selected language: {} (checked against provider/model before capture).",
         vocabulary.language

@@ -13,6 +13,7 @@ pub mod readiness;
 pub mod remote;
 pub mod remote_clipboard;
 pub mod remote_review;
+pub mod remote_session;
 pub mod resample;
 pub mod space_hotkey;
 pub mod streaming;
