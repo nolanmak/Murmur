@@ -14,7 +14,7 @@ remain open.
 | Desktop startup and window indicator | GTK window startup required | GTK window startup required | Startup exits with an error |
 | Session bus | Reports missing, failed or ready independently | Reports missing, failed or ready independently | Desktop probes skipped |
 | Manual dictation audio | Requires successful PulseAudio input preflight | Same | Unavailable through desktop entry point |
-| Global shortcut | Unsupported | Unsupported | Unsupported |
+| Global shortcut | Unsupported | Optional portal-managed chord. Native acceptance open. | Unsupported |
 | Automatic insertion | Unsupported | Unsupported | Unsupported |
 | Clipboard copy | Requires GTK clipboard and selection notification support | Same | Unsupported |
 
@@ -25,8 +25,10 @@ session. Rust bounds the startup handshake to five seconds and reaps a failed
 frontend. An advertised local D-Bus address is checked with a request to the
 bus itself with a one-second deadline. Missing, disconnected and unresponsive
 buses leave manual controls available.
-The Linux adapter has no portal integration. A portal denial is covered as a
-synthetic failed capability and there are no live portal requests.
+On Wayland, the shortcut control requests a GlobalShortcuts session only
+after an explicit click. Denial and revocation return the user to manual
+controls. The target matrix and recovery checks are in the
+[Wayland acceptance notes](wayland.md).
 
 The audio preflight verifies that the recorder is executable and that the
 audio server recognizes a default input other than a monitor. Recording access

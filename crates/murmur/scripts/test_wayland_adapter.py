@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace
 
-from src.platform.wayland_adapter import Adapter, Phase, REVIEW_TEXT, ShortcutPortal
+from src.platform.wayland_adapter import Adapter, LiveShortcut, Phase, REVIEW_TEXT, ShortcutPortal
 
 
 class FakePortal:
@@ -97,6 +97,42 @@ class AdapterTests(unittest.TestCase):
         self.adapter.copy(lambda text: calls.append(text) or True)
         self.assertEqual(calls, [REVIEW_TEXT, REVIEW_TEXT])
         self.assertIn("Paste manually", self.adapter.copy_status)
+
+
+class LiveShortcutTests(unittest.TestCase):
+    def setUp(self):
+        self.commands = []
+        self.shortcut = LiveShortcut(self.commands.append)
+
+    def test_portal_activation_obeys_live_controls_and_waits_for_next_view(self):
+        self.assertTrue(self.shortcut.begin_shortcut(1))
+        self.shortcut.update({"start": True, "stop": False})
+        self.shortcut.signal("Activated")
+        self.assertEqual(self.commands, [])
+
+        self.shortcut.bound(0)
+        self.shortcut.signal("Activated")
+        self.shortcut.signal("Activated")
+        self.assertEqual(self.commands, ["start"])
+
+        self.shortcut.update({"start": False, "stop": True})
+        self.shortcut.signal("Deactivated")
+        self.assertEqual(self.commands, ["start"])
+        self.shortcut.signal("Activated")
+        self.assertEqual(self.commands, ["start", "stop"])
+
+        self.shortcut.update({"start": False, "stop": False})
+        self.shortcut.signal("Activated")
+        self.assertEqual(self.commands, ["start", "stop"])
+
+    def test_revocation_leaves_live_recording_to_manual_controls(self):
+        self.shortcut.begin_shortcut(1)
+        self.shortcut.bound(0)
+        self.shortcut.update({"start": False, "stop": True})
+        self.shortcut.revoke()
+        self.shortcut.signal("Activated")
+        self.assertEqual(self.commands, [])
+        self.assertIn("manual", self.shortcut.shortcut_status)
 
 
 class PortalRequestTests(unittest.TestCase):
