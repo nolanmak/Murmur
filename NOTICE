@@ -8,17 +8,9 @@ App icon and web UI favicon
 ---------------------------
 
 packaging/AppIcon.svg, packaging/AppIcon.icns and
-crates/fotw-web/ui/favicon.svg are derived from "Fly" by Delapouite,
-https://game-icons.net/1x1/delapouite/fly.html, licensed under CC BY 3.0,
-https://creativecommons.org/licenses/by/3.0/. The CC BY 3.0 terms, not the
-Apache License, apply to the original artwork.
-
-Changes from the original: the fly is recolored green (#0cd420).
-AppIcon.svg sets it on a dark rounded-square tile (#171A2B), and
-AppIcon.icns is rendered from AppIcon.svg. favicon.svg has no background.
-The outline is not redrawn: its path is the copy in Iconify's game-icons
-set, which encodes the original path more compactly and rounds some values
-but keeps every segment's end point.
+crates/fotw-web/ui/favicon.svg, a speaker with three sound waves, were drawn
+for this project and are licensed under the Apache License 2.0 like the rest
+of it. AppIcon.icns is rendered from AppIcon.svg.
 
 Third-party software
 --------------------
