@@ -29,12 +29,15 @@ Use `terminal` to review and explicitly copy, then paste manually with
 Ctrl+Shift+V. A terminal accessible does not establish whether the foreground
 program is reading a password with echo disabled, so native terminal paste is
 review-only. Unsupported and ambiguous accessibility trees, password roles,
-and profile mismatches also fall back to review. Blank, multiline and
-control-character text is also review-only. Transcript bytes go through the
+and profile mismatches also fall back to review. Blank text, control characters
+and multiline text, including Unicode line and paragraph separators, require
+review. Transcript bytes go through the
 X11 selection. The adapter sends only the chosen shortcut and never sends
 Return. X11 and AT-SPI cannot atomically validate intra-window field focus
 and deliver a shortcut. The adapter rechecks the accessible before dispatch
-and checks X focus under the server grab used for dispatch.
+and checks X focus under the server grab used for dispatch. An observed
+X focus loss or active-window property change invalidates automatic delivery
+even if the original window regains focus before finalization.
 
 ## Clipboard lifetime
 
@@ -55,18 +58,20 @@ transcript. The adapter does not control their histories.
 
 ## Acceptance evidence
 
-Run the synthetic policy suite with
-`python3 -m unittest discover -s tests -p test_x11_insertion.py`. The initial
-run exited 1 with `ModuleNotFoundError: No module named 'x11_insertion'`.
-After implementation the suite passed all 10 tests. The policy evidence in
-the table comes from the [X11 regression suite](../tests/test_x11_insertion.py).
+From the repository root, run
+`python3 -m unittest discover -s crates/murmur/tests -p test_x11_insertion.py`.
+Before the fixes, the 13-test suite exited 1 with three assertion failures.
+Both Unicode separator cases returned `paste-attempted` instead of `review`,
+and dispatch returned `True` after a simulated active-window change.
+After the fixes, all 13 tests passed.
+The table links policy coverage to the [X11 regression suite](../../crates/murmur/tests/test_x11_insertion.py).
 
 | Criterion | Policy evidence | Native acceptance |
 | --- | --- | --- |
-| Same field and password checks | Original field mismatch, vanished field, password and focus change during clipboard claim | Open |
+| Same field and password checks | Original field mismatch, vanished field, password, focus change during clipboard claim and active-window change followed by focus returning | Open |
 | Unknown destination and explicit copy | Unknown or password originals and the terminal profile remain review-only | Open |
 | Unicode, punctuation and shortcuts | Exact UTF-8 fixture checked with a simulated backend | Chromium/Chrome, Firefox, native editor and terminal all open |
-| No submission, multiline policy and cancellation | Multiline and cancelled utterances do not claim the clipboard. Duplicate finalization dispatches once. The adapter test checks every generated key event. | Open |
+| No submission, multiline policy and cancellation | Multiline text (including Unicode separators) and cancelled utterances do not claim the clipboard. Duplicate finalization dispatches once. The adapter test checks every generated key event. | Open |
 | Clipboard formats and ownership | Multi-format snapshot restoration and ownership races before dispatch and restore | Open |
 | Honest outcome | Successful dispatch reports `paste-attempted` | Open |
 
