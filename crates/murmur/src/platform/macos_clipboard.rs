@@ -24,7 +24,7 @@ impl MacClipboard {
     fn read_formats(&self) -> Result<Vec<Format>, Error> {
         let items = self.board.pasteboardItems();
         if items.as_ref().is_some_and(|items| items.len() > 1) {
-            return Err(Error::Unsupported);
+            return Err(Error::MultipleItems);
         }
         let Some(item) = items.as_ref().and_then(|items| items.iter().next()) else {
             // Only treat a missing item list as empty when the board confirms it.
@@ -105,7 +105,7 @@ impl Clipboard for MacClipboard {
         })
     }
     fn replace(&mut self, expected: Revision, text: &str) -> Result<Revision, WriteFailure> {
-        if !crate::remote::valid_text(text) {
+        if text.len() > MAX_BYTES || !crate::remote::valid_text(text) {
             return Err(WriteFailure::Unchanged(Error::InvalidText));
         }
         self.write(
@@ -134,5 +134,40 @@ impl Clipboard for MacClipboard {
     }
 }
 fn supported(kind: &str) -> bool {
-    !kind.is_empty() && kind.len() <= 256 && !kind.to_ascii_lowercase().contains("promise")
+    if kind.is_empty() || kind.len() > 256 {
+        return false;
+    }
+    // Reject promise markers without interpreting unrelated custom identifiers.
+    !kind
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| {
+            matches!(
+                part,
+                "promise"
+                    | "promises"
+                    | "promised"
+                    | "filepromise"
+                    | "filespromise"
+                    | "nsfilespromisepboardtype"
+            )
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::supported;
+
+    #[test]
+    fn opaque_metadata_names_are_allowed_and_promise_markers_are_rejected() {
+        assert!(supported("com.example.promisekeeper.metadata"));
+        for name in [
+            "com.example.filepromise",
+            "com.apple.pasteboard.promised-file-url",
+            "com.apple.pasteboard.promised-file-content-type",
+            "NSFilesPromisePboardType",
+        ] {
+            assert!(!supported(name));
+        }
+    }
 }

@@ -28,7 +28,7 @@ mod native {
         let item = NSPasteboardItem::new();
         let text = "original".as_bytes();
         let metadata = b"\0\xfffixture\0";
-        let kind = NSString::from_str("com.example.materialized-metadata");
+        let kind = NSString::from_str("com.example.promisekeeper.metadata");
         assert!(item.setData_forType(&NSData::with_bytes(text), &text_type()));
         assert!(item.setData_forType(&NSData::with_bytes(metadata), &kind));
         board.0.clearContents();
@@ -120,10 +120,11 @@ mod native {
             board.0.clone(),
             objc2::MainThreadMarker::new().expect("native tests run on main thread"),
         );
-        assert_eq!(
-            Lease::default().share(&mut clipboard, Attempt(1), "reviewed"),
-            Err(Error::Unsupported)
-        );
+        let error = Lease::default()
+            .share(&mut clipboard, Attempt(1), "reviewed")
+            .unwrap_err();
+        assert_eq!(error, Error::MultipleItems);
+        assert!(error.message().contains("multiple items"));
         assert_eq!(board.0.changeCount(), before);
         assert_eq!(board.0.pasteboardItems().unwrap().len(), 2);
     }
@@ -165,12 +166,29 @@ mod native {
         assert_eq!(board.0.changeCount(), revision);
     }
 
+    fn native_adapter_rejects_oversized_transcript_without_writing() {
+        let board = Board::new();
+        set(&board.0, "original");
+        let revision = board.0.changeCount();
+        let mut clipboard =
+            MacClipboard::new(board.0.clone(), objc2::MainThreadMarker::new().unwrap());
+        let mut lease = Lease::default();
+        let text = "x".repeat(16 * 1024 * 1024 + 1);
+        assert_eq!(
+            lease.share(&mut clipboard, Attempt(1), &text),
+            Err(Error::InvalidText)
+        );
+        assert_eq!(board.0.changeCount(), revision);
+        assert!(!lease.pending());
+    }
+
     pub fn run() {
         native_adapter_round_trips_unicode_and_multiple_materialized_formats();
         native_adapter_preserves_newer_owner_and_refuses_stale_writes();
         native_adapter_rejects_multiple_items_without_modifying_them();
         native_adapter_restores_an_empty_clipboard();
         native_adapter_rejects_unavailable_data_without_writing();
+        native_adapter_rejects_oversized_transcript_without_writing();
         for name in ["com.example.filepromise", &"x".repeat(257)] {
             let board = Board::new();
             set(&board.0, "original");

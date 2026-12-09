@@ -4,6 +4,7 @@ fn copy_failures_have_distinct_bounded_actionable_messages() {
     let errors = [
         Error::Busy,
         Error::Unsupported,
+        Error::MultipleItems,
         Error::Unavailable,
         Error::Changed,
         Error::WriteFailed,
@@ -359,12 +360,8 @@ fn consecutive_reviewed_copies_preserve_the_original_recovery_snapshot() {
 }
 
 #[test]
-fn unsupported_message_explains_single_item_limit() {
-    assert!(
-        Error::Unsupported
-            .message()
-            .contains("single plain-text item")
-    );
+fn unsupported_message_explains_format_limit() {
+    assert!(Error::Unsupported.message().contains("formats"));
 }
 
 #[test]
