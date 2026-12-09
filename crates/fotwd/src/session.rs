@@ -739,11 +739,14 @@ fn supervise_channel_observed(
         }
     }
     // Keep a long initial outage durable while recording, rather than leaving
-    // it all for Stop. Whole seconds preserve exact sample counts.
-    if let (Some(until), Some(mut gap)) = (
-        meta.startup_padded_until,
-        meta.supervisor.pending_startup_gap(),
-    ) {
+    // it all for Stop. Whole seconds preserve exact sample counts. During
+    // native recovery, the replacement may already be buffering audio.
+    if !meta.supervisor.has_pending_recovery()
+        && let (Some(until), Some(mut gap)) = (
+            meta.startup_padded_until,
+            meta.supervisor.pending_startup_gap(),
+        )
+    {
         gap.start_ns = until;
         gap.end_ns = until + gap.end_ns.saturating_sub(until) / 1_000_000_000 * 1_000_000_000;
         if gap.end_ns > until {
@@ -850,13 +853,18 @@ impl Supervision {
     fn stop_capture(&mut self) {
         self.system.monitor.close();
         let mut taken: Vec<Box<dyn AudioTap>> = Vec::new();
-        if let Some(tap) = self.system.supervisor.take_running_tap() {
-            taken.push(tap);
-        }
-        if let Some(mic) = self.mic.as_mut()
-            && let Some(tap) = mic.supervisor.take_running_tap()
-        {
-            taken.push(tap);
+        for meta in std::iter::once(&mut self.system).chain(self.mic.as_mut()) {
+            let pending = meta.supervisor.has_pending_recovery();
+            if let Some(tap) = meta.supervisor.take_running_tap() {
+                taken.push(tap);
+            }
+            if pending {
+                drop(meta.slot.0.take_replacement());
+                meta.archive_warnings.push(
+                    "Stop interrupted recovery. Any uncommitted replacement audio was discarded."
+                        .into(),
+                );
+            }
         }
         if !taken.is_empty() {
             std::thread::spawn(move || {
@@ -2395,6 +2403,7 @@ pub async fn run_supervised(
     } else {
         LegBuffers::default()
     };
+    mic_supervisor.enable_background_recovery();
     let _mic_watch = plat.watch_devices(mic_supervisor.signal()).ok();
 
     // The system leg's supervisor owns the tap and reopens it on a stall. Its
@@ -2426,6 +2435,7 @@ pub async fn run_supervised(
     // unregisters the device-change listener the watchdog leans on to notice a
     // default-device switch. A backend with no watcher still runs the stall
     // watchdog, so a failure here is not fatal.
+    sys_supervisor.enable_background_recovery();
     let _system_watch = plat.watch_devices(sys_supervisor.signal()).ok();
 
     // This is an archive policy, not a claim about an unavailable device's
@@ -7163,3 +7173,6 @@ mod capture_admission_tests {
         assert_eq!(control.ready.capture_started_at_ms(), Some(1000));
     }
 }
+
+#[cfg(test)]
+mod recovery_hang_tests;
