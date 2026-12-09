@@ -660,6 +660,11 @@ async fn serve_until_stopped(
             .state()
             .set_capture(Arc::new(crate::capture_settings::SettingsControl::new(db)));
     }
+    if let Ok(db) = crate::open_library(&root) {
+        server
+            .state()
+            .set_retention(Arc::new(crate::retention::MeetingRetentionControl::new(db)));
+    }
 
     // Share by email (#372). The startup sweep runs here and only here: a CLI
     // or `fotwd mcp` opening the library must never mark a live send unknown.
