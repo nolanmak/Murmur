@@ -77,8 +77,8 @@
 //! frame progress with audible evidence releases quarantine, but a brief burst
 //! from a flapping device cannot reset the budget.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use crate::clock::Clock;
@@ -628,16 +628,32 @@ enum State {
     Quarantined,
 }
 
+type StartedTap = Result<(Box<dyn AudioTap>, StreamFormat), TapError>;
+
+enum NativeRecovery {
+    Retiring(mpsc::Receiver<Result<(), TapError>>),
+    Rebuilding(mpsc::Receiver<(OpenFn, u64, StartedTap)>),
+}
+
+fn recovery_worker_error() -> TapError {
+    TapError::Cleanup {
+        state: CleanupState::Unconfirmed,
+        message: "capture recovery worker exited before reporting cleanup".into(),
+    }
+}
+
 /// Keeps one tap alive for the length of a session.
 ///
 /// Owns the tap, the stall watchdog and the device-change mailbox, and is
 /// driven by a caller that polls it on whatever cadence suits — every 50 to
-/// 250 ms in practice. It does not sleep or spawn, but native open/start/stop
-/// operations are currently synchronous and may block the polling thread.
+/// 250 ms in practice. Recovery runs inline by default. WAL writers can
+/// opt into background recovery after initial startup.
 pub struct CaptureSupervisor {
     config: SupervisorConfig,
     clock: Arc<dyn Clock>,
-    open: OpenFn,
+    open: Option<OpenFn>,
+    background_recovery: bool,
+    native_recovery: Option<NativeRecovery>,
     make_sink: SinkFn,
     callback_fault: Arc<AtomicU64>,
     callback_admission: Arc<AtomicU8>,
@@ -666,6 +682,13 @@ pub struct CaptureSupervisor {
 impl Drop for CaptureSupervisor {
     fn drop(&mut self) {
         self.retire_callbacks();
+        if self.background_recovery
+            && let Some(mut tap) = self.tap.take()
+        {
+            std::thread::spawn(move || {
+                let _ = tap.stop();
+            });
+        }
     }
 }
 
@@ -699,7 +722,9 @@ impl CaptureSupervisor {
         Self {
             config,
             clock,
-            open: Box::new(open),
+            open: Some(Box::new(open)),
+            background_recovery: false,
+            native_recovery: None,
             make_sink: Box::new(make_sink),
             callback_fault: Arc::new(AtomicU64::new(NO_CALLBACK_FAULT)),
             callback_admission: Arc::new(AtomicU8::new(CALLBACK_CLOSED)),
@@ -723,6 +748,27 @@ impl CaptureSupervisor {
             healthy_since_ns: None,
             previous_delivery: None,
             no_audio_notified: false,
+        }
+    }
+
+    /// Run native recovery calls off the polling thread. The owner still
+    /// polls for retry decisions and commits replacements. Stopping during
+    /// a native operation cancels the attempt and retires this supervisor.
+    pub fn enable_background_recovery(&mut self) {
+        self.background_recovery = true;
+    }
+
+    /// Whether a native recovery operation still belongs to this session.
+    #[must_use]
+    pub fn has_pending_recovery(&self) -> bool {
+        self.native_recovery.is_some()
+    }
+
+    fn cancel_native_recovery(&mut self) {
+        if self.native_recovery.take().is_some() {
+            // A native owner may still hold the device. Prevent reuse of this
+            // supervisor after detaching the attempt.
+            self.open = None;
         }
     }
 
@@ -786,14 +832,18 @@ impl CaptureSupervisor {
             return self.cleanup_error().map_or(Ok(()), Err);
         };
         let result = tap.stop();
-        if let Err(error) = &result {
+        self.remember_stop_result(&result);
+        result
+    }
+
+    fn remember_stop_result(&mut self, result: &Result<(), TapError>) {
+        if let Err(error) = result {
             if error.cleanup_state().is_none() {
                 self.cleanup_blocked = Some((CleanupState::Unconfirmed, error.to_string()));
             } else {
                 self.remember_cleanup(error);
             }
         }
-        result
     }
 
     /// The mailbox a platform listener raises into.
@@ -814,7 +864,8 @@ impl CaptureSupervisor {
         if !matches!(self.state, State::Idle) {
             return Err(TapError::AlreadyRunning);
         }
-        let mut tap = match (self.open)() {
+        let open = self.open.as_mut().ok_or(TapError::AlreadyRunning)?;
+        let mut tap = match open() {
             Ok(tap) => tap,
             Err(error) => {
                 self.remember_cleanup(&error);
@@ -849,7 +900,7 @@ impl CaptureSupervisor {
     /// startup outage, and still requires sustained delivery to confirm health.
     /// Native open/start calls remain synchronous.
     pub fn start_recovering(&mut self) -> Result<StreamFormat, TapError> {
-        if !matches!(self.state, State::Idle) {
+        if !matches!(self.state, State::Idle) || self.open.is_none() {
             return Err(TapError::AlreadyRunning);
         }
         let started_at = self.clock.now_ns();
@@ -910,6 +961,7 @@ impl CaptureSupervisor {
     /// that as a fault would resurrect capture after the recording closed.
     pub fn stop(&mut self) -> Result<(), TapError> {
         self.retire_callbacks();
+        self.cancel_native_recovery();
         let result = self.stop_tap();
         self.state = State::Idle;
         self.debounce.clear();
@@ -937,6 +989,7 @@ impl CaptureSupervisor {
     /// [`Self::callbacks_quiescent`] before treating the ring as final.
     pub fn take_running_tap(&mut self) -> Option<Box<dyn AudioTap>> {
         self.retire_callbacks();
+        self.cancel_native_recovery();
         let tap = self.tap.take();
         self.state = State::Idle;
         self.debounce.clear();
@@ -1111,7 +1164,9 @@ impl CaptureSupervisor {
                 PollOutcome::Stopped
             }
             State::Recovering(recovery) => {
-                if now >= recovery.next_attempt_ns {
+                if let Some(native) = self.native_recovery.take() {
+                    self.poll_native_recovery(now, recovery, native)
+                } else if now >= recovery.next_attempt_ns {
                     self.attempt_rebuild(now, recovery)
                 } else {
                     self.state = State::Recovering(recovery);
@@ -1337,27 +1392,44 @@ impl CaptureSupervisor {
             return PollOutcome::Abandoned;
         }
         self.retire_callbacks();
-        let cleanup = self.stop_tap();
         self.format = None;
-        // The last accepted buffer's arrival approximates its end and comes
-        // from the continuous clock. Read it after retiring the old tap.
-        let unwritten_start_ns = if reason == GapReason::SleepWake {
-            self.last_delivery_ns.load(Ordering::Acquire)
-        } else {
-            unwritten_start_ns
-        };
-        let mut recovery = Recovery {
+        let recovery = Recovery {
             unwritten_start_ns,
             silent_gap,
             reason,
             attempt: 0,
             next_attempt_ns: self.next_attempt_at(now),
-            last_error: cleanup
-                .as_ref()
-                .err()
-                .map(ToString::to_string)
-                .unwrap_or_default(),
+            last_error: String::new(),
         };
+        if self.background_recovery
+            && let Some(mut tap) = self.tap.take()
+        {
+            let (send, receive) = mpsc::sync_channel(0);
+            std::thread::spawn(move || {
+                let result = tap.stop();
+                drop(tap);
+                let _ = send.send(result);
+            });
+            self.native_recovery = Some(NativeRecovery::Retiring(receive));
+            self.state = State::Recovering(recovery);
+            return PollOutcome::Waiting;
+        }
+        let cleanup = self.stop_tap();
+        self.finish_retirement(now, recovery, cleanup)
+    }
+
+    fn finish_retirement(
+        &mut self,
+        now: u64,
+        mut recovery: Recovery,
+        cleanup: Result<(), TapError>,
+    ) -> PollOutcome {
+        if let Err(error) = cleanup {
+            recovery.last_error = error.to_string();
+        }
+        if recovery.reason == GapReason::SleepWake {
+            recovery.unwritten_start_ns = self.last_delivery_ns.load(Ordering::Acquire);
+        }
         if self.episode_attempts >= self.config.max_attempts && recovery.last_error.is_empty() {
             recovery.last_error = "capture did not sustain healthy delivery".into();
         }
@@ -1379,12 +1451,70 @@ impl CaptureSupervisor {
     }
 
     fn attempt_rebuild(&mut self, now: u64, mut recovery: Recovery) -> PollOutcome {
+        if self.background_recovery && !self.callbacks_quiescent() {
+            self.state = State::Recovering(recovery);
+            return PollOutcome::Waiting;
+        }
+        if self.background_recovery
+            && recovery.reason == GapReason::SleepWake
+            && recovery.attempt == 0
+        {
+            recovery.unwritten_start_ns = self.last_delivery_ns.load(Ordering::Acquire);
+        }
         self.episode_attempts = self.episode_attempts.saturating_add(1);
         recovery.attempt = self.episode_attempts;
         self.last_attempt_ns = Some(now);
 
+        if self.background_recovery {
+            // This attempt services the changes already observed. A later
+            // wake must survive completion because it fences this sink.
+            self.pending_changes = DeviceChanges::empty();
+            self.debounce.clear();
+            let mut open = self.open.take().expect("recovery has an opener");
+            let sink = self.observing_sink();
+            let admission = Arc::clone(&self.callback_admission);
+            let clock = Arc::clone(&self.clock);
+            let after_wake = recovery.reason == GapReason::SleepWake;
+            let (send, receive) = mpsc::sync_channel(0);
+            std::thread::spawn(move || {
+                let mut restart_ns = now;
+                let started = (|| {
+                    if admission.load(Ordering::Acquire) & CALLBACK_CLOSED != 0 {
+                        return Err(TapError::NotRunning);
+                    }
+                    let mut tap = open()?;
+                    if after_wake {
+                        restart_ns = clock.now_ns();
+                    }
+                    if admission.load(Ordering::Acquire) & CALLBACK_CLOSED != 0 {
+                        return Err(TapError::NotRunning);
+                    }
+                    let format = match tap.start(sink) {
+                        Ok(format) => format,
+                        Err(error) => {
+                            admission.fetch_or(CALLBACK_CLOSED, Ordering::AcqRel);
+                            return Err(error);
+                        }
+                    };
+                    Ok((tap, format))
+                })();
+                // A rendezvous keeps ownership on this thread until poll
+                // accepts the result. Cancellation disconnects the receiver,
+                // including when the native call finishes after session Stop.
+                if let Err(mpsc::SendError((_, _, Ok((mut tap, _))))) =
+                    send.send((open, restart_ns, started))
+                {
+                    let _ = tap.stop();
+                }
+            });
+            self.native_recovery = Some(NativeRecovery::Rebuilding(receive));
+            self.state = State::Recovering(recovery);
+            return PollOutcome::Waiting;
+        }
+
         let mut restart_ns = now;
-        let started = (self.open)().and_then(|mut tap| {
+        let open = self.open.as_mut().expect("recovery has an opener");
+        let started = open().and_then(|mut tap| {
             if recovery.reason == GapReason::SleepWake {
                 restart_ns = self.clock.now_ns();
             }
@@ -1392,9 +1522,54 @@ impl CaptureSupervisor {
             Ok((tap, format))
         });
 
+        self.finish_rebuild(now, recovery, restart_ns, started)
+    }
+
+    fn poll_native_recovery(
+        &mut self,
+        now: u64,
+        recovery: Recovery,
+        native: NativeRecovery,
+    ) -> PollOutcome {
+        match native {
+            NativeRecovery::Retiring(receive) => match receive.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.native_recovery = Some(NativeRecovery::Retiring(receive));
+                }
+                result => {
+                    let cleanup = result.unwrap_or_else(|_| Err(recovery_worker_error()));
+                    self.remember_stop_result(&cleanup);
+                    return self.finish_retirement(now, recovery, cleanup);
+                }
+            },
+            NativeRecovery::Rebuilding(receive) => match receive.try_recv() {
+                Ok((open, restart_ns, started)) => {
+                    self.open = Some(open);
+                    return self.finish_rebuild(now, recovery, restart_ns, started);
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.native_recovery = Some(NativeRecovery::Rebuilding(receive));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return self.finish_rebuild(now, recovery, now, Err(recovery_worker_error()));
+                }
+            },
+        }
+        self.state = State::Recovering(recovery);
+        PollOutcome::Waiting
+    }
+
+    fn finish_rebuild(
+        &mut self,
+        now: u64,
+        mut recovery: Recovery,
+        restart_ns: u64,
+        started: StartedTap,
+    ) -> PollOutcome {
         let (tap, format) = match started {
             Ok(pair) => pair,
             Err(e) => {
+                self.retire_callbacks();
                 self.remember_cleanup(&e);
                 recovery.last_error = e.to_string();
                 if self.cleanup_blocked.is_some() || recovery.attempt >= self.config.max_attempts {
@@ -1415,7 +1590,10 @@ impl CaptureSupervisor {
                     error: recovery.last_error.clone(),
                     retry_in,
                 });
-                recovery.next_attempt_ns = now.saturating_add(retry_in.as_nanos() as u64);
+                recovery.next_attempt_ns = self
+                    .last_attempt_ns
+                    .unwrap_or(now)
+                    .saturating_add(retry_in.as_nanos() as u64);
                 self.state = State::Recovering(recovery);
                 return PollOutcome::Retrying;
             }
@@ -1440,11 +1618,13 @@ impl CaptureSupervisor {
         self.health_confirmed = false;
         self.healthy_since_ns = None;
         self.previous_delivery = None;
-        // A change that arrived during the outage has been answered by this
-        // rebuild. Leaving it pending would fire a second, pointless rebuild
-        // 300 ms later — and spend another gap on it.
-        self.debounce.clear();
-        self.pending_changes = DeviceChanges::empty();
+        // An inline rebuild has answered the changes observed so far. A
+        // background rebuild clears those when it launches, so preserve any
+        // newer notifications that arrived during native open/start.
+        if !self.background_recovery {
+            self.debounce.clear();
+            self.pending_changes = DeviceChanges::empty();
+        }
         self.no_audio_notified = false;
         self.state = State::Running;
         self.events.push(HealthEvent::Recovered {
