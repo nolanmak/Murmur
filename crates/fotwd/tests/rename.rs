@@ -181,3 +181,36 @@ fn links_point_at_the_renamed_repository() {
     let manifest = std::fs::read_to_string(root().join("Cargo.toml")).unwrap();
     assert!(manifest.contains(r#"repository = "https://github.com/nolanmak/Murmur""#));
 }
+
+/// The app icon and the web favicon are Murmur's speaker, drawn for this
+/// project, not the fly they replaced; and nothing still credits the fly.
+#[test]
+fn the_icons_are_the_murmur_speaker() {
+    let app = std::fs::read_to_string(root().join("packaging/AppIcon.svg")).unwrap();
+    let favicon = std::fs::read_to_string(root().join("crates/fotw-web/ui/favicon.svg")).unwrap();
+    // The fly's outline begins with this command; the speaker has none of it.
+    let fly = "m230.885 20.055";
+    for (name, svg) in [("AppIcon.svg", &app), ("favicon.svg", &favicon)] {
+        assert!(!svg.contains(fly), "{name} still draws the fly");
+        assert!(svg.contains("speaker with three sound waves"), "{name}");
+    }
+    // One drawing: the favicon is the app icon without its tile.
+    fn glyph(svg: &str) -> Vec<&str> {
+        svg.lines()
+            .filter(|l| l.contains("<path") || l.contains("<g ") || l.contains("</g>"))
+            .map(str::trim)
+            .collect()
+    }
+    assert_eq!(glyph(&app), glyph(&favicon));
+    for notice in [
+        "NOTICE",
+        "packaging/licenses/about.hbs",
+        "THIRD_PARTY_NOTICES.md",
+    ] {
+        let text = std::fs::read_to_string(root().join(notice)).unwrap();
+        assert!(
+            !text.contains("Delapouite"),
+            "{notice} still credits the fly"
+        );
+    }
+}
