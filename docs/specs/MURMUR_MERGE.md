@@ -87,10 +87,12 @@ and user-visible text names the product Murmur (D14). The name and the
 identity are separate: renaming the bundle directory does not change the
 designated requirement, which is the identifier plus the certificate.
 
-**D4. Internal names stay.** Not renamed, now or later: crate names
+**D4. Internal names stay.** (Amended after stage 6: the meeting MCP server,
+the dev certificate for new setups and the templates folder for new installs
+now use Murmur; existing setups keep their old names. See
+`docs/RENAME_TO_MURMUR.md`.) Not renamed, now or later: crate names
 (`fotw-*`, `fotwd`, `fotw`, `murmur`); the binaries `fotwd`, `fotw` and
-`murmur`; both MCP server names (`flyonthewall` from `fotwd mcp`, and
-`murmur mcp`'s own); `fotwd.log`; environment variables (`FOTW_*`,
+`murmur`; `murmur mcp`'s server name; `fotwd.log`; environment variables (`FOTW_*`,
 `MURMUR_*`); HTTP routes; the Core Audio tap and aggregate-device names in
 `fotw-audio`; `dev_ident`. *Why:* other tools' configs point at them, the tap
 names may be identity-bound, and renaming them buys users nothing.

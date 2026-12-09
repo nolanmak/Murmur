@@ -276,8 +276,10 @@ So:
    (mode 700), and dev-unsign removes the files dev-sign put there and then the
    folder itself if nothing else is in it. It holds:
    - `fotw-dev.keychain-db`, a keychain containing a self-signed code-signing
-     certificate named "FlyOnTheWall Dev" (RSA 2048, valid for 10 years) and
-     its private key. It locks after six hours and when the Mac sleeps;
+     certificate named "Murmur Dev" (RSA 2048, valid for 10 years) and
+     its private key. A keychain made before the rename holds
+     "FlyOnTheWall Dev" instead and keeps using it, so the Mac's permissions
+     stay granted. It locks after six hours and when the Mac sleeps;
      dev-sign unlocks it on every run.
    - `cert.pem`, the public certificate.
    - possibly a zero-length `.fl` lock file, which the Security framework
