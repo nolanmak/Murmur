@@ -134,6 +134,10 @@ impl Platform for Mac {
         });
     }
 
+    fn remote_session(&mut self) -> bool {
+        murmur::remote_session::current().is_some()
+    }
+
     fn quit_old_app(&mut self) {
         for app in old_apps() {
             app.terminate();
