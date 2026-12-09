@@ -16,6 +16,10 @@ pub const STOPPED: &str = "dictation: stopped after an internal error";
 /// How often the host looks for the old Murmur app while dictation is on.
 pub const OLD_APP_POLL: Duration = Duration::from_secs(5);
 
+/// How often the host looks for a remote-desktop session while dictation is
+/// on. Dictation's own start gate also refuses in between.
+pub const REMOTE_POLL: Duration = Duration::from_secs(2);
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Setting {
     enabled: bool,
@@ -135,6 +139,9 @@ pub enum State {
     Off,
     /// On, but the old Murmur app is running and holds the hotkey.
     Waiting,
+    /// Unloaded because this Mac is being controlled from another machine,
+    /// whose Control key reaches it. Back when the session ends.
+    Remote,
     /// Mounted and working.
     On,
     /// The mount failed or stopped itself. Off and on again retries.
@@ -148,6 +155,7 @@ impl State {
         match self {
             Self::Off => Some("Dictation is off"),
             Self::Waiting => Some("Quit the old Murmur app to use dictation here"),
+            Self::Remote => Some("Dictation is paused while this Mac is controlled remotely"),
             Self::On => None,
             Self::Failed => Some("Dictation stopped. Turn it off and on to retry."),
         }
@@ -197,6 +205,8 @@ pub trait Platform {
     fn old_app_running(&mut self) -> bool;
     /// Unload and delete the old app's login agent. Idempotent.
     fn remove_login_agent(&mut self);
+    /// Whether a remote-desktop session is open on this Mac.
+    fn remote_session(&mut self) -> bool;
     /// Ask the old app to quit. It may ignore that.
     fn quit_old_app(&mut self);
     /// Mount the dictation shell. A panic inside is reported as `Err`.
@@ -215,6 +225,8 @@ pub struct Controller<P: Platform> {
     failed: bool,
     old_app_running: bool,
     next_poll: Duration,
+    remote: bool,
+    next_remote_poll: Duration,
     /// The login agent was dealt with since dictation was last enabled.
     agent_removed: bool,
 }
@@ -229,6 +241,8 @@ impl<P: Platform> Controller<P> {
             failed: false,
             old_app_running: false,
             next_poll: Duration::ZERO,
+            remote: false,
+            next_remote_poll: Duration::ZERO,
             agent_removed: false,
         }
     }
@@ -249,6 +263,15 @@ impl<P: Platform> Controller<P> {
         if now >= self.next_poll {
             self.old_app_running = self.platform.old_app_running();
             self.next_poll = now + OLD_APP_POLL;
+        }
+        if now >= self.next_remote_poll {
+            self.remote = self.platform.remote_session();
+            self.next_remote_poll = now + REMOTE_POLL;
+        }
+        if self.remote {
+            // The other machine's Control key reaches this one.
+            self.mount = None;
+            return;
         }
         if self.old_app_running {
             // Two event taps would insert every dictation twice.
@@ -282,9 +305,11 @@ impl<P: Platform> Controller<P> {
         self.failed = false;
         self.agent_removed = false;
         self.next_poll = Duration::ZERO;
+        self.next_remote_poll = Duration::ZERO;
         if !self.enabled {
             self.mount = None;
             self.old_app_running = false;
+            self.remote = false;
         }
     }
 
@@ -310,6 +335,9 @@ impl<P: Platform> Controller<P> {
             Some(_) => MountState::Mounted,
             None => MountState::None,
         };
+        if self.enabled && self.remote && !self.failed {
+            return State::Remote;
+        }
         state(self.enabled, self.old_app_running, mount)
     }
 
@@ -333,6 +361,7 @@ mod tests {
     #[derive(Default)]
     struct Shared {
         old_app_running: Cell<bool>,
+        remote: Cell<bool>,
         old_app_ignores_quit: Cell<bool>,
         mount_fails: Cell<bool>,
         poisoned: Cell<bool>,
@@ -367,6 +396,10 @@ mod tests {
         fn remove_login_agent(&mut self) {
             self.0.calls.borrow_mut().push("remove_login_agent".into());
         }
+        fn remote_session(&mut self) -> bool {
+            self.0.calls.borrow_mut().push("remote".into());
+            self.0.remote.get()
+        }
         fn quit_old_app(&mut self) {
             self.0.calls.borrow_mut().push("quit_old_app".into());
             if !self.0.old_app_ignores_quit.get() {
@@ -395,6 +428,59 @@ mod tests {
     }
     const fn s(seconds: u64) -> Duration {
         Duration::from_secs(seconds)
+    }
+
+    /// A remote desktop forwards its Control key, so a Mac being controlled
+    /// would dictate whenever Control is held at the other end. Dictation is
+    /// unloaded for the session and comes back when it ends.
+    #[test]
+    fn a_remote_session_unloads_dictation_until_it_ends() {
+        let (mut c, shared) = controller(true);
+        c.tick(s(0));
+        assert_eq!(c.state(), State::On);
+        assert_eq!(shared.alive.get(), 1);
+
+        shared.remote.set(true);
+        c.tick(s(1));
+        assert_eq!(shared.alive.get(), 1, "looked at every 2 s, not every tick");
+        c.tick(s(2));
+        assert_eq!(c.state(), State::Remote);
+        assert_eq!(shared.alive.get(), 0, "nothing of dictation stays loaded");
+        for at in 3..30 {
+            c.tick(s(at));
+        }
+        assert_eq!(shared.count("mount"), 1, "not mounted during the session");
+
+        shared.remote.set(false);
+        c.tick(s(30));
+        assert_eq!(c.state(), State::On);
+        assert_eq!(shared.count("mount"), 2, "back when the session ends");
+    }
+
+    #[test]
+    fn a_session_already_open_at_start_never_mounts() {
+        let (mut c, shared) = controller(true);
+        shared.remote.set(true);
+        c.tick(s(0));
+        assert_eq!(c.state(), State::Remote);
+        assert_eq!(shared.count("mount"), 0);
+    }
+
+    #[test]
+    fn disabled_dictation_does_not_look_for_remote_sessions() {
+        let (mut c, shared) = controller(false);
+        shared.remote.set(true);
+        c.tick(s(0));
+        assert_eq!(c.state(), State::Off);
+        assert_eq!(shared.count("remote"), 0);
+    }
+
+    #[test]
+    fn the_remote_state_says_why() {
+        assert_eq!(
+            State::Remote.status_line(),
+            Some("Dictation is paused while this Mac is controlled remotely")
+        );
     }
 
     #[test]
@@ -592,7 +678,7 @@ mod tests {
         assert_eq!(c.state(), State::On);
         assert_eq!(
             *shared.calls.borrow(),
-            ["remove_login_agent", "poll", "mount"]
+            ["remove_login_agent", "poll", "remote", "mount"]
         );
         // Steady state: one mount, the agent handled once, a poll every 5 s.
         for at in 1..=20 {
