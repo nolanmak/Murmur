@@ -31,6 +31,13 @@ fn failure(class: SttErrorClass, message: &str) -> SttError {
     SttError::new(class, "deepgram", message)
 }
 
+// Provider messages can echo request or transcript data. Keep the class and retry policy.
+fn safe_provider_error(mut error: SttError) -> SttError {
+    error.message = error.class.user_hint().into();
+    error.detail = None;
+    error
+}
+
 /// Typed failures let fallback distinguish outages from invalid requests.
 pub async fn transcribe_typed(
     key: String,
@@ -135,7 +142,7 @@ pub(crate) async fn transcribe_with_start(
     let (socket, _) = tokio::time::timeout(connect_deadline, connect_async(request))
         .await
         .map_err(|_| failure(SttErrorClass::Network, "Provider connection timed out"))?
-        .map_err(|e| fotw_stt::map_transport_error(&e))?;
+        .map_err(|e| safe_provider_error(fotw_stt::map_transport_error(&e)))?;
     connected();
     let (mut sink, mut incoming) = socket.split();
     let mut normalizer = DeepgramNormalizer::new(DeepgramConfig::new("dictation", Source::Mic));
@@ -156,7 +163,7 @@ pub(crate) async fn transcribe_with_start(
            let wire:serde_json::Value=serde_json::from_str(raw.as_str()).map_err(|_|failure(SttErrorClass::BadRequest,"Invalid provider response"))?;
            if wire["type"]=="Error" {
             let error: fotw_stt::deepgram_wire::DeepgramErrorFrame = serde_json::from_value(wire).map_err(|_|failure(SttErrorClass::BadRequest,"Invalid provider error"))?;
-            return Err(error.to_stt_error());
+            return Err(safe_provider_error(error.to_stt_error()));
            }
            if wire["is_final"]==true && let Some(segment)=normalizer.push_json(raw.as_str()).map_err(|_|failure(SttErrorClass::BadRequest,"Invalid transcript response"))?{transcript.accept(&segment.id,segment.revision,&segment.text,segment.is_final);}
            if finalizing && wire["type"]=="Metadata" {
@@ -172,5 +179,23 @@ pub(crate) async fn transcribe_with_start(
          _=keepalive.tick()=>{sink.send(Message::text(fotw_stt::deepgram_wire::KEEPALIVE_FRAME)).await.map_err(|_|failure(SttErrorClass::Network,"Provider disconnected"))?;},
          _=&mut end,if finalizing=>return Err(failure(SttErrorClass::Network,"Finalization timed out; no text inserted"))
         }
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    #[test]
+    fn provider_error_text_is_withheld_from_dictation_status() {
+        let error = fotw_stt::deepgram_wire::map_http_status(
+            503,
+            Some("2"),
+            "synthetic private text echoed by the provider",
+        );
+        let error = safe_provider_error(error);
+        assert_eq!(error.class, SttErrorClass::Server);
+        assert_eq!(error.retry_after_ms, Some(2000));
+        assert!(!format!("{error:?}").contains("synthetic private text"));
     }
 }

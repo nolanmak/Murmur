@@ -19,8 +19,8 @@ is explicitly configured and off by default; it validates source-token edit plan
 after confirmed microphone shutdown, before the existing generation/target
 delivery guards. Its separate Offline-all policy forces local speech and bypasses
 cleanup. See [cleanup protocol, privacy and validation](text-cleanup.md). General
-semantic quality and native release-to-paste checks remain open. Explicit
-recovery/history has its own issue.
+semantic quality and native release-to-paste checks remain open. The macOS
+dictation menu offers [transcript recovery and opt-in local history](recovery.md).
 
 ## M3: distribution and portability
 
