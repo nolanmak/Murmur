@@ -30,6 +30,7 @@ thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ulid = "1"
+libloading = "0.8"
 # Lock-free SPSC ring for the IOProc -> pump handoff. Chosen over ringbuf
 # because its write_chunk_uninit/commit_all API makes the real-time contract
 # explicit at the call site, and over crossbeam because ArrayQueue is MPMC

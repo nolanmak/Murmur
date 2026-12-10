@@ -21,7 +21,16 @@ async fn run_mock(mode: u8) -> Result<String, String> {
         let (socket, _) = listener.accept().await.unwrap();
         let mut ws = accept_hdr_async(socket, |req: &Request, res: Response| {
             assert_eq!(req.headers()["authorization"], "Token test-key");
-            assert!(req.uri().query().unwrap().contains("mip_opt_out=true"));
+            let query = req.uri().query().unwrap();
+            for parameter in [
+                "mip_opt_out=true",
+                "model=nova-3",
+                "encoding=linear16",
+                "sample_rate=16000",
+                "channels=1",
+            ] {
+                assert!(query.split('&').any(|value| value == parameter));
+            }
             Ok(res)
         })
         .await
@@ -29,7 +38,8 @@ async fn run_mock(mode: u8) -> Result<String, String> {
         let mut binary = false;
         while let Some(Ok(msg)) = ws.next().await {
             if let Message::Binary(bytes) = &msg {
-                assert!(!bytes.is_empty());
+                assert_eq!(bytes.as_ref(), &[0x00, 0x80, 0x34, 0x12]);
+                assert!(!binary, "audio was sent more than once");
                 binary = true;
             }
             if let Message::Text(text) = msg
@@ -39,7 +49,8 @@ async fn run_mock(mode: u8) -> Result<String, String> {
                 ws.send(Message::text(r#"{"type":"Results","is_final":false,"speech_final":false,"channel":{"alternatives":[{"transcript":"wrong interim"}]}}"#)).await.unwrap();
                 tokio::time::sleep(Duration::from_millis(30)).await;
                 if mode == 1 {
-                    ws.send(Message::text(r#"{"type":"Results","is_final":true,"speech_final":true,"from_finalize":false,"channel":{"alternatives":[{"transcript":"Hello world."}]}}"#)).await.unwrap();
+                    ws.send(Message::text(r#"{"type":"Results","is_final":true,"speech_final":false,"channel":{"alternatives":[{"transcript":"Hello"}]}}"#)).await.unwrap();
+                    ws.send(Message::text(r#"{"type":"Results","is_final":true,"speech_final":false,"from_finalize":true,"channel":{"alternatives":[{"transcript":"world."}]}}"#)).await.unwrap();
                     ws.send(Message::text(r#"{"type":"Metadata","duration":0.01}"#))
                         .await
                         .unwrap();
@@ -57,7 +68,7 @@ async fn run_mock(mode: u8) -> Result<String, String> {
         }
     });
     let (tx, rx) = mpsc::channel(4);
-    tx.send(vec![0; 160]).await.unwrap();
+    tx.send(vec![i16::MIN, 0x1234]).await.unwrap();
     drop(tx);
     let result = transcribe(
         "test-key".into(),

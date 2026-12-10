@@ -1,9 +1,9 @@
 # Linux desktop release acceptance
 
 Linux desktop support remains open under [#15](https://github.com/nolanmak/murmur-deprecated/issues/15).
-The executable's `run` command currently returns
-`Desktop dictation currently requires macOS 14.4+` on Linux. The native
-scenarios depend on nolanmak/murmur-deprecated#17–nolanmak/murmur-deprecated#22.
+The executable's `run` command opens the Linux manual dictation window.
+The supported validation environment and the native microphone test are
+described in [Linux desktop support](linux-support.md).
 
 | Acceptance criterion | Evidence and status |
 | --- | --- |

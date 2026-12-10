@@ -1970,6 +1970,7 @@ dependencies = [
  "fotw-speechd-client",
  "fotw-stt",
  "futures-util",
+ "libloading",
  "muda",
  "objc2",
  "objc2-app-kit",

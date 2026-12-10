@@ -1,13 +1,12 @@
-use fotw_audio::{
-    AudioTap, CaptureTimestamp, FrameFlags, FrameSink, SampleFormat, StreamFormat, TapError, TapId,
-};
+mod pulse;
+
+use fotw_audio::{AudioTap, FrameSink, SampleFormat, StreamFormat, TapError, TapId};
 use std::io::{Read, Seek};
-#[cfg(target_os = "linux")]
-use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
+    mpsc,
 };
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -21,34 +20,33 @@ pub struct Microphone {
 }
 
 struct Source {
-    child: Child,
     reader: JoinHandle<()>,
     stopping: Arc<AtomicBool>,
 }
 
 pub fn default_input() -> Result<String, String> {
-    // Resolve the executable without opening the microphone.
-    let available = std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path).any(|dir| {
-            rustix::fs::access(dir.join("parec"), rustix::fs::Access::EXEC_OK).is_ok()
-                && dir.join("parec").is_file()
-        })
-    });
-    if !available {
-        return Err("Microphone recorder unavailable. Install the package that provides parec (PulseAudio utilities), then retry.".into());
-    }
     let source = pactl(&["get-default-source"])?;
     let device = source.trim();
-    if device.is_empty() || device == "@NONE@" || device.ends_with(".monitor") {
+    if device.is_empty() || !is_microphone(&pactl(&["list", "sources"])?, device) {
         return Err(
             "Select a microphone as the default input in Sound Settings, then retry.".into(),
         );
     }
-    let state = pactl(&["get-source-mute", device])?;
-    if !matches!(state.trim(), "Mute: yes" | "Mute: no") {
-        return Err("Cannot verify the default microphone on the audio server.".into());
-    }
     Ok(device.into())
+}
+
+fn is_microphone(inventory: &str, device: &str) -> bool {
+    if device.ends_with(".monitor") {
+        return false;
+    }
+    inventory.split("Source #").skip(1).any(|entry| {
+        entry
+            .lines()
+            .any(|line| line.trim().strip_prefix("Name: ") == Some(device))
+            && entry
+                .lines()
+                .any(|line| line.trim() == "Monitor of Sink: n/a")
+    })
 }
 
 fn pactl(args: &[&str]) -> Result<String, String> {
@@ -79,9 +77,12 @@ fn pactl(args: &[&str]) -> Result<String, String> {
     let mut value = String::new();
     output.rewind().map_err(|_| ERROR.to_string())?;
     output
-        .take(4096)
+        .take(1024 * 1024 + 1)
         .read_to_string(&mut value)
         .map_err(|_| ERROR.to_string())?;
+    if value.len() > 1024 * 1024 {
+        return Err(ERROR.into());
+    }
     Ok(value)
 }
 
@@ -100,101 +101,51 @@ impl AudioTap for Microphone {
     fn id(&self) -> &TapId {
         &self.id
     }
+
     fn format(&self) -> StreamFormat {
         StreamFormat::new(16_000, 1, SampleFormat::I16)
     }
+
     fn format_is_authoritative(&self) -> bool {
         self.source.is_some()
     }
+
     fn start(&mut self, mut sink: Box<dyn FrameSink>) -> Result<StreamFormat, TapError> {
         if self.source.is_some() {
             return Err(TapError::AlreadyRunning);
         }
-
-        let mut command = Command::new("parec");
-        command
-            .args([
-                "--raw",
-                "--device",
-                &self.device,
-                "--format=s16le",
-                "--rate=16000",
-                "--channels=1",
-                "--latency-msec=40",
-                "--client-name=Murmur",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        // Kill the recorder if its owner dies before it can close the stream.
-        // SAFETY: only prctl and getppid are called between fork and exec.
-        #[cfg(target_os = "linux")]
-        unsafe {
-            let parent = rustix::process::getpid();
-            command.pre_exec(move || {
-                rustix::process::set_parent_process_death_signal(Some(
-                    rustix::process::Signal::KILL,
-                ))?;
-                if rustix::process::getppid() != Some(parent) {
-                    return Err(std::io::Error::from_raw_os_error(
-                        rustix::io::Errno::PIPE.raw_os_error(),
-                    ));
-                }
-                Ok(())
-            });
-        }
-        let mut child = command
-            .spawn()
-            .map_err(|error| TapError::io("starting parec", error))?;
-        let mut output = child.stdout.take().expect("piped audio");
         let stopping = Arc::new(AtomicBool::new(false));
         let reader_stopping = stopping.clone();
+        let device = self.device.clone();
+        let id = self.id.clone();
+        let (ready, started) = mpsc::sync_channel(1);
         let reader = thread::Builder::new()
             .name("murmur-pulse-reader".into())
             .spawn(move || {
-                let mut bytes = [0; 640];
-                let mut samples = [0.0; 320];
-                let mut frames = 0;
-                while output.read_exact(&mut bytes).is_ok() {
-                    for (sample, pair) in samples.iter_mut().zip(bytes.chunks_exact(2)) {
-                        *sample = f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0;
+                let mut capture = match pulse::Capture::open(&device) {
+                    Ok(capture) => capture,
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                        return;
                     }
-                    sink.on_frames(
-                        &samples,
-                        CaptureTimestamp::new(frames, fotw_audio::clock::host_ns()),
-                        FrameFlags::TIMESTAMP_ERROR,
-                    );
-                    frames += samples.len() as u64;
+                };
+                if ready.send(Ok(())).is_ok()
+                    && let Err(error) = capture.record(&mut *sink, &reader_stopping, &id)
+                {
+                    sink.on_error(error);
                 }
-                if !reader_stopping.load(Ordering::Acquire) {
-                    sink.on_error(TapError::platform("Microphone recorder disconnected"));
-                }
-            });
-        match reader {
-            Ok(reader) => {
-                self.source = Some(Source {
-                    child,
-                    reader,
-                    stopping,
-                })
-            }
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(TapError::io("starting microphone reader", error));
-            }
-        }
+            })
+            .map_err(|error| TapError::io("starting microphone reader", error))?;
+        self.source = Some(Source { reader, stopping });
+        started
+            .recv()
+            .map_err(|_| TapError::platform("Microphone reader exited"))??;
         Ok(self.format())
     }
+
     fn stop(&mut self) -> Result<(), TapError> {
-        if let Some(source) = &mut self.source {
+        if let Some(source) = self.source.take() {
             source.stopping.store(true, Ordering::Release);
-            let _ = source.child.kill();
-            source
-                .child
-                .wait()
-                .map_err(|error| TapError::io("reaping parec", error))?;
-            let source = self.source.take().expect("owned recorder");
             source.reader.join().map_err(|_| TapError::Cleanup {
                 state: fotw_audio::CleanupState::Released,
                 message: "Microphone reader crashed".into(),
@@ -207,5 +158,74 @@ impl AudioTap for Microphone {
 impl Drop for Microphone {
     fn drop(&mut self) {
         let _ = self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_inventory_requires_positive_non_monitor_evidence() {
+        let inventory = "Source #1\n\tName: synthetic-mic\n\tMonitor of Sink: n/a\n\
+                         Source #2\n\tName: synthetic-output\n\tMonitor of Sink: synthetic-sink\n\
+                         Source #3\n\tName: incomplete\n\
+                         Source #4\n\tName: synthetic.monitor\n\tMonitor of Sink: n/a\n";
+        assert!(!is_microphone(inventory, "synthetic.monitor"));
+        assert!(is_microphone(inventory, "synthetic-mic"));
+        assert!(!is_microphone(inventory, "synthetic-output"));
+        assert!(!is_microphone(inventory, "incomplete"));
+        assert!(!is_microphone(inventory, "absent"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires consent and a real microphone selected in Linux Sound Settings"]
+    fn native_default_microphone_delivers_frames() {
+        use fotw_audio::{CaptureTimestamp, FrameFlags};
+        use std::sync::atomic::AtomicUsize;
+
+        #[derive(Default)]
+        struct Observation {
+            samples: AtomicUsize,
+            failed: AtomicBool,
+        }
+
+        struct Counter(Arc<Observation>);
+
+        impl FrameSink for Counter {
+            fn on_frames(&mut self, pcm: &[f32], _: CaptureTimestamp, flags: FrameFlags) {
+                if flags.contains(FrameFlags::DISCONTINUITY) {
+                    self.0.failed.store(true, Ordering::Release);
+                }
+                self.0.samples.fetch_add(pcm.len(), Ordering::Relaxed);
+            }
+
+            fn on_error(&mut self, _: TapError) {
+                self.0.failed.store(true, Ordering::Release);
+            }
+        }
+
+        let device = default_input().expect("select a physical microphone");
+        let mut microphone = Microphone {
+            id: TapId::mic(&device),
+            device,
+            source: None,
+        };
+        let observation = Arc::new(Observation::default());
+        let format = microphone
+            .start(Box::new(Counter(observation.clone())))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while observation.samples.load(Ordering::Relaxed) < 1600
+            && !observation.failed.load(Ordering::Acquire)
+            && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(10));
+        }
+        microphone.stop().unwrap();
+        assert_eq!(format, StreamFormat::new(16_000, 1, SampleFormat::I16));
+        assert!(observation.samples.load(Ordering::Relaxed) >= 1600);
+        assert!(!observation.failed.load(Ordering::Acquire));
     }
 }

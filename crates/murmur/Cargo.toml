@@ -23,6 +23,8 @@ futures-util = { workspace = true, features = ["sink", "std"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake", "native-tls"] }
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", default-features = false, features = ["std", "process", "fs"] }
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.4"
 block2 = "0.6"
@@ -31,6 +33,7 @@ objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSRunningAppl
 tray-icon = { version = "0.24", default-features = false }
 muda = { version = "0.19", default-features = false }
 [dev-dependencies]
+libloading.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 fotw-dsp = { path = "../fotw-dsp", features = ["conformance"] }
 fotw-stt = { path = "../fotw-stt", features = ["conformance"] }
