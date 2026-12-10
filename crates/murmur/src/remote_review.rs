@@ -94,7 +94,15 @@ pub fn rustdesk_bundle(bundle: &str) -> bool {
     matches!(bundle, "com.carriez.rustdesk" | "com.carriez.flutterHbb")
 }
 
-/// Whether this attempt should capture for remote review instead of local AX insertion.
-pub fn recording_destination(manual_remote: bool, rustdesk_focused: bool) -> bool {
-    manual_remote || rustdesk_focused
+/// RustDesk focus alone cannot opt in or route through local insertion.
+pub fn recording_destination(
+    opted_in: bool,
+    rustdesk_focused: bool,
+) -> Option<crate::permissions::Route> {
+    use crate::permissions::Route;
+    match (opted_in, rustdesk_focused) {
+        (true, _) => Some(Route::RemoteReview),
+        (false, true) => None,
+        (false, false) => Some(Route::Local),
+    }
 }

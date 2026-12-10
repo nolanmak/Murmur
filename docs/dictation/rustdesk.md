@@ -1,16 +1,5 @@
 # RustDesk dictation: manual review preview
 
-## Automatic recording in a focused RustDesk window
-
-Hold Control with the intended RustDesk remote window focused to record on the
-Mac; release to finish and copy the fresh transcript. No mode toggle is needed.
-Focus is checked again before copying. Paste manually into the remote terminal
-with its normal shortcut. Murmur cannot observe the remote text field or confirm
-delivery. Clipboard sync may share text with other connected sessions, so keep
-only the intended session connected. The Control modifier still reaches RustDesk.
-Local browser and terminal fields continue using local insertion automatically.
-The manual review controls below remain available as an alternative.
-
 This development feature keeps speech capture and provider credentials on the
 local Mac. **Automatic remote paste is not available yet.** The current fallback
 copies reviewed text; you perform the paste in RustDesk yourself.
@@ -23,7 +12,7 @@ copies reviewed text; you perform the paste in RustDesk yourself.
    use the Control dictation hotkey, since the current listener cannot suppress
    modifier events sent to RustDesk. Ordinary keyboard events still reach the
    remote computer; use the menu for recording.
-3. Choose **Remote paste shortcut** to cycle through macOS `⌘V`, Linux `Ctrl+V`,
+3. Select **Remote paste shortcut** to choose a profile. It cycles through macOS `⌘V`, Linux `Ctrl+V`,
    and Linux terminal `Ctrl+Shift+V`. This is an instruction for your manual paste;
    the app does not dispatch that shortcut.
 4. Disconnect other RustDesk sessions. Select the intended remote window, then
@@ -37,8 +26,11 @@ copies reviewed text; you perform the paste in RustDesk yourself.
    is kept. Recovery exists only in memory until this app quits. Clipboard sync
    can propagate both the transcript and restored content to the remote host.
 
-Turn remote review mode off to resume local hold-Control dictation. The mode and
-paste profile reset on app restart; no transcript or destination is saved.
+Turn remote review mode off to resume local hold-Control dictation in local
+inputs. Focusing RustDesk alone leaves remote review mode off. Completing
+dictation in remote review mode holds the transcript for review, with sharing
+starting only after **Copy for manual paste**. The mode and paste profile
+reset on app restart. Transcripts and destinations exist only in memory.
 
 ## Recovery and limits
 
@@ -83,7 +75,7 @@ before confirming. Restart normally after testing to clear the fixture.
 
 Run Murmur **on the Mac whose microphone you use**, alongside the RustDesk client.
 The Linux host needs a graphical RustDesk session with clipboard and keyboard
-permissions. It does not need Murmur or a Deepgram key for this workflow. Audio
+permissions enabled for manual paste. It does not need Murmur or a Deepgram key for this workflow. Audio
 travels from the Mac directly to Deepgram; only the explicitly copied transcript
 travels through RustDesk. Native Linux dictation is a separate feature using a
 microphone attached to the Linux host.

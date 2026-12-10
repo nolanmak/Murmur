@@ -175,3 +175,14 @@ This is a plausible cause of the previously blocked selection, not native proof
 that the positive Mac-to-Linux flow now passes. This follow-up was developed on
 Ubuntu 24.04 / GNOME 46 / X11 with RustDesk host 1.4.6. macOS CI builds an app
 artifact for the remaining client-side validation. Issue nolanmak/murmur-deprecated#13 remains open.
+
+
+## Explicit review follow-up
+
+A regression test reproduced RustDesk focus opting the user into the remote
+recording route. The manual fallback now requires the mode toggle, menu
+Start/Stop, and a selected paste profile. Transcription completion holds the
+text for review without touching the clipboard. A recognized RustDesk app is
+excluded from local AX insertion. The review dialog still requires confirmation
+before copying. The source observations above support keeping manual paste
+while receipt and session isolation remain unverified.
