@@ -1,10 +1,15 @@
+use murmur::permissions::Route;
 use murmur::remote_review::*;
 
 #[test]
-fn focused_rustdesk_records_without_a_manual_mode_toggle() {
-    assert!(recording_destination(false, true));
-    assert!(!recording_destination(false, false));
-    assert!(recording_destination(true, false));
+fn rustdesk_focus_alone_does_not_enable_remote_recording() {
+    assert_eq!(recording_destination(false, true), None);
+    assert_eq!(recording_destination(false, false), Some(Route::Local));
+    assert_eq!(recording_destination(true, true), Some(Route::RemoteReview));
+    assert_eq!(
+        recording_destination(true, false),
+        Some(Route::RemoteReview)
+    );
 }
 fn window() -> Option<Window> {
     Some(Window {
