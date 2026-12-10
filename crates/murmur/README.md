@@ -187,10 +187,11 @@ See the [Linux support matrix](../../docs/dictation/linux-support.md) for capabi
 native validation status.
 
 On a Linux graphical desktop, install Python 3 with PyGObject and the GTK 3
-typelib, plus the PulseAudio utilities (`pactl` and `parec`). Capture uses the
-default microphone through PulseAudio or PipeWire's PulseAudio compatibility
-server. Run `murmur run` from a graphical terminal. For application-menu access,
-install `packaging/murmur.desktop` into `~/.local/share/applications/` with
+typelib, plus the PulseAudio utilities (`pactl`) and `libpulse.so.0`.
+Select the microphone in Sound Settings. Capture pins the selected default
+input through PipeWire's PulseAudio compatibility server or PulseAudio. Run
+`murmur run` from a graphical terminal. For application-menu access, install
+`packaging/murmur.desktop` into `~/.local/share/applications/` with
 `murmur` on the desktop session's `PATH`.
 
 Choose a speech provider with `murmur speech`. Click **Start**, wait for

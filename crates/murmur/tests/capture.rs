@@ -481,6 +481,8 @@ async fn unavailable_local_engine_is_reported_before_microphone_capture() {
 #[derive(Clone, Copy)]
 enum CaptureFault {
     None,
+    NoFrames,
+    Overflow,
     Silent,
     Discontinuity,
     NonFinite,
@@ -517,7 +519,12 @@ impl AudioTap for FaultTap {
         if matches!(self.fault, CaptureFault::FormatChanged) {
             sink.on_error(TapError::StreamFormatChanged);
         }
-        let mut pcm = vec![0.25; 4800];
+        let sample_count = match self.fault {
+            CaptureFault::NoFrames => 0,
+            CaptureFault::Overflow => 192_001,
+            _ => 4800,
+        };
+        let mut pcm = vec![0.25; sample_count];
         if matches!(self.fault, CaptureFault::Silent) {
             pcm.fill(0.0);
         }
@@ -645,6 +652,26 @@ async fn event_capture(
     );
     result.expect("capture failure must not hang")
 }
+#[tokio::test]
+async fn release_without_microphone_frames_does_not_accept_provider_text() {
+    assert!(
+        fault_capture(CaptureFault::NoFrames)
+            .await
+            .unwrap_err()
+            .contains("Microphone did not deliver audio")
+    );
+}
+
+#[tokio::test]
+async fn overflowing_microphone_buffer_discards_capture_and_closes_tap() {
+    assert!(
+        fault_capture(CaptureFault::Overflow)
+            .await
+            .unwrap_err()
+            .contains("Audio buffer overflow")
+    );
+}
+
 #[tokio::test]
 async fn capture_fault_discontinuity_rejects_partial_speech_and_next_attempt_works() {
     assert!(
@@ -2328,4 +2355,47 @@ async fn deepgram_text_is_never_locally_corrected() {
     .unwrap();
     server.await.unwrap();
     assert_eq!(raw, "Install Fluid Audio with kubectal.");
+}
+
+#[tokio::test]
+async fn cancel_after_close_stream_discards_late_final_and_disconnects_provider() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = DeepgramEndpoint::loopback(listener.local_addr().unwrap().port());
+    let (tap, control, _, stopped) = fixture(48_000, 0);
+    let server_control = control.clone();
+    let server = async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut ws = accept_async(socket).await.unwrap();
+        loop {
+            let message = ws
+                .next()
+                .await
+                .expect("stream ended before release")
+                .unwrap();
+            if matches!(message, Message::Text(ref text) if text.contains("CloseStream")) {
+                break;
+            }
+        }
+        server_control.store(2, Ordering::Release);
+        let _ = ws.send(Message::text(r#"{"type":"Results","is_final":true,"speech_final":true,"channel":{"alternatives":[{"transcript":"Late fixture."}]}}"#)).await;
+        let _ = ws.send(Message::text(r#"{"type":"Metadata"}"#)).await;
+        match ws.next().await {
+            None | Some(Err(_)) | Some(Ok(Message::Close(_))) => {}
+            message => panic!("expected provider disconnect, got {message:?}"),
+        }
+    };
+    let attempt = murmur::capture::run_observed(
+        tap,
+        "fixture".into(),
+        control,
+        endpoint,
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(attempt, server)
+    })
+    .await
+    .expect("cancel must release the connection");
+    assert_eq!(result.unwrap_err(), "Cancelled");
+    assert_eq!(stopped.load(Ordering::SeqCst), 1);
 }

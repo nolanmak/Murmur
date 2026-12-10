@@ -926,6 +926,7 @@ pub async fn run_provider_raw_with_preparation(
     tokio::pin!(network);
     let started = std::time::Instant::now();
     let mut last_frame = tokio::time::Instant::now();
+    let mut received_audio = false;
     let mut finishing = false;
     let mut finish_started = None;
     let mut sender = Some(tx);
@@ -960,9 +961,21 @@ pub async fn run_provider_raw_with_preparation(
                 finishing=true;finish_started=Some(std::time::Instant::now());
                  if let Some(error)=audio_failure(&failed){return Err(error.into());}
                }
-               let mut captured=Vec::with_capacity(consumer.slots());
-               while let Ok(sample)=consumer.pop(){captured.push(sample);}
-               if !captured.is_empty(){last_frame=tokio::time::Instant::now();}
+               let available = consumer.slots();
+               let mut captured = Vec::with_capacity(available);
+               for _ in 0..available {
+                   // Only this consumer advances the read cursor. Frames
+                   // produced during the drain wait for the next tick.
+                   captured.push(consumer.pop().expect("available microphone sample"));
+               }
+               if !captured.is_empty() {
+                   received_audio = true;
+                   last_frame = tokio::time::Instant::now();
+               }
+               if finishing && !received_audio {
+                   fault.store(true, Ordering::Release);
+                   return Err("Microphone did not deliver audio; no text inserted".into());
+               }
                let samples=converter.process(&captured,finishing)?;
                if !samples.is_empty() && let Some(sender)=&sender {
                 sender.try_send(Downmixer::to_i16(&samples)).map_err(|_|"Transcription cannot keep up; no text inserted")?;
