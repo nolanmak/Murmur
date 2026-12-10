@@ -1963,6 +1963,7 @@ name = "murmur"
 version = "0.1.0"
 dependencies = [
  "block2",
+ "chacha20poly1305",
  "dotenvy",
  "fotw-audio",
  "fotw-dsp",

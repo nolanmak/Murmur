@@ -1,5 +1,5 @@
 //! Read-only credential resolution. Dotenv is parsed, never sourced by a shell.
-use fotw_secrets::{KeyStore, OsKeyStore, Provider, SecretKey, SecretString};
+use fotw_secrets::{KeyStore, OsKeyStore, Provider, SecretKey, SecretString, SecretsError};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -88,12 +88,11 @@ pub fn load() -> Result<Credentials, String> {
         });
     resolve_for(crate::embedded(), &vars, path.as_deref(), || {
         let store = OsKeyStore::new().map_err(|_| "Cannot access macOS Keychain".to_string())?;
-        store
-            .get(SecretKey::ApiKey(Provider::Deepgram))
-            .map(|s| Some(s.expose().to_owned()))
-            .map_err(|_| {
-                "Keychain read failed. Unlock it and allow this app if prompted.".to_string()
-            })
+        match store.get(SecretKey::ApiKey(Provider::Deepgram)) {
+            Ok(secret) => Ok(Some(secret.expose().to_owned())),
+            Err(SecretsError::NotFound { .. }) => Ok(None),
+            Err(_) => Err("Keychain read failed. Unlock it and allow this app if prompted.".into()),
+        }
     })
 }
 

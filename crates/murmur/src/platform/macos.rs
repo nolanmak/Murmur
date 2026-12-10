@@ -1,6 +1,7 @@
 //! macOS-only boundary: AppKit shell, Control event tap and accessibility insertion.
 //! All retained CF/AX objects stay on the main thread. Workers receive no UI pointers.
 use super::macos_embed::{self as embed, Clicks};
+use super::macos_history::{self as history, Action as HistoryAction, Reply as HistoryReply};
 use crate::vocabulary::ProfileFile as _;
 use crate::{
     core::{CompletionEffect, Dictation, Phase},
@@ -700,6 +701,7 @@ struct Shell {
     onboarding: Onboarding,
     prompted_at: Instant,
     last: crate::transcript::Latest,
+    history: Option<history::Worker>,
     started: Instant,
     released: Instant,
     retry_at: Instant,
@@ -889,6 +891,13 @@ impl Shell {
             } else {
                 crate::transcript::Latest::default()
             },
+            history: if local_fixture || remote_fixture {
+                None
+            } else {
+                crate::vocabulary::Profile::path().ok().and_then(|path| {
+                    history::Worker::start(path.with_file_name("dictation-history.enc"))
+                })
+            },
             started: Instant::now(),
             released: Instant::now(),
             retry_at: Instant::now(),
@@ -930,7 +939,6 @@ impl Shell {
         })
     }
     fn status(&self, message: &str) {
-        eprintln!("status: {message}");
         self.status.set_text(message);
     }
     fn refresh_speech_menu(&mut self) {
@@ -1917,8 +1925,35 @@ impl Shell {
                 "copy" if self.recording_remote && self.core.phase == Phase::Idle => {
                     self.review_remote()
                 }
-                "copy" if !self.last.is_empty() => {
-                    self.copy_local_transcript();
+                "copy" if self.core.phase == Phase::Idle => {
+                    if self.last.is_empty() {
+                        self.show("No current transcript to copy");
+                    } else {
+                        self.review_local_transcripts(&[self.last.to_string()], false);
+                    }
+                }
+                "history_enable"
+                    if self.core.phase == Phase::Idle
+                        && confirm_history(
+                            "Enable local transcript history?",
+                            "Murmur saves up to 20 finalized transcripts for seven days, encrypted with a Keychain key. Audio stays in memory.",
+                            "Enable History",
+                        ) =>
+                {
+                    self.request_history(HistoryAction::Enable);
+                }
+                "history_review" if self.core.phase == Phase::Idle => {
+                    self.request_history(HistoryAction::Review);
+                }
+                "history_disable"
+                    if self.core.phase == Phase::Idle
+                        && confirm_history(
+                            "Turn off history and delete saved transcripts?",
+                            "This removes all saved transcripts from this Mac.",
+                            "Turn Off and Delete",
+                        ) =>
+                {
+                    self.request_history(HistoryAction::Disable);
                 }
                 "setup" => {
                     self.cancel();
@@ -1970,6 +2005,12 @@ impl Shell {
             let Some(effect) = self.core.complete(done.generation, done.result) else {
                 continue;
             };
+            let history_queued = match (&self.history, &effect) {
+                (Some(worker), CompletionEffect::Transcript(text)) if done.command.is_none() => {
+                    worker.record(done.generation, text)
+                }
+                _ => true,
+            };
             match effect {
                 CompletionEffect::Transcript(_) if done.command.is_some() => {
                     if let Some(spoken) = done.command.as_ref() {
@@ -1989,10 +2030,6 @@ impl Shell {
                         Some(crate::cleanup::Disposition::Offline) => " · Offline-all",
                         _ => "",
                     };
-                    eprintln!(
-                        "transcription complete: {} characters",
-                        text.chars().count()
-                    );
                     self.last.set(text.clone());
                     if !self.recording_remote && text.contains('\n') {
                         self.show(&self.speech_progress.stage().completion_message(
@@ -2032,6 +2069,9 @@ impl Shell {
                     self.show(&e);
                 }
             }
+            if !history_queued {
+                self.show("Transcript ready · history busy · choose Copy Last Transcript");
+            }
             self.focus = None;
         }
         if self.retry_at.elapsed() > Duration::from_secs(3) {
@@ -2039,6 +2079,7 @@ impl Shell {
             self.check_permissions();
             self.pill.place();
         }
+        self.poll_history();
         self.poll_microphone_readiness();
         let now = self.now();
         let stage = self.speech_progress.stage();
@@ -2286,16 +2327,102 @@ impl Shell {
             )),
         }
     }
-    fn copy_local_transcript(&mut self) {
-        let main = MainThreadMarker::new().expect("app runs on main thread");
-        let mut board = MacLocalBoard::new(NSPasteboard::generalPasteboard(), main, || false);
-        match crate::local_delivery::copy_transcript(
-            &mut board,
-            self.local_lease.pending(),
-            &self.last,
-        ) {
-            Ok(()) => self.show("Transcript copied · paste manually"),
-            Err(reason) => self.show(reason.message()),
+    fn request_history(&mut self, action: HistoryAction) {
+        if !self
+            .history
+            .as_ref()
+            .is_some_and(|worker| worker.send(self.core.generation(), action))
+        {
+            self.show("Local history unavailable · try again");
+        }
+    }
+
+    fn poll_history(&mut self) {
+        while let Some((generation, result)) =
+            self.history.as_ref().and_then(history::Worker::receive)
+        {
+            if self.core.phase != Phase::Idle || generation != self.core.generation() {
+                continue;
+            }
+            match result {
+                Ok(HistoryReply::Enabled) => self.show("Local transcript history enabled"),
+                Ok(HistoryReply::Disabled) => {
+                    self.show("Local history off · saved transcripts deleted")
+                }
+                Ok(HistoryReply::Review(entries)) if entries.is_empty() => {
+                    self.show("No saved transcripts")
+                }
+                Ok(HistoryReply::Review(entries)) => self.review_local_transcripts(&entries, true),
+                Err(message) => self.show(message),
+            }
+        }
+    }
+
+    fn review_local_transcripts(&mut self, entries: &[String], saved: bool) {
+        if self.remote_mode || self.clipboard_lease.pending_attempt().is_some() {
+            self.show("Turn off remote review and restore its clipboard before copying local text");
+            return;
+        }
+        let mtm = MainThreadMarker::new().expect("app runs on main thread");
+        let mut index = 0;
+        let mut retry = false;
+        while let Some(text) = entries.get(index) {
+            let alert = NSAlert::new(mtm);
+            let title = if saved {
+                format!("Saved transcript {} of {}", index + 1, entries.len())
+            } else {
+                "Review last transcript".into()
+            };
+            alert.setMessageText(&NSString::from_str(&title));
+            let detail = if retry {
+                crate::local_delivery::CopyFailure::WriteFailedAfterClear.message()
+            } else {
+                "Copy replaces your clipboard and may sync to other devices. Paste manually into the intended field."
+            };
+            alert.setInformativeText(&NSString::from_str(detail));
+            alert.setAccessoryView(Some(&transcript_preview(text, 0.0, mtm)));
+            alert.addButtonWithTitle(&NSString::from_str(if retry {
+                "Retry Copy"
+            } else {
+                "Copy for manual paste"
+            }));
+            alert.addButtonWithTitle(&NSString::from_str("Close"));
+            let older = index + 1 < entries.len();
+            if older {
+                alert.addButtonWithTitle(&NSString::from_str("Older"));
+            }
+            if index > 0 {
+                alert.addButtonWithTitle(&NSString::from_str("Newer"));
+            }
+            match alert.runModal() {
+                1000 => {
+                    let mut board =
+                        MacLocalBoard::new(NSPasteboard::generalPasteboard(), mtm, || false);
+                    match crate::recovery::copy_selected(
+                        &mut board,
+                        self.local_lease.pending(),
+                        entries,
+                        Some(index),
+                    ) {
+                        Ok(()) => self.show("Transcript copied · paste manually"),
+                        Err(crate::local_delivery::CopyFailure::WriteFailedAfterClear) => {
+                            retry = true;
+                            continue;
+                        }
+                        Err(reason) => self.show(reason.message()),
+                    }
+                    return;
+                }
+                1002 if older => {
+                    index += 1;
+                    retry = false;
+                }
+                1002 | 1003 if index > 0 => {
+                    index -= 1;
+                    retry = false;
+                }
+                _ => return,
+            }
         }
     }
     fn restore_remote_clipboard(&mut self) {
@@ -2355,6 +2482,33 @@ fn remote_selection_diagnostic() {
         supported_title
     );
 }
+fn confirm_history(title: &str, detail: &str, confirm: &str) -> bool {
+    let mtm = MainThreadMarker::new().expect("app runs on main thread");
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(detail));
+    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    alert.addButtonWithTitle(&NSString::from_str(confirm));
+    alert.runModal() == 1001
+}
+
+fn transcript_preview(transcript: &str, y: f64, mtm: MainThreadMarker) -> Retained<NSScrollView> {
+    let scroll = NSScrollView::initWithFrame(
+        NSScrollView::alloc(mtm),
+        NSRect::new(NSPoint::new(0.0, y), NSSize::new(480.0, 175.0)),
+    );
+    scroll.setHasVerticalScroller(true);
+    let text = NSTextView::initWithFrame(
+        NSTextView::alloc(mtm),
+        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(455.0, 175.0)),
+    );
+    text.setString(&NSString::from_str(transcript));
+    text.setEditable(false);
+    text.setSelectable(true);
+    text.setVerticallyResizable(true);
+    scroll.setDocumentView(Some(&text));
+    scroll
+}
 fn review_dialog(
     title: &str,
     transcript: &str,
@@ -2370,21 +2524,7 @@ fn review_dialog(
         NSView::alloc(mtm),
         NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(480.0, 220.0)),
     );
-    let scroll = NSScrollView::initWithFrame(
-        NSScrollView::alloc(mtm),
-        NSRect::new(NSPoint::new(0.0, 45.0), NSSize::new(480.0, 175.0)),
-    );
-    scroll.setHasVerticalScroller(true);
-    let text = NSTextView::initWithFrame(
-        NSTextView::alloc(mtm),
-        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(455.0, 175.0)),
-    );
-    text.setString(&NSString::from_str(transcript));
-    text.setEditable(false);
-    text.setSelectable(true);
-    text.setVerticallyResizable(true);
-    scroll.setDocumentView(Some(&text));
-    content.addSubview(&scroll);
+    content.addSubview(&transcript_preview(transcript, 45.0, mtm));
     // SAFETY: This checkbox has no target or action; its state is read after the modal closes.
     let confirmation = unsafe {
         NSButton::checkboxWithTitle_target_action(
@@ -2702,7 +2842,16 @@ impl Items {
         let cancel = item("cancel", "Cancel dictation (Esc)");
         let start = item("start", "Start dictation");
         let stop = item("stop", "Stop dictation");
-        let copy = item("copy", "Copy Last Transcript (replaces clipboard)");
+        let copy = item("copy", "Copy Last Transcript…");
+        let history =
+            muda::Submenu::with_id(embed::id("history"), "Local Transcript History", true);
+        for entry in [
+            item("history_review", "Review Saved Transcripts…"),
+            item("history_enable", "Enable Local History…"),
+            item("history_disable", "Turn Off and Delete History…"),
+        ] {
+            history.append(&entry).map_err(|error| error.to_string())?;
+        }
         let setup = item("setup", "Set up permissions");
         let reopen = item("reopen", "Reopen Murmur");
         let quit = item("quit", "Quit Murmur");
@@ -2735,6 +2884,7 @@ impl Items {
                 root.append(entry)?;
             }
         }
+        root.append(&history)?;
         if local_fixture {
             for (name, text) in [
                 ("fixture_paste", "Insert synthetic test phrase"),
