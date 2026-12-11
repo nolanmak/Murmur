@@ -114,3 +114,16 @@ synthetic field text in the result record.
 Record each attempt with its observed result and status (pass, fail or blocked).
 For failed or blocked checks, include the stage reached and the linked issue or
 dependency. A paste-dispatched status alone does not verify field contents.
+
+## M1 menu bar and first-run acceptance
+
+| Criterion | Repository evidence | Real Mac check pending |
+| --- | --- | --- |
+| App bundle | [Bundle recipe](../../justfile) and [Info.plist](../../packaging/Info.plist) specify `Murmur.app`, `com.flyonthewall.fotw` and the microphone usage string. | Build with `just bundle`, inspect the packaged plist, then launch using the intended signing identity to verify the prompt identifies Murmur. |
+| Indicator and menu | [Indicator model tests](../../crates/murmur/tests/indicator.rs), [cancellation tests](../../crates/murmur/tests/space_hotkey.rs), [late completion tests](../../crates/murmur/tests/completion.rs) and [embedded menu fixture](../../crates/murmur/tests/embedded_menu.rs). Quit is owned by the host menu. | In a full-screen TextEdit window, confirm Recording, Finishing and a microphone error stay visible without changing app or caret focus. Cancel from the menu and with Escape in both phases, including Escape during a pending Control hold after a menu start. Confirm Copy Last copies only on selection and Quit releases capture. |
+| Permission setup | [Permission model tests](../../crates/murmur/tests/permissions.rs) and the [native start and delivery gates](../../crates/murmur/src/platform/macos.rs). | On a fresh test account, refuse Microphone and then Accessibility separately. Try Control and menu starts, verify no capture or insertion, and use Set up permissions to open the corresponding pane. Grant access, reopen if prompted for Input Monitoring, then repeat with access revoked before delivery where macOS permits it. |
+| Space shortcuts | [Control key mapping tests](../../crates/murmur/tests/control_key.rs) and [user guidance](../../crates/murmur/README.md#build). | With Spotlight and input source shortcuts enabled, use Command–Space and Control–Space normally. Confirm no dictation starts when the chord is entered before the hold threshold. Check the menu guidance and compare Keyboard Shortcuts settings before and after. |
+
+A Control hold that crosses the threshold can start capture before another key
+is pressed. The next key cancels the attempt and the listen-only tap passes the
+shortcut through. Ad-hoc builds can require renewed privacy grants after a rebuild.

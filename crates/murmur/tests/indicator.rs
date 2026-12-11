@@ -355,3 +355,24 @@ fn the_live_pill_keeps_one_width_so_partials_do_not_reflow_it() {
     assert_eq!(Look::Live.size(40.0), Look::Live.size(260.0));
     assert_eq!(Look::Live.size(40.0), (NOTICE_MAX_WIDTH, NOTICE_HEIGHT));
 }
+
+#[test]
+fn active_pill_labels_recording_and_finishing_and_errors_take_priority() {
+    let mut pill = Indicator::default();
+    for (phase, receiving, label) in [
+        (Phase::Recording, true, "Recording"),
+        (Phase::Processing, false, "Finishing"),
+    ] {
+        assert_eq!(
+            pill.look(0, phase, receiving, false).activity_label(),
+            Some(label)
+        );
+    }
+    assert_eq!(
+        pill.message("Microphone disconnected", 1).as_deref(),
+        Some("Microphone disconnected")
+    );
+    assert_eq!(pill.look(1, Phase::Idle, false, false), Look::Notice);
+    pill.message("Cancelled", 2);
+    assert_eq!(pill.look(2, Phase::Idle, false, false), Look::Idle);
+}
