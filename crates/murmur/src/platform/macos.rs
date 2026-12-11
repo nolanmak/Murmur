@@ -578,8 +578,18 @@ impl Pill {
         }
     }
     fn render(&mut self, look: Look, now: u64) {
+        if look != Look::Live
+            && let Some(label) = look.activity_label()
+        {
+            self.set_text(label);
+        }
         if look != self.look {
             self.look = look;
+            self.label.setLineBreakMode(if look == Look::Live {
+                NSLineBreakMode::ByTruncatingMiddle
+            } else {
+                NSLineBreakMode::ByTruncatingTail
+            });
             self.paint();
             self.content = false;
             for view in self.bars.iter().chain(&self.dots) {
@@ -610,7 +620,8 @@ impl Pill {
             Look::Listening => self.bars.iter().for_each(|bar| bar.setHidden(false)),
             Look::Starting | Look::Processing => {
                 let pitch = indicator::DOT_SIZE + indicator::DOT_GAP;
-                let left = (width - indicator::DOTS as f64 * pitch + indicator::DOT_GAP) / 2.0;
+                let left = width - indicator::NOTICE_PADDING - indicator::DOTS as f64 * pitch
+                    + indicator::DOT_GAP;
                 for (i, dot) in self.dots.iter().enumerate() {
                     let x = left + i as f64 * pitch;
                     dot.setFrame(NSRect::new(
@@ -621,17 +632,18 @@ impl Pill {
                     dot.setHidden(false);
                 }
             }
-            Look::Warning | Look::Notice | Look::Live => {
-                // The label cell insets its text by 2pt on each side.
-                let inset = indicator::NOTICE_PADDING - 2.0;
-                let line = self.label.intrinsicContentSize().height.ceil();
-                self.label.setFrame(NSRect::new(
-                    NSPoint::new(inset, ((height - line) / 2.0).round()),
-                    NSSize::new(width - 2.0 * inset, line),
-                ));
-                self.label.setHidden(false);
-            }
             _ => {}
+        }
+        if self.look.activity_label().is_some() || matches!(self.look, Look::Warning | Look::Notice)
+        {
+            // The label cell insets its text by 2pt on each side.
+            let inset = indicator::NOTICE_PADDING - 2.0;
+            let line = self.label.intrinsicContentSize().height.ceil();
+            self.label.setFrame(NSRect::new(
+                NSPoint::new(inset, ((height - line) / 2.0).round()),
+                NSSize::new(width - 2.0 * inset - self.look.animation_width(), line),
+            ));
+            self.label.setHidden(false);
         }
     }
     fn animate(&self, now: u64) {
@@ -639,8 +651,8 @@ impl Pill {
         match self.look {
             Look::Listening => {
                 let pitch = indicator::BAR_WIDTH + indicator::BAR_GAP;
-                let left =
-                    (width - indicator::BARS as f64 * pitch + indicator::BAR_GAP).round() / 2.0;
+                let left = width - indicator::NOTICE_PADDING - indicator::BARS as f64 * pitch
+                    + indicator::BAR_GAP;
                 for (i, bar) in self.bars.iter().enumerate() {
                     let bar_height = indicator::bar_height(i, now);
                     bar.setFrame(NSRect::new(
@@ -1169,6 +1181,10 @@ impl Shell {
         }
     }
     fn cancel(&mut self) {
+        if let Some(tap) = &self.tap {
+            tap._context.space.borrow_mut().suspend();
+        }
+        self.indicator.disarm();
         self.microphone_readiness.cancel();
         self.review.cancel();
         self.control.store(2, Ordering::Release);
@@ -1939,7 +1955,7 @@ impl Shell {
                 }
                 // Embedded, the process is the host's to end.
                 "quit" if !embed::embedded() => {
-                    self.control.store(2, Ordering::Release);
+                    self.unmount();
                     std::process::exit(0)
                 }
                 _ => {}
@@ -1994,7 +2010,18 @@ impl Shell {
                         text.chars().count()
                     );
                     self.last.set(text.clone());
-                    if !self.recording_remote && text.contains('\n') {
+                    let snapshot = permission_snapshot(self.permissions.ad_hoc);
+                    if let Err(grant) = snapshot.gate(Route::Local) {
+                        let recovery = if self.recording_remote {
+                            "Restore access to review for RustDesk"
+                        } else {
+                            "Use Copy Last Transcript"
+                        };
+                        self.show(&format!(
+                            "{} off. {recovery}. Use Set up permissions in the Dictation menu",
+                            grant.name()
+                        ));
+                    } else if !self.recording_remote && text.contains('\n') {
                         self.show(&self.speech_progress.stage().completion_message(
                             "Formatted text ready · choose Copy Last Transcript",
                         ));
@@ -2094,11 +2121,13 @@ impl Shell {
                 self.indicator
                     .look_live(now, self.core.phase, receiving, self.warning.is_some());
             if look == Look::Live {
+                let label = look.activity_label().unwrap_or_default();
+                let text = format!("{label} · {}", indicator::live_text(&text));
                 if self.pill.look == Look::Live {
-                    self.pill.set_live_text(&indicator::live_text(&text));
+                    self.pill.set_live_text(&text);
                 } else {
                     // Entering Live: the next render lays the label out.
-                    self.pill.set_text(&indicator::live_text(&text));
+                    self.pill.set_text(&text);
                 }
             }
         }
@@ -2695,6 +2724,12 @@ impl Items {
             Root::Bar(Menu::new())
         };
         let status = MenuItem::with_id(embed::id("status"), "Hold Control to dictate", false, None);
+        let shortcut_help = MenuItem::with_id(
+            embed::id("shortcut_help"),
+            "Space shortcuts (Spotlight, input sources) · use Control alone or Start dictation",
+            false,
+            None,
+        );
         let transcription_menu = super::macos_transcription::TranscriptionMenu::new()?;
         let language_menu = super::macos_language::LanguageMenu::new(paths.profile.clone())?;
         let vocabulary_menu = super::macos_vocabulary::VocabularyMenu::new(paths.profile)?;
@@ -2712,6 +2747,7 @@ impl Items {
         let restore = item("remote_restore", "Restore previous clipboard…");
         let local_restore = item("local_restore", "Restore clipboard from local paste…");
         root.append(&status)?;
+        root.append(&shortcut_help)?;
         root.append(&transcription_menu.menu)?;
         root.append(&language_menu.menu)?;
         root.append(&vocabulary_menu.menu)?;
