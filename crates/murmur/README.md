@@ -1,6 +1,6 @@
 # Dictation (`crates/murmur`)
 
-Murmur's voice dictation and the `murmur` command line. **Hold Control, speak,
+Murmur's voice dictation and the `murmur` command line. **Hold Space, speak,
 release to insert. Esc cancels.** The workflow is inspired by
 [Wispr Flow](https://wisprflow.ai/features); there is no affiliation and no
 claim of feature parity.
@@ -18,7 +18,7 @@ On Linux, `murmur run` is still the standalone dictation window; see
 
 ## Status
 
-Developer build: hold-Control dictation, Deepgram and local engines with
+Developer build: hold-Space dictation, Deepgram and local engines with
 cloud-to-local fallback, bounded microphone ownership, a nonactivating
 indicator, and macOS text insertion. Language selection, vocabulary hints and
 spoken snippets have menu controls and editing forms. It is **not
@@ -35,11 +35,11 @@ at `Contents/MacOS/murmur`.
    missing Microphone, Accessibility and Input Monitoring grants one at a
    time. The idle pill and the menu's status line name what is missing, and
    **Set up permissions** opens the pane for the first one.
-2. After granting Input Monitoring, choose **Reopen Murmur** if hold-Control
+2. After granting Input Monitoring, choose **Reopen Murmur** if hold-Space
    still does not work.
-3. Hold **Control for 350 ms** to begin; a quick tap remains a normal Control
-   key, and modified Control shortcuts pass through.
-4. Click an editable field, hold Control and speak, then release. Esc or any
+3. Hold **Space for 350 ms** to begin; a quick tap remains a normal space,
+   and shortcuts such as Command-Space pass through.
+4. Click an editable field, hold Space and speak, then release. Esc or any
    other key cancels.
 5. If insertion is blocked, use **Copy Last Transcript (replaces clipboard)**
    and paste manually. After a terminal or browser paste, wait for the text
@@ -65,8 +65,8 @@ murmur doctor  # shows the credential source, never the value
 
 ## Behavior and limits
 
-- Microphone capture starts through Control or the Start dictation menu. No
-  system-audio or screen recording. Clipboard insertion temporarily retains the
+- Hold Space to start capture from the default microphone. Dictation audio
+  stays in memory. Clipboard insertion temporarily retains the
   previous clipboard in memory for restoration.
 - Deepgram nova-3, mono 16 kHz PCM, smart formatting and model-improvement opt-out.
   Audio goes directly to Deepgram under your key while dictating; its API charges apply.
@@ -116,7 +116,7 @@ A settings file from before Parakeet keeps Whisper as its local engine until you
 choose Parakeet.
 
 **Local streaming** (Nemotron 3.5 through the bundled `fotw-speechd` helper)
-shows words in the indicator while Control is held and types the final text
+shows words in the indicator while Space is held and types the final text
 about 50 ms after release. Run `murmur speech install-streaming` once, then
 choose it in the Transcription menu, run `murmur speech streaming`, or say
 "Murmur, use streaming". It falls back to the default local engine (Local Parakeet on a new install)
@@ -142,7 +142,7 @@ speech to cloud. See `docs/local-whisper.md` for deadlines and test evidence.
 
 ### Switch engines by voice
 
-Hold Control and say only a command, starting with "Murmur":
+Hold Space and say only a command, starting with "Murmur":
 
 | Say | Next dictation uses |
 |---|---|
@@ -193,9 +193,9 @@ server. Run `murmur run` from a graphical terminal. For application-menu access,
 install `packaging/murmur.desktop` into `~/.local/share/applications/` with
 `murmur` on the desktop session's `PATH`.
 
-Choose a speech provider with `murmur speech`. Click **Start**, wait for
-**Recording**, then click **Stop**. Click **Cancel** or press **Esc** in Murmur
-to discard an active recording or processing attempt. Review the result, click
+Choose a speech provider with `murmur speech`. With the Murmur window focused,
+hold **Space** to record and release it to stop. Click **Cancel** or press
+**Esc** in Murmur to discard an active attempt. Review the result, click
 **Copy transcript**, and paste into your destination. Linux uses manual copy
 and paste. The window's status updates leave focus where you put it.
 

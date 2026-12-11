@@ -21,6 +21,7 @@ fn main() {
             .all(|(_, id, text)| id != "open_at_login" && !text.contains("login")),
         "no login item is built"
     );
+    assert!(standalone.iter().all(|(_, id, _)| id != "start"));
     let shape = |lines: &[(usize, String, String)]| -> Vec<(usize, String)> {
         lines
             .iter()
@@ -57,8 +58,8 @@ fn main() {
     // Dictation must leave it there for the host, which owns that receiver,
     // and act only on what the host forwards.
     let menu = muda::Submenu::with_id(format!("{PREFIX}menu"), "Dictation", true);
-    let start = muda::MenuItem::with_id(format!("{PREFIX}start"), "Start dictation", true, None);
-    menu.append(&start).unwrap();
+    let stop = muda::MenuItem::with_id(format!("{PREFIX}stop"), "Stop dictation", true, None);
+    menu.append(&stop).unwrap();
     let (forward, forwarded) = std::sync::mpsc::channel();
     let clicks = Clicks::Forwarded(forwarded);
     {
@@ -86,9 +87,9 @@ fn main() {
     let event = muda::MenuEvent::receiver()
         .try_recv()
         .expect("the click is still there for the host");
-    assert_eq!(event.id.0, format!("{PREFIX}start"));
+    assert_eq!(event.id.0, format!("{PREFIX}stop"));
     forward.send(event.id).unwrap();
-    assert_eq!(clicks.next().as_deref(), Some("start"));
+    assert_eq!(clicks.next().as_deref(), Some("stop"));
 
     println!("embedded menu: ok ({} items)", embedded.len());
 }

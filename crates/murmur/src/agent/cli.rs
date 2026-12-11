@@ -2,7 +2,7 @@
 use super::{audiobook, doc_text, mcp, speech, synth};
 use std::io::Read;
 
-pub const USAGE: &str = "speak   [--speed 0.75..2] [--text TEXT] (or pipe text) reads text aloud\nmcp     Serve speak, stop_speaking, audiobook, current_time and session_history to Codex/Claude over stdio\naudiobook DOC [-o PATH]  renders a .txt/.md/.html/.rtf/.docx document to one .m4a (default ~/Downloads)\nagent   voice status|system|deepgram [MODEL]|speed N   the voice agents speak with\n\nHold Control+Option to dictate a message the agent should answer aloud.";
+pub const USAGE: &str = "speak   [--speed 0.75..2] [--text TEXT] (or pipe text) reads text aloud\nmcp     Serve speak, stop_speaking, audiobook, current_time and session_history to Codex/Claude over stdio\naudiobook DOC [-o PATH]  renders a .txt/.md/.html/.rtf/.docx document to one .m4a (default ~/Downloads)\nagent   voice status|system|deepgram [MODEL]|speed N   the voice agents speak with\n\nHold Option-Space to dictate a message the agent should answer aloud.";
 
 pub fn main(command: &str, args: &[String]) -> Result<(), String> {
     match command {

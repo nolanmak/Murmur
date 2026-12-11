@@ -79,7 +79,8 @@ def button(label, action):
     return widget
 
 
-start = button("Start", lambda *_: send("start"))
+start = Gtk.Label(label="Hold Space to dictate")
+controls.add(start)
 stop = button("Stop", lambda *_: send("stop"))
 cancel = button("Cancel", lambda *_: send("cancel"))
 
@@ -98,14 +99,69 @@ def copy_transcript(*_):
 copy = button("Copy transcript", copy_transcript)
 
 
+space_held = False
+space_timer = 0
+space_recording = False
+
+
+def begin_space_recording():
+    global space_timer, space_recording
+    space_timer = 0
+    space_recording = start.get_sensitive()
+    if space_recording:
+        send("start")
+    return GLib.SOURCE_REMOVE
+
+
+def end_space_recording(command):
+    global space_timer, space_recording
+    if space_timer:
+        GLib.source_remove(space_timer)
+        space_timer = 0
+    if space_recording:
+        space_recording = False
+        send(command)
+
+
 def key_pressed(_, event):
-    if event.keyval == Gdk.KEY_Escape and cancel.get_sensitive():
-        send("cancel")
+    global space_held, space_timer
+    if event.keyval == Gdk.KEY_space:
+        if space_held:
+            return True
+        modifiers = Gtk.accelerator_get_default_mod_mask()
+        if event.state & modifiers or not start.get_sensitive():
+            return False
+        space_held = True
+        space_timer = GLib.timeout_add(350, begin_space_recording)
+        return True
+    if event.keyval == Gdk.KEY_Escape and (space_held or cancel.get_sensitive()):
+        if space_timer or space_recording:
+            end_space_recording("cancel")
+        else:
+            send("cancel")
         return True
     return False
 
 
+def key_released(_, event):
+    global space_held
+    if event.keyval == Gdk.KEY_space and space_held:
+        space_held = False
+        end_space_recording("stop")
+        return True
+    return False
+
+
+def focus_lost(*_):
+    global space_held
+    space_held = False
+    end_space_recording("cancel")
+    return False
+
+
 window.connect("key-press-event", key_pressed)
+window.connect("key-release-event", key_released)
+window.connect("focus-out-event", focus_lost)
 
 
 def render(view):

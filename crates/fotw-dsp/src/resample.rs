@@ -121,6 +121,20 @@ impl Resampler16k {
         self.channels
     }
 
+    /// Filter delay in output frames per channel.
+    pub fn output_delay(&self) -> usize {
+        self.inner.output_delay()
+    }
+
+    /// Flush the final input block and delayed output using zero padding.
+    /// Callers should trim the result to the duration of real input.
+    pub fn drain(&mut self) -> Result<Vec<f32>, ResampleError> {
+        let delay_input_frames =
+            (self.output_delay() * self.input_rate as usize).div_ceil(TARGET_RATE as usize);
+        let padding_frames = self.inner.input_frames_max() + delay_input_frames;
+        self.process_all(&vec![0.0; padding_frames * usize::from(self.channels)])
+    }
+
     /// Resample an entire interleaved buffer, returning interleaved output.
     ///
     /// Each complete input block produces output in this call. Incomplete

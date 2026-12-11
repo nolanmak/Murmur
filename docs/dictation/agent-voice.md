@@ -8,14 +8,12 @@ Keychain credentials and Offline-all policy do that work.
 
 ## How it works
 
-- **Control** is Murmur's dictation key, unchanged: hold, speak, release,
-  and the text is typed into the focused field.
-- **Control+Option** is the same dictation into the same focused field (your
+- Hold **Space**, speak, then release to type into the focused field.
+- **Option-Space** is the same dictation into the same focused field (your
   agent's terminal), with a short note appended:
   `(Answer aloud with the speak tool.)`. The agent then answers by calling
   the `speak` tool, so you hear the reply in the session you are in, with all
-  of its context. Hold the two keys together, or press Option while holding
-  Control. Control+Option with another key stays a shortcut.
+  of its context. Hold Option before pressing Space.
 - **`murmur mcp`** gives agents the tools Agentflow published: `speak`,
   `current_time` and `session_history`, plus `stop_speaking` and
   `audiobook` (nolanmak/murmur-deprecated#123).
@@ -58,7 +56,7 @@ holds about 24 hours of audio; longer documents must be split.
 
 | Agentflow | Murmur |
 |---|---|
-| Browser microphone + turn detection | Hold Control (or Control+Option) |
+| Browser microphone + turn detection | Hold Space (or Option-Space) |
 | `speech.ts` transcribe (Deepgram/OpenAI/ElevenLabs/9router) | Murmur's engines: Parakeet, streaming, Whisper, Deepgram, fallback |
 | `speech.ts` synthesize + `afplay` | `agent::speech`: Deepgram Aura or the offline macOS voice |
 | Keychain key store | Murmur's Deepgram credential (`config.rs`) |
@@ -67,8 +65,7 @@ holds about 24 hours of audio; longer documents must be split.
 
 ## Boundaries
 
-- Control dictation is never redirected; the note is added only when Option
-  is part of the hold.
+- Option-Space adds the note and inserts the text into the focused field.
 - Speech keys stay where Murmur keeps them; no key is printed, logged or sent
   to an agent. Offline-all forces the macOS voice: no text leaves the Mac.
 - Native histories are read only for `session_history`: by UUID, bounded to
