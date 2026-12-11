@@ -5,6 +5,9 @@ mod microphone;
 use capabilities::{DisplayProbe, Probe, Probes, Session, StartupError, detect};
 
 use crate::capture::{self, InputPreparation, MicrophoneStartup};
+use crate::cleanup::Privacy;
+use crate::cleanup_config::{NetworkPolicy, Settings as CleanupSettings};
+use crate::cleanup_http::Service as CleanupService;
 use crate::core::{CompletionEffect, Dictation, Phase};
 use crate::vocabulary::ProfileFile as _;
 use std::io::{BufRead, BufReader, Write};
@@ -34,6 +37,7 @@ struct View<'a> {
 struct Desktop {
     dictation: Dictation,
     microphone: MicrophoneStartup,
+    cleanup: CleanupService,
     attempt: Option<Attempt>,
     outcome: Option<(&'static str, String)>,
     transcript: String,
@@ -66,6 +70,7 @@ impl Desktop {
         let control = Arc::new(AtomicU8::new(0));
         let receiving = Arc::new(AtomicBool::new(false));
         let startup = self.microphone.clone();
+        let cleanup = self.cleanup.clone();
         let worker_control = control.clone();
         let worker_receiving = receiving.clone();
         let (send, result) = mpsc::sync_channel(1);
@@ -73,7 +78,7 @@ impl Desktop {
             .name("murmur-dictation".into())
             .spawn(move || {
                 let result = crate::core::contain_worker(|| {
-                    dictate(worker_control, worker_receiving, startup)
+                    dictate(worker_control, worker_receiving, startup, cleanup)
                 });
                 let _ = send.send(result);
             });
@@ -241,11 +246,16 @@ fn dictate(
     control: Arc<AtomicU8>,
     receiving: Arc<AtomicBool>,
     startup: MicrophoneStartup,
+    cleanup: CleanupService,
 ) -> Result<String, String> {
     let settings = crate::speech::Selection::load(crate::speech::Settings::path());
-    let offline =
-        crate::cleanup_config::NetworkPolicy::load(&crate::cleanup_config::NetworkPolicy::path()?)?
-            .offline_all;
+    let offline = NetworkPolicy::load(&NetworkPolicy::path()?)?.offline_all;
+    let privacy = if offline {
+        Privacy::OfflineAll
+    } else {
+        Privacy::Configured
+    };
+    let cleanup_settings = CleanupSettings::path().and_then(|path| CleanupSettings::load(&path));
     let profile = crate::vocabulary::Profile::load(&crate::vocabulary::Profile::path()?)?;
     let provider = settings
         .capture_provider_with_privacy(offline, crate::config::load)
@@ -254,16 +264,30 @@ fn dictate(
                 "{error}\nConfigure speech with murmur speech, or select an installed local engine."
             )
         })?;
-    capture::block_on_detached(capture::run_provider_with_preparation(
-        InputPreparation::new(microphone::Microphone::prepare),
-        provider,
-        control,
-        receiving,
-        crate::fallback::Progress::default(),
-        startup,
-        fotw_audio::device_change::DeviceChangeSignal::new(),
-        profile,
-    ))?
+    capture::block_on_detached(async {
+        let raw = capture::run_provider_raw_with_preparation(
+            InputPreparation::new(microphone::Microphone::prepare),
+            provider,
+            control.clone(),
+            receiving,
+            crate::fallback::Progress::default(),
+            startup,
+            fotw_audio::device_change::DeviceChangeSignal::new(),
+            profile.clone(),
+        )
+        .await?;
+        let outcome = cleanup
+            .run(
+                &raw,
+                &profile,
+                cleanup_settings.as_ref().map_err(String::as_str),
+                privacy,
+                control,
+                crate::config::load_named,
+            )
+            .await?;
+        Ok(outcome.text)
+    })?
 }
 
 fn startup_capabilities(

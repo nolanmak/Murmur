@@ -31,6 +31,8 @@ async fn main() -> Result<(), String> {
         serde_json::from_str(include_str!("../tests/fixtures/cleanup/v1.json"))
             .map_err(|_| "Invalid corpus")?;
     let mut passed = 0;
+    let mut raw_matches = 0;
+    let mut delivered_matches = 0;
     let mut fallback = 0;
     let mut evaluated = 0;
     let started = std::time::Instant::now();
@@ -64,8 +66,13 @@ async fn main() -> Result<(), String> {
             apply_plan(raw, language, &plan)
         };
         evaluated += usize::from(provider_evaluated);
+        let golden_delivery = expected.unwrap_or(raw);
+        let raw_match = raw == golden_delivery;
+        let delivered_match = actual.as_deref().unwrap_or(raw) == golden_delivery;
+        raw_matches += usize::from(raw_match);
+        delivered_matches += usize::from(delivered_match);
         let matches = if live {
-            provider_evaluated && actual.as_deref() == Some(expected.unwrap_or(raw))
+            provider_evaluated && delivered_match
         } else {
             actual.as_deref() == expected
         };
@@ -73,12 +80,12 @@ async fn main() -> Result<(), String> {
         fallback += usize::from(actual.as_deref().is_none_or(|s| s == raw));
         println!(
             "{}",
-            serde_json::json!({"case":case["name"],"golden_match":matches,"raw_or_rejected":actual.as_deref().is_none_or(|s|s==raw),"elapsed_us":began.elapsed().as_micros(),"provider_evaluated":provider_evaluated,"inconclusive":live && !provider_evaluated})
+            serde_json::json!({"case":case["name"],"golden_match":matches,"raw_baseline_match":raw_match,"delivered_match":delivered_match,"raw_or_rejected":actual.as_deref().is_none_or(|s|s==raw),"elapsed_us":began.elapsed().as_micros(),"provider_evaluated":provider_evaluated,"inconclusive":live && !provider_evaluated})
         );
     }
     println!(
         "{}",
-        serde_json::json!({"corpus_version":1,"cases":cases.len(),"golden_matches":passed,"raw_or_rejected":fallback,"elapsed_us":started.elapsed().as_micros(),"provider_evaluated":evaluated > 0,"provider_evaluated_cases":evaluated,"inconclusive_cases":if live {cases.len()-evaluated} else {0},"semantic_quality_proven":false})
+        serde_json::json!({"corpus_version":1,"cases":cases.len(),"golden_matches":passed,"raw_baseline_matches":raw_matches,"delivered_matches":delivered_matches,"raw_or_rejected":fallback,"elapsed_us":started.elapsed().as_micros(),"provider_evaluated":evaluated > 0,"provider_evaluated_cases":evaluated,"inconclusive_cases":if live {cases.len()-evaluated} else {0},"semantic_quality_proven":false})
     );
     if live && evaluated == 0 {
         return Err("Provider evaluation inconclusive: no model result obtained".into());

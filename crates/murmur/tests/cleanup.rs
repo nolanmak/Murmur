@@ -199,3 +199,41 @@ fn formatted_lists_remain_available_locally_and_cannot_relax_remote_paste_policy
     assert_eq!(remote.text, raw);
     assert_eq!(remote.disposition, Disposition::Fallback);
 }
+
+#[tokio::test(start_paused = true)]
+async fn provider_result_ready_after_deadline_still_returns_raw() {
+    struct Late;
+    impl Adapter for Late {
+        fn propose<'a>(
+            &'a self,
+            _: Request<'a>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Plan, String>> + Send + 'a>>
+        {
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                Ok(Plan {
+                    version: 1,
+                    remove: vec![0],
+                    breaks: vec![],
+                })
+            })
+        }
+    }
+    let raw = "um keep invoice 42";
+    let request = process(
+        raw,
+        "en",
+        true,
+        Privacy::Configured,
+        Arc::new(AtomicU8::new(1)),
+        Duration::from_millis(10),
+        &Late,
+    );
+    tokio::pin!(request);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(std::future::Future::poll(request.as_mut(), &mut context).is_pending());
+    tokio::time::advance(Duration::from_millis(25)).await;
+    let result = request.await.unwrap();
+    assert_eq!(result.text, raw);
+    assert_eq!(result.disposition, Disposition::Fallback);
+}
