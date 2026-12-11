@@ -1,20 +1,4 @@
 //! Native implementations must retain and compare the actual AX element too.
-pub fn native_paste_surface(bundle: &str, role: &str, subrole: &str) -> bool {
-    // A successful AXSelectedText write does not prove the editor consumed it.
-    // Use the app's normal paste handling for every recognized text input.
-    text_role(role, subrole) || terminal_surface(bundle, role, subrole)
-}
-
-pub fn terminal_surface(bundle: &str, role: &str, subrole: &str) -> bool {
-    matches!(
-        bundle,
-        "com.apple.Terminal" | "com.googlecode.iterm2" | "com.mitchellh.ghostty"
-    ) && matches!(
-        role,
-        "AXTextArea" | "AXTextField" | "AXGroup" | "AXScrollArea"
-    ) && !subrole.contains("Secure")
-        && !subrole.contains("Password")
-}
 pub fn text_role(role: &str, subrole: &str) -> bool {
     matches!(role, "AXTextField" | "AXTextArea" | "AXComboBox")
         && !subrole.contains("Secure")
@@ -139,4 +123,29 @@ pub fn initialized_focus<A, T>(
         initialize_accessibility(app, request);
     }
     system_focus().or_else(|| app.and_then(app_focus))
+}
+
+/// Recheck the original target and write through the platform adapter.
+pub fn insert_original<T>(
+    original: &T,
+    target: impl Fn(&T) -> &Target,
+    current: impl FnOnce() -> Option<T>,
+    same_identity: impl FnOnce(&T, &T) -> bool,
+    write: impl FnOnce(&T, &str) -> Result<(), crate::local_delivery::Failure>,
+    text: &str,
+) -> Result<(), crate::local_delivery::Failure> {
+    use crate::local_delivery::Failure;
+    let now = current().ok_or(Failure::TargetChanged)?;
+    let before = target(original);
+    let after = target(&now);
+    if before.secure || after.secure {
+        return Err(Failure::SecureTarget);
+    }
+    if !before.editable || !after.editable {
+        return Err(Failure::UnsupportedTarget);
+    }
+    if !allowed(before, after, text) || !same_identity(original, &now) {
+        return Err(Failure::TargetChanged);
+    }
+    write(original, text)
 }

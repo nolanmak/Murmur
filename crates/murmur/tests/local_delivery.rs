@@ -10,6 +10,7 @@ fn every_delivery_failure_has_an_actionable_bounded_message() {
         Failure::ClipboardWriteFailed,
         Failure::PendingRestore,
         Failure::PasteDispatchFailed,
+        Failure::AccessibilityWriteFailed,
     ] {
         let message = failure.message();
         assert!(message.len() < 110);
@@ -17,8 +18,8 @@ fn every_delivery_failure_has_an_actionable_bounded_message() {
         assert!(!message.contains("Text inserted"));
     }
     assert_eq!(
-        Outcome::PasteSent.message(),
-        "Paste sent · verify text in target"
+        Outcome::AccessibilityWriteAccepted.message(),
+        "Text sent · verify text in target"
     );
 }
 #[test]
@@ -91,6 +92,7 @@ fn delivery_recovery_accounts_for_transcript_availability_and_clipboard_restore(
         (Failure::ClipboardChanged, "clipboard changed"),
         (Failure::ClipboardWriteFailed, "clipboard write failed"),
         (Failure::PasteDispatchFailed, "paste not sent"),
+        (Failure::AccessibilityWriteFailed, "text write failed"),
         (
             Failure::UnsupportedClipboard,
             "clipboard format unsupported",

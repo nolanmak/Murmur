@@ -1,12 +1,12 @@
 //! Local insertion outcomes. Messages contain no clipboard or transcript data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    PasteSent,
+    AccessibilityWriteAccepted,
 }
 impl Outcome {
     pub fn message(self) -> &'static str {
         match self {
-            Self::PasteSent => "Paste sent · verify text in target",
+            Self::AccessibilityWriteAccepted => "Text sent · verify text in target",
         }
     }
 }
@@ -22,6 +22,7 @@ pub enum Failure {
     ClipboardWriteFailed,
     PendingRestore,
     PasteDispatchFailed,
+    AccessibilityWriteFailed,
 }
 impl Failure {
     pub fn message(self) -> &'static str {
@@ -62,6 +63,7 @@ impl Failure {
                 "Transcript ready · Restore previous clipboard before copying or pasting"
             }
             Self::PasteDispatchFailed => recovery!("paste not sent"),
+            Self::AccessibilityWriteFailed => recovery!("text write failed"),
         }
     }
 }

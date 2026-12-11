@@ -1,99 +1,22 @@
 use murmur::insertion::{Target, allowed};
 #[test]
-fn messages_composer_uses_paste_even_when_ax_write_reports_success() {
-    use murmur::insertion::native_paste_surface;
-    for role in ["AXTextField", "AXTextArea"] {
-        assert!(native_paste_surface("com.apple.MobileSMS", role, ""));
-    }
-    for role in ["AXButton", "AXGroup", "AXStaticText", "AXSecureTextField"] {
-        assert!(!native_paste_surface("com.apple.MobileSMS", role, ""));
-    }
-    assert!(!native_paste_surface(
-        "com.apple.MobileSMS",
-        "AXTextField",
-        "AXSecureTextField"
-    ));
-    assert!(!native_paste_surface(
-        "com.apple.MobileSMS",
-        "AXTextField",
-        "AXPasswordField"
-    ));
-    assert!(native_paste_surface("com.apple.Notes", "AXTextField", ""));
-    assert!(native_paste_surface("com.google.Chrome", "AXTextArea", ""));
-    assert!(native_paste_surface("com.apple.Terminal", "AXTextArea", ""));
-}
-#[test]
-fn any_app_text_input_uses_paste_without_a_bundle_allowlist() {
-    use murmur::insertion::native_paste_surface;
-    for bundle in [
-        "net.whatsapp.WhatsApp",
-        "com.tinyspeck.slackmacgap",
-        "com.hnc.Discord",
-        "com.apple.Notes",
-        "com.apple.MobileSMS",
-        "com.google.Chrome",
-        "com.example.unknown",
-        "",
-    ] {
-        for role in ["AXTextField", "AXTextArea", "AXComboBox"] {
-            assert!(native_paste_surface(bundle, role, ""), "{bundle} {role}");
-            for subrole in ["AXSecureTextField", "AXPasswordField"] {
-                assert!(!native_paste_surface(bundle, role, subrole));
-            }
-        }
-        for role in [
-            "AXButton",
-            "AXGroup",
-            "AXWebArea",
-            "AXStaticText",
-            "AXSecureTextField",
-        ] {
-            assert!(!native_paste_surface(bundle, role, ""));
+fn only_text_roles_without_secure_markers_are_eligible() {
+    use murmur::insertion::text_role;
+    for role in ["AXTextField", "AXTextArea", "AXComboBox"] {
+        assert!(text_role(role, ""));
+        for subrole in ["AXSecureTextField", "AXPasswordField"] {
+            assert!(!text_role(role, subrole));
         }
     }
-}
-
-#[test]
-fn browser_editors_and_address_bars_use_native_paste() {
-    use murmur::insertion::native_paste_surface as browser_surface;
-    assert!(browser_surface("com.google.Chrome", "AXComboBox", ""));
-    assert!(browser_surface("com.apple.Safari", "AXTextArea", ""));
-    assert!(browser_surface("org.mozilla.firefox", "AXTextField", ""));
-    assert!(!browser_surface("com.google.Chrome", "AXButton", ""));
-    assert!(!browser_surface(
-        "com.google.Chrome",
-        "AXTextField",
-        "AXSecureTextField"
-    ));
-    assert!(browser_surface("com.example.app", "AXComboBox", ""));
-}
-#[test]
-fn terminal_surfaces_use_paste_instead_of_direct_ax_writes() {
-    use murmur::insertion::native_paste_surface;
-    assert!(native_paste_surface("com.apple.Terminal", "AXTextArea", ""));
-    assert!(native_paste_surface("com.mitchellh.ghostty", "AXGroup", ""));
-    assert!(native_paste_surface(
-        "com.googlecode.iterm2",
+    for role in [
+        "AXButton",
+        "AXGroup",
         "AXScrollArea",
-        ""
-    ));
-    assert!(!native_paste_surface("com.example.app", "AXGroup", ""));
-    assert!(!native_paste_surface("com.apple.Terminal", "AXButton", ""));
-    assert!(!native_paste_surface(
-        "com.apple.Terminal",
-        "AXTextField",
-        "AXSecureTextField"
-    ));
-}
-#[test]
-fn web_text_fields_do_not_need_direct_ax_write_support() {
-    assert!(murmur::insertion::text_role("AXTextArea", ""));
-    assert!(murmur::insertion::text_role("AXTextField", ""));
-    assert!(!murmur::insertion::text_role(
-        "AXTextField",
-        "AXSecureTextField"
-    ));
-    assert!(!murmur::insertion::text_role("AXButton", ""));
+        "AXStaticText",
+        "AXSecureTextField",
+    ] {
+        assert!(!text_role(role, ""));
+    }
 }
 fn target() -> Target {
     Target {
@@ -324,4 +247,102 @@ fn slow_accessibility_probes_consume_the_focus_budget() {
     );
     assert_eq!(calls.get(), 2);
     assert_eq!(slept.get(), Duration::from_millis(50));
+}
+
+mod direct {
+    use murmur::core::{CompletionEffect, Dictation};
+    use murmur::insertion::{Target, insert_original};
+    use murmur::local_delivery::Failure;
+
+    fn field() -> Target {
+        Target {
+            pid: 7,
+            element: 1,
+            secure: false,
+            editable: true,
+        }
+    }
+
+    #[test]
+    fn blocked_targets_never_reach_the_writer() {
+        let original = field();
+        for (current, same, expected) in [
+            (None, true, Failure::TargetChanged),
+            (
+                Some(Target { pid: 8, ..field() }),
+                true,
+                Failure::TargetChanged,
+            ),
+            (
+                Some(Target {
+                    element: 2,
+                    ..field()
+                }),
+                true,
+                Failure::TargetChanged,
+            ),
+            (Some(field()), false, Failure::TargetChanged),
+            (
+                Some(Target {
+                    secure: true,
+                    ..field()
+                }),
+                true,
+                Failure::SecureTarget,
+            ),
+            (
+                Some(Target {
+                    editable: false,
+                    ..field()
+                }),
+                true,
+                Failure::UnsupportedTarget,
+            ),
+        ] {
+            assert_eq!(
+                insert_original(
+                    &original,
+                    |t| t,
+                    || current,
+                    |_, _| same,
+                    |_, _| panic!("blocked target reached writer"),
+                    "Café 👋"
+                ),
+                Err(expected),
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_accepted_completion_writes_unicode_to_the_original_field() {
+        let mut core = Dictation::default();
+        let mut writes = Vec::new();
+        assert!(core.start_manual());
+        let cancelled = core.generation();
+        assert!(core.stop());
+        assert!(core.cancel());
+        assert!(core.start_manual());
+        let live = core.generation();
+        assert!(core.stop());
+        for (generation, result) in [(cancelled, "stale"), (live, "Café 👋"), (live, "duplicate")]
+        {
+            if let Some(CompletionEffect::Transcript(text)) =
+                core.complete(generation, Ok(result.into()))
+            {
+                insert_original(
+                    &field(),
+                    |t| t,
+                    || Some(field()),
+                    |_, _| true,
+                    |target, text| {
+                        writes.push((target.pid, target.element, text.to_owned()));
+                        Ok(())
+                    },
+                    &text,
+                )
+                .unwrap();
+            }
+        }
+        assert_eq!(writes, [(7, 1, "Café 👋".to_owned())]);
+    }
 }
