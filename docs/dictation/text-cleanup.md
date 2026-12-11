@@ -9,7 +9,8 @@ policy. A loopback proxy can forward text to a hosted model.
 
 ## Configure and opt in
 
-Use the app bundle's `Contents/MacOS/murmur` executable or your developer binary:
+Use the app bundle's `Contents/MacOS/murmur` executable, the Linux binary, or
+your developer binary:
 
 ```sh
 murmur cleanup configure https://provider.example/v1/chat/completions YOUR_MODEL MURMUR_CLEANUP_API_KEY
@@ -25,7 +26,8 @@ Supply a **variable name**, never a key value, to the CLI. Cleanup has no Keycha
 fallback. Configuring a destination leaves cleanup off; enabling it is a separate
 choice. The Text cleanup menu displays the model/destination and toggles the
 reviewed configuration. If another process changes it, review the refreshed menu
-before enabling. A missing key keeps raw text; it never opens an authentication
+before enabling. On Linux the CLI configures cleanup for the desktop review and
+copy flow. A missing key keeps raw text; it never opens an authentication
 prompt or changes ASR settings.
 
 Settings are separate credential-free `cleanup.json` and `network-policy.json`
@@ -48,11 +50,10 @@ murmur privacy offline-all
 murmur privacy configured
 ```
 
-Offline-all uses the configured local Whisper endpoint without resolving a cloud
-speech key, and bypasses cleanup entirely, including loopback proxies. Install and
-start the trusted local Whisper runtime first. Restoring configured providers does
-not enable cleanup unless you already opted in. Native settings are disabled during
-dictation; CLI changes apply to the next attempt. Cancel an active attempt before
+Offline-all uses the configured local speech engine for capture and bypasses
+cleanup entirely, including loopback proxies. Set up the local engine before
+selecting this policy. Restoring configured providers restores any prior cleanup
+opt-in. CLI changes apply to the next attempt. Cancel an active attempt before
 changing its network policy.
 
 ## Editing and delivery
@@ -64,9 +65,13 @@ list/paragraph breaks. Arbitrary clause deletion, reordering, generated words,
 negation deletion, unsupported languages for deletion, quotations and literal
 material fall back to raw text. Empty/invalid plans, refusals, tool calls,
 truncated/oversized responses, network errors and deadlines retain raw text.
+The editor keeps existing indentation, line breaks and unusual spacing by
+rejecting edits that would normalize them. Sentence-ending punctuation blocks
+a proposed correction across a sentence boundary.
 Locally configured recognition hints are protected from deletion without being
 sent to the cleanup provider. Corrections and punctuation outside these
-conservative rules remain unchanged.
+conservative rules remain unchanged. Unquoted words that resemble fillers and
+ambiguous correction cues still require review of the delivered text.
 
 Exact deliberate snippet cues expand locally and bypass cleanup. Microphone Stop
 and cleanup must succeed before optional text processing. Escape/cancellation,
@@ -86,12 +91,41 @@ cargo run --locked --example cleanup_eval
 
 For a separately opted-in provider, an explicit `--provider` run evaluates that
 configured model on the same synthetic corpus. It reports golden matches, raw
-fallbacks and elapsed time without logging transcript content. The agent did not
-run provider mode. Passing the deterministic validator is not proof of general
-semantic fidelity or real-model quality; a provider that returns unchanged text
-can be faithful while offering no cleanup utility. Real-model meaning preservation
-and total release-to-paste latency remain unverified release gates in issue nolanmak/murmur-deprecated#8.
+fallbacks and cleanup-stage elapsed time without logging transcript content.
+`raw_baseline_matches` scores the unchanged transcript against the same expected
+delivery as `delivered_matches`. Provider availability is reported separately,
+so a safe fallback can match the expected delivery without counting as model
+evidence. Exact golden matches measure these fixtures only. Real-model meaning
+preservation and total release-to-paste latency remain open release gates.
 Cleanup stays off by default.
+
+| Requirement | Automated evidence |
+| --- | --- |
+| Independent opt-in, explicit destination, Offline-all and local snippets | [Settings and privacy tests](../../crates/murmur/tests/cleanup_http.rs) and [fake adapter tests](../../crates/murmur/tests/cleanup.rs) |
+| Fillers, corrections, list formatting and adversarial dictation | [Version 1 corpus](../../crates/murmur/tests/fixtures/cleanup/v1.json) and [corpus report](../../crates/murmur/examples/cleanup_eval.rs) |
+| Raw fallback, bounded preparation and utterance-only requests | [Fake timeout and failure tests](../../crates/murmur/tests/cleanup.rs), [preparation ownership tests](../../crates/murmur/tests/cleanup_ownership.rs) and [synthetic HTTP tests](../../crates/murmur/tests/cleanup_transport.rs) |
+| Escape, changed field and newer attempt | [Cancellation and completion tests](../../crates/murmur/tests/cleanup_completion.rs) and [Linux desktop review tests](../../crates/murmur/src/platform/linux.rs) |
+
+The red run of `cargo test --offline --locked -p murmur --test cleanup` showed
+that a late response could remove a filler after the deadline and an edit could
+flatten a technical transcript. The same tests pass with an absolute deadline
+and conservative layout validation. The corpus also covers an apology in the next
+sentence, where deleting the preceding name would change the message.
+The offline validator matched all 18 expected deliveries. The unchanged
+baseline matched 14 of 18.
+
+For native acceptance, use the same synthetic recordings and ASR configuration
+with cleanup off and on. Record release-to-winning-ASR-text, cleanup-stage
+duration and release-to-field insertion separately. On Linux record
+release-to-review and time to the manual paste separately. Compare field text
+to the expected output and unchanged baseline, reviewing names, numbers,
+negation and technical tokens. Repeat with a missing model or unavailable
+network, Escape during cleanup, a focus change and a new attempt. Verify raw
+fallback, no stale insertion, and no hosted requests with Offline-all enabled.
+Record cold and warm sample counts and median and p95 latencies before
+considering a default change. Native microphone, clipboard, focus, IME,
+RustDesk and real-provider results remain unverified here. Local cleanup is
+future adapter work.
 
 Actual tests first exposed calls while disabled/offline, unbounded waiting,
 late-success cancellation, missing edit validation, credential access under
