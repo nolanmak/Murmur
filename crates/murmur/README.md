@@ -42,8 +42,7 @@ at `Contents/MacOS/murmur`.
 4. Click an editable field, hold Control and speak, then release. Esc or any
    other key cancels.
 5. If insertion is blocked, use **Copy Last Transcript (replaces clipboard)**
-   and paste manually. After a terminal or browser paste, wait for the text
-   to appear, then choose **Restore clipboard from local paste…**.
+   and paste manually.
 
 ## Credentials
 
@@ -66,16 +65,16 @@ murmur doctor  # shows the credential source, never the value
 ## Behavior and limits
 
 - Microphone capture starts through Control or the Start dictation menu. No
-  system-audio or screen recording. Clipboard insertion temporarily retains the
-  previous clipboard in memory for restoration.
+  system-audio or screen recording.
 - Deepgram nova-3, mono 16 kHz PCM, smart formatting and model-improvement opt-out.
   Audio goes directly to Deepgram under your key while dictating; its API charges apply.
 - 120-second session limit; bounded audio queue, capture watchdog and network deadlines.
 - Audio/transcripts stay in memory. Nothing is written to a history database or log.
-  Manual Copy Last Transcript changes the clipboard only when selected. Local
-  insertion also uses a temporary clipboard item until explicit restore.
+  Local automatic insertion leaves the clipboard alone. Selecting **Copy Last
+  Transcript** replaces the clipboard.
 - Focus, field identity, secure-field status and editability are checked before local insertion.
-  Local insertion uses a native paste shortcut for recognized text inputs in any app.
+  Local insertion writes through Accessibility when the original field exposes
+  writable selected text. Signed-app compatibility checks are pending.
   Multiline/control-character output requires manual copying; no Enter key is synthesized.
 - Changing apps or fields blocks automatic insertion. Cancelling invalidates late results.
 - Optional Deepgram-to-local fallback is explicit; Local Whisper never falls back to cloud. LLM cleanup is separately opt-in; Offline-all selects local speech and disables cleanup. No screen context, analytics or vendor relay.
@@ -90,7 +89,7 @@ murmur doctor  # shows the credential source, never the value
 See [architecture](../../docs/dictation/ARCHITECTURE.md), [provenance](../../docs/dictation/PROVENANCE.md),
 [QA](../../docs/dictation/QA.md) and [contributing](../../docs/dictation/CONTRIBUTING.md).
 
-Local macOS paste behavior and recovery are documented in [local paste](../../docs/dictation/local-paste.md).
+See the [local macOS insertion and recovery checks](../../docs/dictation/local-paste.md).
 
 ## License
 

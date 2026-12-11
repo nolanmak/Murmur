@@ -6,10 +6,9 @@ use crate::{
     core::{CompletionEffect, Dictation, Phase},
     indicator::{self, Indicator, Look},
     insertion::{
-        Preflight, Probe, Target, allowed, initialize_accessibility, initialized_focus, preflight,
-        same_window, settle_focus,
+        Preflight, Probe, Target, initialize_accessibility, initialized_focus, insert_original,
+        preflight, text_role,
     },
-    local_clipboard::Lease as LocalLease,
     local_delivery::{Failure as DeliveryFailure, Outcome as DeliveryOutcome},
     permissions::{self, Access, Grant, Onboarding, Request, Route, Snapshot},
     platform::macos_local_clipboard::MacLocalBoard,
@@ -47,6 +46,7 @@ unsafe extern "C" {
     fn AXUIElementCreateApplication(pid: i32) -> CF;
     fn AXUIElementCopyAttributeValue(element: CF, attribute: CF, value: *mut CF) -> i32;
     fn AXUIElementSetAttributeValue(element: CF, attribute: CF, value: CF) -> i32;
+    fn AXUIElementIsAttributeSettable(element: CF, attribute: CF, settable: *mut u8) -> i32;
     fn AXUIElementGetPid(element: CF, pid: *mut i32) -> i32;
     fn CGEventTapCreate(
         tap: u32,
@@ -63,9 +63,10 @@ unsafe extern "C" {
     fn CGRequestListenEventAccess() -> bool;
     fn AXIsProcessTrustedWithOptions(options: CF) -> bool;
     static kAXTrustedCheckOptionPrompt: CF;
-    fn CGEventCreateKeyboardEvent(source: CF, key: u16, down: bool) -> CF;
-    fn CGEventSetFlags(event: CF, flags: u64);
-    fn CGEventPost(tap: u32, event: CF);
+}
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn IsSecureEventInputEnabled() -> u8;
 }
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
@@ -73,6 +74,8 @@ unsafe extern "C" {
     static kCFBooleanTrue: CF;
     fn CFEqual(a: CF, b: CF) -> bool;
     fn CFHash(value: CF) -> usize;
+    fn CFGetTypeID(value: CF) -> usize;
+    fn CFStringGetTypeID() -> usize;
     fn CFStringCreateWithCString(allocator: CF, text: *const c_char, encoding: u32) -> CF;
     fn CFStringGetCString(value: CF, buffer: *mut c_char, size: isize, encoding: u32) -> bool;
     fn CFMachPortCreateRunLoopSource(allocator: CF, port: CF, order: isize) -> CF;
@@ -118,20 +121,29 @@ fn request_accessibility(app: &Owned, name: &str) {
     unsafe { AXUIElementSetAttributeValue(app.0, key.0, kCFBooleanTrue) };
 }
 fn attribute(element: CF, name: &str) -> Option<Owned> {
+    read_attribute(element, name).ok().flatten()
+}
+fn read_attribute(element: CF, name: &str) -> Result<Option<Owned>, i32> {
+    const AX_ATTRIBUTE_UNSUPPORTED: i32 = -25205;
+    const AX_NO_VALUE: i32 = -25212;
     let mut out = ptr::null();
     let key = cfstr(name);
-    let code = unsafe { AXUIElementCopyAttributeValue(element, key.0, &mut out) };
-    (code == 0 && !out.is_null()).then(|| Owned(out))
+    match unsafe { AXUIElementCopyAttributeValue(element, key.0, &mut out) } {
+        0 => Ok((!out.is_null()).then(|| Owned(out))),
+        AX_ATTRIBUTE_UNSUPPORTED | AX_NO_VALUE => Ok(None),
+        code => Err(code),
+    }
 }
 fn string(value: CF) -> String {
     let mut bytes = [0u8; 256];
     if unsafe {
-        CFStringGetCString(
-            value,
-            bytes.as_mut_ptr().cast(),
-            bytes.len() as isize,
-            0x08000100,
-        )
+        CFGetTypeID(value) == CFStringGetTypeID()
+            && CFStringGetCString(
+                value,
+                bytes.as_mut_ptr().cast(),
+                bytes.len() as isize,
+                0x08000100,
+            )
     } {
         String::from_utf8_lossy(&bytes[..bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len())])
             .into()
@@ -140,78 +152,93 @@ fn string(value: CF) -> String {
     }
 }
 struct Focus {
+    app: Owned,
     element: Owned,
-    window: Option<Owned>,
+    window: Owned,
     target: Target,
 }
 impl Focus {
-    fn current() -> Result<Self, String> {
+    fn current() -> Option<Self> {
         if !unsafe { AXIsProcessTrusted() } {
-            return Err("Enable Accessibility in System Settings, then relaunch".into());
+            return None;
         }
         let system = Owned(unsafe { AXUIElementCreateSystemWide() });
-        let focused_app = attribute(system.0, "AXFocusedApplication");
+        let app = attribute(system.0, "AXFocusedApplication")?;
         let element = initialized_focus(
-            focused_app.as_ref(),
+            Some(&app),
             request_accessibility,
             || attribute(system.0, "AXFocusedUIElement"),
             |app| attribute(app.0, "AXFocusedUIElement"),
-        )
-        .ok_or("Click an editable text field first")?;
+        )?;
         let mut pid = 0;
-        unsafe { AXUIElementGetPid(element.0, &mut pid) };
-        let role = attribute(element.0, "AXRole")
-            .map(|s| string(s.0))
-            .unwrap_or_default();
-        let subrole = attribute(element.0, "AXSubrole")
-            .map(|s| string(s.0))
-            .unwrap_or_default();
+        let mut app_pid = 0;
+        if unsafe { AXUIElementGetPid(element.0, &mut pid) } != 0
+            || unsafe { AXUIElementGetPid(app.0, &mut app_pid) } != 0
+            || pid <= 0
+            || pid != app_pid
+        {
+            return None;
+        }
+        let role = string(attribute(element.0, "AXRole")?.0);
+        let subrole = match read_attribute(element.0, "AXSubrole").ok()? {
+            Some(value) => {
+                let subrole = string(value.0);
+                if subrole.is_empty() {
+                    return None;
+                }
+                subrole
+            }
+            None => String::new(),
+        };
         let secure = role.contains("Secure")
             || subrole.contains("Secure")
             || role.contains("Password")
-            || subrole.contains("Password");
-        let bundle = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
-            .and_then(|app| app.bundleIdentifier())
-            .map(|id| id.to_string())
-            .unwrap_or_default();
-        let editable = crate::insertion::native_paste_surface(&bundle, &role, &subrole);
-        eprintln!("focus role={role} editable={editable} secure={secure} paste={editable}");
-        let window = attribute(element.0, "AXWindow");
+            || subrole.contains("Password")
+            || unsafe { IsSecureEventInputEnabled() } != 0;
+        let selected_text = cfstr("AXSelectedText");
+        let mut settable = 0;
+        let editable = !secure
+            && text_role(&role, &subrole)
+            && unsafe { AXUIElementIsAttributeSettable(element.0, selected_text.0, &mut settable) }
+                == 0
+            && settable != 0;
+        let window = attribute(app.0, "AXFocusedWindow")?;
         let target = Target {
             pid,
             element: unsafe { CFHash(element.0) } as u64,
             secure,
             editable,
         };
-        Ok(Self {
+        Some(Self {
+            app,
             element,
             window,
             target,
         })
     }
-    fn insert(
-        &self,
-        text: &str,
-        lease: &mut LocalLease,
-    ) -> Result<DeliveryOutcome, DeliveryFailure> {
-        let now = Self::current().map_err(|_| DeliveryFailure::TargetChanged)?;
-        if !allowed(&self.target, &now.target, text)
-            || !unsafe { CFEqual(self.element.0, now.element.0) }
-            || !same_window(
-                self.window.as_ref(),
-                now.window.as_ref(),
-                |before, after| unsafe { CFEqual(before.0, after.0) },
-            )
-        {
-            return Err(if now.target.secure {
-                DeliveryFailure::SecureTarget
-            } else if !now.target.editable {
-                DeliveryFailure::UnsupportedTarget
-            } else {
-                DeliveryFailure::TargetChanged
-            });
-        }
-        paste_text(text, lease, self)
+
+    fn insert(self, text: &str) -> Result<DeliveryOutcome, DeliveryFailure> {
+        insert_original(
+            &self,
+            |focus| &focus.target,
+            Self::current,
+            |before, after| unsafe {
+                CFEqual(before.app.0, after.app.0)
+                    && CFEqual(before.element.0, after.element.0)
+                    && CFEqual(before.window.0, after.window.0)
+            },
+            |focus, text| {
+                let key = cfstr("AXSelectedText");
+                let value = cfstr(text);
+                if unsafe { AXUIElementSetAttributeValue(focus.element.0, key.0, value.0) } == 0 {
+                    Ok(())
+                } else {
+                    Err(DeliveryFailure::AccessibilityWriteFailed)
+                }
+            },
+            text,
+        )?;
+        Ok(DeliveryOutcome::AccessibilityWriteAccepted)
     }
 }
 fn probe(focus: &Focus) -> Probe {
@@ -229,55 +256,6 @@ fn focused_app_pid() -> i32 {
     }
     pid
 }
-fn paste_text(
-    text: &str,
-    lease: &mut LocalLease,
-    focus: &Focus,
-) -> Result<DeliveryOutcome, DeliveryFailure> {
-    let main = MainThreadMarker::new().ok_or(DeliveryFailure::PasteDispatchFailed)?;
-    // Creating events before changing the board prevents a missing shortcut from
-    // leaving a new clipboard owner behind.
-    let down = Owned(unsafe { CGEventCreateKeyboardEvent(ptr::null(), 9, true) });
-    let up = Owned(unsafe { CGEventCreateKeyboardEvent(ptr::null(), 9, false) });
-    if down.0.is_null() || up.0.is_null() {
-        return Err(DeliveryFailure::PasteDispatchFailed);
-    }
-    let mut board = MacLocalBoard::new(NSPasteboard::generalPasteboard(), main, move || {
-        let Ok(now) = Focus::current() else {
-            return false;
-        };
-        if !allowed(&focus.target, &now.target, text)
-            || !unsafe { CFEqual(focus.element.0, now.element.0) }
-            || !same_window(
-                focus.window.as_ref(),
-                now.window.as_ref(),
-                |before, after| unsafe { CFEqual(before.0, after.0) },
-            )
-        {
-            return false;
-        }
-        unsafe {
-            CGEventSetFlags(down.0, 1 << 20);
-            CGEventSetFlags(up.0, 1 << 20);
-            CGEventPost(1, down.0);
-            CGEventPost(1, up.0);
-        }
-        true // Event dispatch is not confirmation that the target consumed text.
-    });
-    lease
-        .send(&mut board, text)
-        .map_err(|reason| match reason {
-            crate::local_clipboard::Failure::PendingRestore => DeliveryFailure::PendingRestore,
-            crate::local_clipboard::Failure::UnsupportedClipboard => {
-                DeliveryFailure::UnsupportedClipboard
-            }
-            crate::local_clipboard::Failure::Changed => DeliveryFailure::ClipboardChanged,
-            crate::local_clipboard::Failure::WriteFailed => DeliveryFailure::ClipboardWriteFailed,
-            crate::local_clipboard::Failure::DispatchFailed => DeliveryFailure::PasteDispatchFailed,
-        })?;
-    Ok(DeliveryOutcome::PasteSent)
-}
-
 #[derive(Clone, Copy)]
 enum Input {
     Flags(bool, bool),
@@ -733,7 +711,6 @@ struct Shell {
     profile: crate::remote::Profile,
     review: crate::remote_review::Review,
     clipboard_lease: crate::remote_clipboard::Lease,
-    local_lease: LocalLease,
     local_fixture: bool,
     fixture_target: Option<Focus>,
     remote_copy_generation: u64,
@@ -920,7 +897,6 @@ impl Shell {
             profile: crate::remote::Profile::Mac,
             review: Default::default(),
             clipboard_lease: Default::default(),
-            local_lease: LocalLease::default(),
             local_fixture,
             fixture_target: None,
             remote_copy_generation: 0,
@@ -1225,7 +1201,7 @@ impl Shell {
                 return;
             }
         };
-        // Focus settling can outlast a grant change. Recheck before capture.
+        // Recheck grants after the native focus reads.
         if !self.permitted(route) {
             return;
         }
@@ -1363,11 +1339,7 @@ impl Shell {
         if self.recording_remote_target.is_some() {
             return Ok(None);
         }
-        let focus = if self.remote_mode {
-            Focus::current().ok()
-        } else {
-            settle_focus(|| Focus::current().ok(), probe, std::thread::sleep)
-        };
+        let focus = Focus::current();
         match preflight(focus.as_ref().map(probe), self.remote_mode) {
             Preflight::Use => Ok(focus),
             Preflight::ReviewOnly => Ok(None),
@@ -1813,7 +1785,7 @@ impl Shell {
             }
             match id {
                 "remote_mode" => {
-                    if self.local_lease.pending() || self.clipboard_lease.pending() {
+                    if self.clipboard_lease.pending() {
                         self.show("Restore previous clipboard before changing modes");
                         continue;
                     }
@@ -1851,32 +1823,28 @@ impl Shell {
                 }
                 "fixture_paste" if self.local_fixture && self.core.phase == Phase::Idle => {
                     let result = Focus::current()
-                        .map_err(|_| DeliveryFailure::MissingTarget)
-                        .and_then(|target| {
-                            target.insert(LOCAL_FIXTURE_TEXT, &mut self.local_lease)
-                        });
+                        .ok_or(DeliveryFailure::MissingTarget)
+                        .and_then(|target| target.insert(LOCAL_FIXTURE_TEXT));
                     match result {
                         Ok(outcome) => self.show(outcome.message()),
-                        Err(reason) => {
-                            self.show(reason.recovery_message(self.local_lease.pending()))
-                        }
+                        Err(reason) => self.show(reason.recovery_message(false)),
                     }
                 }
                 "fixture_capture" if self.local_fixture && self.core.phase == Phase::Idle => {
                     match Focus::current() {
-                        Ok(target) if target.target.secure => {
+                        Some(target) if target.target.secure => {
                             self.fixture_target = None;
                             self.show(DeliveryFailure::SecureTarget.message());
                         }
-                        Ok(target) if !target.target.editable => {
+                        Some(target) if !target.target.editable => {
                             self.fixture_target = None;
                             self.show(DeliveryFailure::UnsupportedTarget.message());
                         }
-                        Ok(target) => {
+                        Some(target) => {
                             self.fixture_target = Some(target);
                             self.show("Synthetic target captured");
                         }
-                        Err(_) => {
+                        None => {
                             self.fixture_target = None;
                             self.show(DeliveryFailure::MissingTarget.message());
                         }
@@ -1887,14 +1855,10 @@ impl Shell {
                         .fixture_target
                         .take()
                         .ok_or(DeliveryFailure::MissingTarget)
-                        .and_then(|target| {
-                            target.insert(LOCAL_FIXTURE_TEXT, &mut self.local_lease)
-                        });
+                        .and_then(|target| target.insert(LOCAL_FIXTURE_TEXT));
                     match result {
                         Ok(outcome) => self.show(outcome.message()),
-                        Err(reason) => {
-                            self.show(reason.recovery_message(self.local_lease.pending()))
-                        }
+                        Err(reason) => self.show(reason.recovery_message(false)),
                     }
                 }
                 "fixture_complete" if self.local_fixture => {
@@ -1903,9 +1867,6 @@ impl Shell {
                 "fixture_empty" if self.local_fixture => self.simulate_completion("", false),
                 "fixture_duplicate" if self.local_fixture => {
                     self.simulate_completion(LOCAL_FIXTURE_TEXT, true)
-                }
-                "local_restore" if self.core.phase == Phase::Idle && !self.remote_mode => {
-                    self.restore_local_clipboard();
                 }
                 "start" if self.core.start_manual() => {
                     self.start();
@@ -2007,18 +1968,16 @@ impl Shell {
                     } else {
                         let result = self
                             .focus
-                            .as_ref()
+                            .take()
                             .ok_or(DeliveryFailure::MissingTarget)
-                            .and_then(|f| f.insert(&text, &mut self.local_lease));
+                            .and_then(|f| f.insert(&text));
                         match result {
                             Ok(outcome) => {
                                 self.show(&self.speech_progress.stage().completion_message(
                                     &format!("{}{cleanup_suffix}", outcome.message()),
                                 ))
                             }
-                            Err(reason) => {
-                                self.show(reason.recovery_message(self.local_lease.pending()))
-                            }
+                            Err(reason) => self.show(reason.recovery_message(false)),
                         }
                     }
                 }
@@ -2268,32 +2227,10 @@ impl Shell {
         };
         self.copy_remote(&text, "Copied · paste manually in RustDesk");
     }
-    fn restore_local_clipboard(&mut self) {
-        if !self.local_lease.pending() {
-            self.show("No local clipboard recovery pending");
-            return;
-        }
-        let main = MainThreadMarker::new().expect("app runs on main thread");
-        let mut board = MacLocalBoard::new(NSPasteboard::generalPasteboard(), main, || false);
-        match self.local_lease.restore(&mut board) {
-            Ok(()) => self.show("Previous clipboard restored"),
-            Err(crate::local_clipboard::Failure::Changed) => {
-                self.show("Clipboard changed; newer copy kept")
-            }
-            Err(_) => self.show(&format!(
-                "Clipboard restore failed; retry from {} menu",
-                crate::menu_name()
-            )),
-        }
-    }
     fn copy_local_transcript(&mut self) {
         let main = MainThreadMarker::new().expect("app runs on main thread");
         let mut board = MacLocalBoard::new(NSPasteboard::generalPasteboard(), main, || false);
-        match crate::local_delivery::copy_transcript(
-            &mut board,
-            self.local_lease.pending(),
-            &self.last,
-        ) {
+        match crate::local_delivery::copy_transcript(&mut board, false, &self.last) {
             Ok(()) => self.show("Transcript copied · paste manually"),
             Err(reason) => self.show(reason.message()),
         }
@@ -2710,7 +2647,6 @@ impl Items {
         let remote_review = item("remote_review", "Review for RustDesk…");
         let remote_profile = item("remote_profile", "Remote paste shortcut: macOS ⌘V");
         let restore = item("remote_restore", "Restore previous clipboard…");
-        let local_restore = item("local_restore", "Restore clipboard from local paste…");
         root.append(&status)?;
         root.append(&transcription_menu.menu)?;
         root.append(&language_menu.menu)?;
@@ -2725,7 +2661,6 @@ impl Items {
             &remote_profile,
             &remote_review,
             &restore,
-            &local_restore,
             &setup,
             &reopen,
             &quit,
