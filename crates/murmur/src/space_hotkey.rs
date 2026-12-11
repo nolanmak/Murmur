@@ -29,6 +29,7 @@ enum State {
     Dictating,
     Cancelled,
     PassThrough,
+    Replayed,
 }
 #[derive(Default)]
 pub struct HoldSpace {
@@ -54,17 +55,20 @@ impl HoldSpace {
                 }
             }
             Key::ModifiedDown => {
-                self.state = PassThrough;
+                if matches!(self.state, Idle) {
+                    self.state = PassThrough;
+                }
                 Action::default()
             }
             Key::Repeat => Action {
-                consume: matches!(self.state, Pending(_) | Dictating | Cancelled),
+                consume: matches!(self.state, Pending(_) | Dictating | Cancelled | Replayed),
                 ..Action::default()
             },
             Key::Up => {
                 let previous = std::mem::take(&mut self.state);
                 match previous {
                     Pending(_) => Action {
+                        consume: true,
                         replay: true,
                         ..Action::default()
                     },
@@ -73,12 +77,16 @@ impl HoldSpace {
                         command: Some(Command::Finish),
                         ..Action::default()
                     },
+                    Replayed => Action {
+                        consume: true,
+                        ..Action::default()
+                    },
                     _ => Action::default(),
                 }
             }
             Key::Other | Key::Escape => match self.state {
                 Pending(_) => {
-                    self.state = PassThrough;
+                    self.state = Replayed;
                     Action {
                         replay: true,
                         ..Action::default()

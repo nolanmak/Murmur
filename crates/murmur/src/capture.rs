@@ -9,6 +9,8 @@ use std::sync::{
 use std::time::Duration;
 /// Maximum wait for a microphone startup operation.
 pub const MIC_START_DEADLINE: Duration = Duration::from_secs(4);
+pub(crate) const MAX_CAPTURE_DURATION: Duration = Duration::from_secs(120);
+const MAX_CAPTURE_SAMPLES: usize = 16_000 * MAX_CAPTURE_DURATION.as_secs() as usize;
 const MIC_STALL_DEADLINE: Duration = Duration::from_secs(3);
 const MIC_FORMAT_CHANGED: &str =
     "Microphone format changed; start a new dictation; no text inserted";
@@ -17,8 +19,6 @@ struct Sink {
     failed: Arc<AtomicU8>,
     receiving: Arc<AtomicBool>,
     fault: Arc<AtomicBool>,
-    /// Samples accepted so far, to tell a startup blip from a mid-speech gap.
-    delivered: u64,
 }
 impl FrameSink for Sink {
     fn on_frames(&mut self, pcm: &[f32], _: CaptureTimestamp, flags: FrameFlags) {
@@ -26,12 +26,6 @@ impl FrameSink for Sink {
             return;
         }
         if flags.contains(FrameFlags::DISCONTINUITY) {
-            // Once per failed attempt (later callbacks return above). No audio
-            // or transcript content is logged.
-            eprintln!(
-                "microphone discontinuity after {} samples ({flags:?})",
-                self.delivered
-            );
             self.fail(3);
             return;
         }
@@ -39,15 +33,10 @@ impl FrameSink for Sink {
             self.fail(4);
             return;
         }
-        if !pcm.is_empty() {
+        if self.producer.push_entire_slice(pcm).is_err() {
+            self.fail(1);
+        } else if !pcm.is_empty() {
             self.receiving.store(true, Ordering::Release);
-        }
-        self.delivered += pcm.len() as u64;
-        for sample in pcm {
-            if self.producer.push(*sample).is_err() {
-                self.fail(1);
-                break;
-            }
         }
     }
     fn on_error(&mut self, error: TapError) {
@@ -407,6 +396,13 @@ async fn start_within_deadline(
                     return;
                 }
             };
+            if !prepared.tap.id().is_mic() {
+                drop(prepared);
+                drop(lease);
+                let _ = tx.send(Err("Dictation requires a microphone input".into()));
+                let _ = closed_tx.send(Ok(()));
+                return;
+            }
             let mut native = NativeInput {
                 tap: Some(prepared.tap),
                 watcher: prepared.watcher,
@@ -802,7 +798,6 @@ pub async fn run_provider_raw_with_preparation(
         failed: failed.clone(),
         receiving: receiving.clone(),
         fault: fault.clone(),
-        delivered: 0,
     });
     let started_capture =
         start_within_deadline(input, sink, &control, &startup, &receiving, &changes).await;
@@ -825,70 +820,88 @@ pub async fn run_provider_raw_with_preparation(
         }
     };
     let result = async {
-        if control.load(Ordering::Acquire) == 2 { return Err("Cancelled".into()); }
-        if let Some(error) = observed_device_failure(&changes, &fault) { return Err(error.into()); }
-        if let Some(error) = audio_failure(&failed) { return Err(error.into()); }
-    let mut converter = CaptureConverter::new(format).inspect_err(|_| fault.store(true, Ordering::Release))?;
-    // Ten seconds of 10 ms chunks covers the bounded eight-second TLS handshake.
-    // The previous 320 ms queue overflowed before a live connection could open.
-    let (tx, rx) = tokio::sync::mpsc::channel(1024);
-    let finalization = finalization_limit(&provider);
-    let released = std::sync::OnceLock::new();
-    let network = async {
-        match provider {
-            CaptureProvider::Deepgram { key, endpoint } => {
-                progress.set(crate::fallback::Stage::Cloud);
-                crate::streaming::transcribe_with_profile(
+        if control.load(Ordering::Acquire) == 2 {
+            return Err("Cancelled".into());
+        }
+        if let Some(error) = observed_device_failure(&changes, &fault) {
+            return Err(error.into());
+        }
+        if let Some(error) = audio_failure(&failed) {
+            return Err(error.into());
+        }
+        let mut converter =
+            CaptureConverter::new(format).inspect_err(|_| fault.store(true, Ordering::Release))?;
+        // Ten seconds of 10 ms chunks covers the bounded eight-second TLS handshake.
+        // The previous 320 ms queue overflowed before a live connection could open.
+        let (tx, rx) = tokio::sync::mpsc::channel(1024);
+        let finalization = finalization_limit(&provider);
+        let released = std::sync::OnceLock::new();
+        let network = async {
+            match provider {
+                CaptureProvider::Deepgram { key, endpoint } => {
+                    progress.set(crate::fallback::Stage::Cloud);
+                    crate::streaming::transcribe_with_profile(
+                        key,
+                        rx,
+                        endpoint,
+                        Duration::from_secs(8),
+                        Duration::from_secs(8),
+                        &profile,
+                    )
+                    .await
+                    .map_err(|e| e.message)
+                }
+                CaptureProvider::DeepgramThenLocal {
                     key,
-                    rx,
-                    endpoint,
-                    Duration::from_secs(8),
-                    Duration::from_secs(8),
-                    &profile,
-                )
-                .await
-                .map_err(|e| e.message)
-            }
-            CaptureProvider::DeepgramThenLocal {
-                key,
-                endpoint,
-                local,
-            } => {
-                crate::fallback::transcribe_released(
-                    key,
-                    rx,
                     endpoint,
                     local,
-                    control.clone(),
-                    crate::fallback::Deadlines::default(),
-                    progress.clone(),
-                    &profile,
-                    &released,
-                )
-                .await
-            }
-            CaptureProvider::Streaming { stream, fallback } => {
-                let corrections = crate::vocabulary::VocabularyMatcher::new(&profile);
-                progress.set(crate::fallback::Stage::Streaming {
-                    corrections: u32::try_from(corrections.len()).unwrap_or(u32::MAX),
-                });
-                // The final gets the same vocabulary corrections as every
-                // local engine (nolanmak/murmur-deprecated#102) before snippets and cleanup.
-                match stream.transcribe(rx, progress.clone(), control.clone()).await {
-                    Ok(text) => Ok(corrections.apply(&text)),
-                    Err(failure) if control.load(Ordering::Acquire) == 2 => {
-                        drop(failure);
-                        Err("Cancelled".into())
-                    }
-                    Err(failure) => {
-                        // No transcript content is logged, only why.
-                        eprintln!("local streaming failed: {}", failure.reason);
-                        let engine = fallback.as_ref().map(crate::local_stt::LocalTranscriber::engine);
-                        retry_on_batch(fallback, &profile.language, &failure.pcm, control.clone())
+                } => {
+                    crate::fallback::transcribe_released(
+                        key,
+                        rx,
+                        endpoint,
+                        local,
+                        control.clone(),
+                        crate::fallback::Deadlines::default(),
+                        progress.clone(),
+                        &profile,
+                        &released,
+                    )
+                    .await
+                }
+                CaptureProvider::Streaming { stream, fallback } => {
+                    let corrections = crate::vocabulary::VocabularyMatcher::new(&profile);
+                    progress.set(crate::fallback::Stage::Streaming {
+                        corrections: u32::try_from(corrections.len()).unwrap_or(u32::MAX),
+                    });
+                    // The final gets the same vocabulary corrections as every
+                    // local engine (nolanmak/murmur-deprecated#102) before snippets and cleanup.
+                    match stream
+                        .transcribe(rx, progress.clone(), control.clone())
+                        .await
+                    {
+                        Ok(text) => Ok(corrections.apply(&text)),
+                        Err(failure) if control.load(Ordering::Acquire) == 2 => {
+                            drop(failure);
+                            Err("Cancelled".into())
+                        }
+                        Err(failure) => {
+                            // No transcript content is logged, only why.
+                            eprintln!("local streaming failed: {}", failure.reason);
+                            let engine = fallback
+                                .as_ref()
+                                .map(crate::local_stt::LocalTranscriber::engine);
+                            retry_on_batch(
+                                fallback,
+                                &profile.language,
+                                &failure.pcm,
+                                control.clone(),
+                            )
                             .await
                             .map(|text| {
                                 if let Some(engine) = engine {
-                                    progress.set(crate::fallback::Stage::StreamingRetried { engine });
+                                    progress
+                                        .set(crate::fallback::Stage::StreamingRetried { engine });
                                 }
                                 corrections.apply(&text)
                             })
@@ -898,81 +911,110 @@ pub async fn run_provider_raw_with_preparation(
                                     failure.reason
                                 )
                             })
+                        }
                     }
                 }
+                CaptureProvider::Local(endpoint) => {
+                    let corrections = crate::vocabulary::VocabularyMatcher::new(&profile);
+                    if !streaming_fallback {
+                        progress.set(crate::fallback::local_vocabulary_stage(
+                            &endpoint,
+                            &corrections,
+                        ));
+                    }
+                    let mut rx = rx;
+                    let mut pcm = Vec::new();
+                    while let Some(chunk) = rx.recv().await {
+                        append_local_pcm(&mut pcm, &chunk);
+                    }
+                    let text = endpoint
+                        .transcribe(&pcm, control.clone(), Duration::from_secs(180))
+                        .await
+                        .map(|text| corrections.apply(&text));
+                    if streaming_fallback {
+                        // Only standing in for streaming: don't keep it resident.
+                        endpoint.release_after(BATCH_IDLE);
+                    }
+                    text
+                }
             }
-            CaptureProvider::Local(endpoint) => {
-                let corrections = crate::vocabulary::VocabularyMatcher::new(&profile);
-                if !streaming_fallback {
-                    progress.set(crate::fallback::local_vocabulary_stage(&endpoint, &corrections));
-                }
-                let mut rx = rx;
-                let mut pcm = Vec::new();
-                while let Some(chunk) = rx.recv().await {
-                    append_local_pcm(&mut pcm, &chunk);
-                }
-                let text = endpoint
-                    .transcribe(&pcm, control.clone(), Duration::from_secs(180))
-                    .await
-                    .map(|text| corrections.apply(&text));
-                if streaming_fallback {
-                    // Only standing in for streaming: don't keep it resident.
-                    endpoint.release_after(BATCH_IDLE);
-                }
-                text
+        };
+        tokio::pin!(network);
+        let started = tokio::time::Instant::now();
+        let mut last_frame = started;
+        let mut finish_started = None;
+        let mut sender = Some(tx);
+        let mut tick = tokio::time::interval(Duration::from_millis(10));
+        loop {
+            let completed = tokio::select! {
+                result = &mut network => Some(result),
+                _ = tick.tick() => None,
+            };
+            if control.load(Ordering::Acquire) == 2 {
+                return Err("Cancelled".into());
             }
-        }
-    };
-    tokio::pin!(network);
-    let started = std::time::Instant::now();
-    let mut last_frame = tokio::time::Instant::now();
-    let mut finishing = false;
-    let mut finish_started = None;
-    let mut sender = Some(tx);
-    let mut tick = tokio::time::interval(Duration::from_millis(10));
-    loop {
-        tokio::select! {
-             result=&mut network=>{
-                 if control.load(Ordering::Acquire)==2 {return Err("Cancelled".into());}
-                 if !finishing && let Some(error)=observed_device_failure(&changes, &fault) {return Err(error.into());}
-                 if let Some(error)=audio_failure(&failed) {return Err(error.into());}
-                 if result.is_ok() && !finishing {return Err("Transcription ended before microphone stopped; no text inserted".into());}
-                 return result;
-             },
-             _=tick.tick()=>{
-              if control.load(Ordering::Acquire)==2 {return Err("Cancelled".into());}
-        if finish_started.is_some_and(|at:std::time::Instant|at.elapsed()>finalization){return Err("Finalization timed out; no text inserted".into());}
-              if !finishing && let Some(error)=observed_device_failure(&changes, &fault) {return Err(error.into());}
-                 if let Some(error)=audio_failure(&failed){return Err(error.into());}
-              if !finishing {
-               // Check the watchdog before release can mark the utterance complete.
-               if last_frame.elapsed() > MIC_STALL_DEADLINE && consumer.is_empty() {
-                   fault.store(true, Ordering::Release);
-                   return Err("Microphone stopped delivering audio; no text inserted".into());
-               }
-               if control.load(Ordering::Acquire)==1 || started.elapsed()>=Duration::from_secs(120) {
+            if finish_started.is_none()
+                && let Some(error) = observed_device_failure(&changes, &fault)
+            {
+                return Err(error.into());
+            }
+            if let Some(error) = audio_failure(&failed) {
+                return Err(error.into());
+            }
+            if let Some(result) = completed {
+                if result.is_ok() && finish_started.is_none() {
+                    return Err(
+                        "Transcription ended before microphone stopped; no text inserted".into(),
+                    );
+                }
+                return result;
+            }
+            if let Some(at) = finish_started {
+                if tokio::time::Instant::now().duration_since(at) > finalization {
+                    return Err("Finalization timed out; no text inserted".into());
+                }
+                continue;
+            }
+
+            // Check the watchdog before release can mark the utterance complete.
+            if last_frame.elapsed() > MIC_STALL_DEADLINE && consumer.is_empty() {
+                fault.store(true, Ordering::Release);
+                return Err("Microphone stopped delivering audio; no text inserted".into());
+            }
+            let finishing =
+                control.load(Ordering::Acquire) == 1 || started.elapsed() >= MAX_CAPTURE_DURATION;
+            if finishing {
                 // Time spent closing the microphone spends the same cloud-final budget.
                 released.get_or_init(tokio::time::Instant::now);
                 guard.close(&control).await?;
-                // Successful stop closes the capture epoch. Later route notifications
-                // cannot invalidate audio already collected, but a callback fault
-                // reported during stop must still reject this utterance.
-                finishing=true;finish_started=Some(std::time::Instant::now());
-                 if let Some(error)=audio_failure(&failed){return Err(error.into());}
-               }
-               let mut captured=Vec::with_capacity(consumer.slots());
-               while let Ok(sample)=consumer.pop(){captured.push(sample);}
-               if !captured.is_empty(){last_frame=tokio::time::Instant::now();}
-               let samples=converter.process(&captured,finishing)?;
-               if !samples.is_empty() && let Some(sender)=&sender {
-                sender.try_send(Downmixer::to_i16(&samples)).map_err(|_|"Transcription cannot keep up; no text inserted")?;
-               }
-               if finishing {sender.take();}
-              }
-             }
+                finish_started = Some(tokio::time::Instant::now());
+                // Later route notifications are outside the capture epoch.
+                // A callback fault reported during Stop still rejects the utterance.
+                if let Some(error) = audio_failure(&failed) {
+                    return Err(error.into());
+                }
             }
+            let mut captured = vec![0.0; consumer.slots()];
+            consumer
+                .pop_entire_slice(&mut captured)
+                .expect("single consumer owns readable slots");
+            if !captured.is_empty() {
+                last_frame = tokio::time::Instant::now();
+            }
+            let samples = converter.process(&captured, finishing)?;
+            if !samples.is_empty()
+                && let Some(sender) = &sender
+            {
+                sender
+                    .try_send(Downmixer::to_i16(&samples))
+                    .map_err(|_| "Transcription cannot keep up; no text inserted")?;
+            }
+            if finishing {
+                sender.take();
+            }
+        }
     }
-    }.await;
+    .await;
     let cleanup = guard.close(&control).await;
     if cleanup.is_err() && control.load(Ordering::Acquire) != 2 {
         fault.store(true, Ordering::Release);
@@ -1064,14 +1106,15 @@ async fn retry_on_batch(
 }
 
 /// Retain at most 120 seconds of actual capture, including on a late stop tick.
-/// Once full, discard callback overshoot and the resampler's artificial drain tail.
+/// Once full, discard callback overshoot.
 /// The transport separately rejects oversized caller-provided input.
 pub(crate) fn append_local_pcm(pcm: &mut Vec<i16>, chunk: &[i16]) -> usize {
-    const MAX_SAMPLES: usize = 16_000 * 120;
-    let retained = chunk.len().min(MAX_SAMPLES.saturating_sub(pcm.len()));
+    let retained = chunk
+        .len()
+        .min(MAX_CAPTURE_SAMPLES.saturating_sub(pcm.len()));
     let required = pcm.len() + retained;
     if required > pcm.capacity() {
-        let capacity = required.max(pcm.capacity() * 2).min(MAX_SAMPLES);
+        let capacity = required.max(pcm.capacity() * 2).min(MAX_CAPTURE_SAMPLES);
         pcm.reserve_exact(capacity - pcm.len());
     }
     pcm.extend_from_slice(&chunk[..retained]);
@@ -1081,33 +1124,53 @@ pub(crate) fn append_local_pcm(pcm: &mut Vec<i16>, chunk: &[i16]) -> usize {
 struct CaptureConverter {
     format: StreamFormat,
     resampler: Resampler16k,
+    input_samples: u64,
+    output_frames: u64,
+    delay_frames: usize,
 }
 impl CaptureConverter {
     fn new(format: StreamFormat) -> Result<Self, String> {
+        let resampler = Resampler16k::new(format.sample_rate_hz, format.channels)
+            .map_err(|_| "Unsupported microphone format")?;
         Ok(Self {
             format,
-            resampler: Resampler16k::new(format.sample_rate_hz, format.channels)
-                .map_err(|_| "Unsupported microphone format")?,
+            delay_frames: resampler.output_delay(),
+            resampler,
+            input_samples: 0,
+            output_frames: 0,
         })
     }
+
     fn process(&mut self, pcm: &[f32], finishing: bool) -> Result<Vec<f32>, String> {
+        let channels = usize::from(self.format.channels);
+        self.input_samples += pcm.len() as u64;
+        let input_frames = self.input_samples / channels as u64;
+        let output_frames = input_frames * u64::from(self.resampler.output_rate())
+            / u64::from(self.format.sample_rate_hz);
+        let remaining = output_frames.min(MAX_CAPTURE_SAMPLES as u64) - self.output_frames;
+
         let mut samples = self
             .resampler
             .process_all(pcm)
             .map_err(|_| "Audio conversion failed")?;
         if finishing {
-            let padding = vec![
-                0.0;
-                self.format.sample_rate_hz as usize / 5
-                    * usize::from(self.format.channels)
-            ];
             samples.extend(
                 self.resampler
-                    .process_all(&padding)
+                    .drain()
                     .map_err(|_| "Audio conversion failed")?,
             );
         }
-        Ok(Downmixer::to_mono(&samples, self.format.channels))
+
+        // Skip the filter's initial latency and emit only real input duration.
+        let skip = self.delay_frames.min(samples.len() / channels);
+        self.delay_frames -= skip;
+        let frames = ((samples.len() / channels - skip) as u64).min(remaining);
+        self.output_frames += frames;
+        let offset = skip * channels;
+        Ok(Downmixer::to_mono(
+            &samples[offset..offset + frames as usize * channels],
+            self.format.channels,
+        ))
     }
 }
 
@@ -1140,6 +1203,26 @@ fn device_failure(changes: &fotw_audio::device_change::DeviceChangeSignal) -> Op
 
 #[cfg(test)]
 mod local_buffer_tests {
+    #[test]
+    fn sine_fixture_produces_one_second_of_mono_pcm_at_each_device_rate() {
+        use super::*;
+        for rate in [16_000, 44_100, 48_000] {
+            let format = StreamFormat::new(rate, 2, fotw_audio::SampleFormat::F32);
+            let mut converter = CaptureConverter::new(format).unwrap();
+            let input: Vec<_> = (0..rate)
+                .flat_map(|frame| {
+                    let tone = (std::f32::consts::TAU * 1_000.0 * frame as f32 / rate as f32).sin();
+                    [tone * 0.75, tone * 0.25]
+                })
+                .collect();
+            let mut output = converter.process(&input[..8_001], false).unwrap();
+            output.extend(converter.process(&input[8_001..], true).unwrap());
+            let pcm = Downmixer::to_i16(&output);
+            assert_eq!(pcm.len(), 16_000, "{rate} Hz");
+            let peak = pcm[800..15_200].iter().copied().max().unwrap();
+            assert!((15_000..18_000).contains(&peak), "{rate} Hz: {peak}");
+        }
+    }
     #[test]
     fn stereo_conversion_preserves_frames_split_across_ring_drains() {
         use super::*;

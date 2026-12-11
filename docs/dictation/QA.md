@@ -1,14 +1,14 @@
 # Native release QA — pending unless explicitly marked
 
 Automated tests cannot establish macOS TCC behavior or compatibility with real editors.
-Run these through the built .app, with harmless text and an approved provider key.
+Run these through the signed app with a preinstalled local speech model and harmless text.
 
 - [ ] Microphone prompt identifies Murmur; declining it prevents capture.
 - [ ] Accessibility/Input Monitoring denied: actionable menu state, no insertion.
-- [ ] Control held 350 ms starts one session; repeated flags do not duplicate it.
-- [ ] Quick Control taps preserve normal keyboard behavior.
+- [ ] Space held 350 ms starts one session. Key repeats do not duplicate it.
+- [ ] Quick Space taps and typing rollover preserve normal keyboard behavior.
 - [ ] Wispr Flow can continue using Fn without starting this app.
-- [ ] Modified-Control shortcuts pass through without starting dictation.
+- [ ] Command-Space and Control-Space pass through without starting dictation.
 - [ ] Escape while recording and while finishing never inserts later.
 - [ ] Recording/processing indicator remains visible in full screen and never takes focus.
 - [ ] Short phrase and trailing last word survive release; silence produces no text.
@@ -32,6 +32,38 @@ Run these through the built .app, with harmless text and an approved provider ke
 - [ ] Ad-hoc developer signing / Keychain access checked after a rebuild.
 
 No signed or notarized public release exists. Keep any failed case linked to its GitHub issue.
+
+## Microphone pipeline evidence
+
+| Acceptance criterion | Coverage |
+| --- | --- |
+| Default microphone and explicit Space hold | [macOS event tap and default-input preparation](../../crates/murmur/src/platform/macos.rs), [shortcut state tests](../../crates/murmur/tests/space_hotkey.rs), and `system_taps_are_rejected_before_start` in the [capture fixtures](../../crates/murmur/tests/capture.rs). |
+| Actual format and mono 16 kHz PCM | `sine_fixture_produces_one_second_of_mono_pcm_at_each_device_rate` in the [capture converter tests](../../crates/murmur/src/capture.rs) and the [anti-alias regression](../../crates/murmur/tests/resample.rs). |
+| Bounded callback and fault teardown | The [capture handoff](../../crates/murmur/src/capture.rs) copies into a fixed-size ring and publishes faults atomically. `capture_overflow_and_device_failure_close_without_starting_transcription` exercises both failures. |
+| Release, Escape, duration limit, shutdown and in-memory capture | [Release and stop fixtures](../../crates/murmur/tests/capture.rs), plus `escape_mid_stream_inserts_nothing_and_nothing_arrives_after` and `duration_limit_and_attempt_shutdown_close_the_microphone` in the [in-process streaming fixtures](../../crates/murmur/tests/local_streaming.rs). |
+
+The first run failed on system-tap admission, unmatched Space key-up events,
+and excess PCM at 16 kHz (19,200 samples for one second of input). Those
+regressions passed after the fixes. The fake-device failure and in-process
+streaming lifecycle checks passed without a microphone or provider. This
+sandbox denied loopback binds for the transport integration fixtures.
+
+**Signed-app smoke test pending.** With an offline local model selected, open a
+disposable editor and select a default input. Confirm launch, idle, a quick
+Space tap, and system playback leave the mic inactive. Hold Space for at least
+350 ms, speak a phrase with a distinctive last word, then release. Confirm the
+last word is inserted and the microphone indicator goes out. Repeat with
+Escape, a default-input switch, a 120-second hold, and app quit while capturing.
+Inspect app data and temporary files for retained recordings. Record the app
+signature, macOS version, input UID and format, and each outcome. Confirm
+quick Space taps and rollover in editors, and Space hold/release in the focused
+Linux window on both X11 and Wayland.
+
+Native stop and teardown can be delayed by the OS driver. The owner retains
+its lease while cleanup is pending, and unconfirmed cleanup blocks another
+attempt. The fixtures verify the application behavior. Physical input,
+permissions, global Space replay, and driver teardown require the signed-app
+check.
 
 ## Local speech release gate on M4
 
@@ -101,7 +133,7 @@ synthetic field text in the result record.
 
 | Gate | Action | Evidence to record | Status |
 | --- | --- | --- | --- |
-| Microphone and Control | Grant microphone access, hold Control through the start threshold, speak, then release. Repeat with a quick tap and with access denied. | Capture/start/stop behavior, final field text and whether any audio capture remains active. | Outstanding |
+| Microphone and Space | Grant microphone access, hold Space through the start threshold, speak, then release. Repeat with a quick tap and with access denied. | Capture/start/stop behavior, final field text and whether any audio capture remains active. | Outstanding |
 | Supported-app paste | Dictate twice in each supported target and once over a selection. Include the browser input and textarea and the terminal targets listed above. | Exact text and insertion count in each field, selection replacement and absence of unintended submission. | Outstanding |
 | Focus switch | Switch fields and switch apps separately during recording and during finishing. | Original and new field contents after completion. Both should remain unchanged. | Outstanding |
 | Escape and late output | Cancel during recording and finishing. Repeat while waiting for cloud, local inference and cleanup, and begin a fresh dictation before stale work finishes. | Time from Escape to cancellation indication, both field snapshots and any later mutation. Only the fresh attempt may insert. Record engine availability separately. | Outstanding |

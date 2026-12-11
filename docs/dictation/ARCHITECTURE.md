@@ -43,12 +43,11 @@ on close; the new dictation adapter intentionally waits for the provider to fini
 - Finalization: https://developers.deepgram.com/docs/close-stream
 - Optional Finalize acknowledgement: https://developers.deepgram.com/docs/finalize
 
-## Control shortcut
+## Space shortcut
 
-A quick Control tap replays its original native keydown before keyup. If another
-modifier arrives first, that deferred Control is replayed before the shortcut.
-Long holds suppress repeated spaces and start dictation once; release finishes.
-Command/Shift/Fn-modified Control is passed through. Control+Option (held
-without another key) is the same dictation with a note asking the agent to
-answer aloud with the speak tool; see [agent voice](agent-voice.md). Fn
-itself is not registered, so Wispr Flow can keep using it.
+On macOS, a quick Space tap is replayed as ordinary typing. If another key
+arrives during the hold threshold, the tap replays Space before that key.
+Holding Space for 350 ms starts one microphone capture and suppresses repeats.
+Releasing Space finishes the attempt. Command, Shift, Control and Fn chords
+pass through. Option-Space marks the dictation as a request for an audible
+reply. See [agent voice](agent-voice.md).

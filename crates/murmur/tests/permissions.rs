@@ -70,7 +70,7 @@ fn every_route_is_blocked_without_microphone_and_microphone_is_reported_first() 
 }
 
 #[test]
-fn input_monitoring_does_not_block_menu_started_dictation_but_is_warned() {
+fn input_monitoring_has_a_separate_warning_from_the_delivery_grants() {
     let snapshot = Snapshot {
         input_monitoring: false,
         ..ALL_GRANTED
@@ -105,7 +105,7 @@ fn warnings_name_the_missing_grant_and_what_breaks() {
                 ..ALL_GRANTED
             },
             "Input Monitoring",
-            "Control",
+            "Space",
         ),
     ] {
         let warning = snapshot.warning().unwrap();

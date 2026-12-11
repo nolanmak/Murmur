@@ -22,7 +22,7 @@ impl AudioTap for FakeTap {
         &self.id
     }
     fn format(&self) -> StreamFormat {
-        StreamFormat::new(self.rate, 1, SampleFormat::F32)
+        StreamFormat::new(48_000, 1, SampleFormat::F32)
     }
     fn format_is_authoritative(&self) -> bool {
         true
@@ -37,7 +37,7 @@ impl AudioTap for FakeTap {
         if let Some(control) = &self.auto_release {
             control.store(1, Ordering::Release);
         }
-        Ok(self.format())
+        Ok(StreamFormat::new(self.rate, 1, SampleFormat::F32))
     }
     fn stop(&mut self) -> Result<(), TapError> {
         self.stopped.fetch_add(1, Ordering::SeqCst);
@@ -85,6 +85,31 @@ async fn cancelled_start_never_opens_microphone_or_provider() {
     assert_eq!(started.load(Ordering::SeqCst), 0);
     assert!(!receiving.load(Ordering::Acquire));
 }
+#[tokio::test]
+async fn system_taps_are_rejected_before_start() {
+    for id in [TapId::system_default(), TapId::system_app("fixture")] {
+        let started = Arc::new(AtomicUsize::new(0));
+        let control = Arc::new(AtomicU8::new(0));
+        let tap = FakeTap {
+            id,
+            started: started.clone(),
+            stopped: Arc::new(AtomicUsize::new(0)),
+            auto_release: Some(control.clone()),
+            rate: 48_000,
+        };
+        let error = murmur::capture::run_with_endpoint(
+            Box::new(tap),
+            "fixture".into(),
+            control,
+            DeepgramEndpoint::loopback(0),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(started.load(Ordering::SeqCst), 0);
+        assert!(error.contains("microphone"), "{error}");
+    }
+}
+
 #[tokio::test]
 async fn invalid_actual_format_closes_microphone_before_network() {
     let (tap, control, started, stopped) = fixture(0, 0);
@@ -480,6 +505,8 @@ async fn unavailable_local_engine_is_reported_before_microphone_capture() {
 
 #[derive(Clone, Copy)]
 enum CaptureFault {
+    Overflow,
+    DeviceLost,
     None,
     Silent,
     Discontinuity,
@@ -514,10 +541,17 @@ impl AudioTap for FaultTap {
         if matches!(self.fault, CaptureFault::FormatChangedDuringStart) {
             return Err(TapError::StreamFormatChanged);
         }
-        if matches!(self.fault, CaptureFault::FormatChanged) {
-            sink.on_error(TapError::StreamFormatChanged);
+        match self.fault {
+            CaptureFault::FormatChanged => sink.on_error(TapError::StreamFormatChanged),
+            CaptureFault::DeviceLost => sink.on_error(TapError::DeviceInvalidated(self.id.clone())),
+            _ => {}
         }
-        let mut pcm = vec![0.25; 4800];
+        let count = if matches!(self.fault, CaptureFault::Overflow) {
+            192_001
+        } else {
+            4_800
+        };
+        let mut pcm = vec![0.25; count];
         if matches!(self.fault, CaptureFault::Silent) {
             pcm.fill(0.0);
         }
@@ -645,6 +679,37 @@ async fn event_capture(
     );
     result.expect("capture failure must not hang")
 }
+#[tokio::test]
+async fn capture_overflow_and_device_failure_close_without_starting_transcription() {
+    for (fault, expected) in [
+        (CaptureFault::Overflow, "overflow"),
+        (CaptureFault::DeviceLost, "disconnected"),
+        (CaptureFault::FormatChanged, "format changed"),
+    ] {
+        let control = Arc::new(AtomicU8::new(0));
+        let startup = murmur::capture::MicrophoneStartup::default();
+        let stopped = Arc::new(AtomicUsize::new(0));
+        let tap = FaultTap {
+            id: TapId::mic("fault-fixture"),
+            fault,
+            control: control.clone(),
+            stopped: stopped.clone(),
+            sink: None,
+            changes: fotw_audio::device_change::DeviceChangeSignal::new(),
+            event: None,
+        };
+        let input = murmur::capture::InputPreparation::new(move || {
+            Ok(murmur::capture::PreparedInput::new(Box::new(tap)))
+        });
+        let error = prepared_fixture(input, control, startup.clone())
+            .await
+            .unwrap_err();
+        assert!(error.contains(expected), "{error}");
+        assert_eq!(stopped.load(Ordering::SeqCst), 1);
+        assert_eq!(startup.state(), murmur::capture::MicrophoneState::Idle);
+    }
+}
+
 #[tokio::test]
 async fn capture_fault_discontinuity_rejects_partial_speech_and_next_attempt_works() {
     assert!(

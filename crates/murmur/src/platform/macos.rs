@@ -1,4 +1,4 @@
-//! macOS-only boundary: AppKit shell, Control event tap and accessibility insertion.
+//! macOS-only boundary: AppKit shell, Space event tap and accessibility insertion.
 //! All retained CF/AX objects stay on the main thread. Workers receive no UI pointers.
 use super::macos_embed::{self as embed, Clicks};
 use crate::vocabulary::ProfileFile as _;
@@ -65,6 +65,7 @@ unsafe extern "C" {
     static kAXTrustedCheckOptionPrompt: CF;
     fn CGEventCreateKeyboardEvent(source: CF, key: u16, down: bool) -> CF;
     fn CGEventSetFlags(event: CF, flags: u64);
+    fn CGEventTapPostEvent(proxy: CF, event: CF);
     fn CGEventPost(tap: u32, event: CF);
 }
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -280,7 +281,8 @@ fn paste_text(
 
 #[derive(Clone, Copy)]
 enum Input {
-    Flags(bool, bool),
+    SpaceHeld { speak: bool },
+    SpaceReleased,
     HotkeyDown,
     HotkeyAbort,
     Cancel,
@@ -292,7 +294,7 @@ struct TapContext {
     space: RefCell<crate::space_hotkey::HoldSpace>,
     origin: Instant,
     busy: std::cell::Cell<bool>,
-    control: RefCell<crate::control_key::ControlKey>,
+    space_flags: Cell<u64>,
 }
 struct EventTap {
     port: Owned,
@@ -302,42 +304,56 @@ struct EventTap {
 fn send_command(context: &TapContext, command: crate::space_hotkey::Command) {
     use crate::space_hotkey::Command;
     let input = match command {
-        Command::Start => Input::Flags(true, false),
-        Command::Finish => Input::Flags(false, false),
+        Command::Start => Input::SpaceHeld {
+            speak: context.space_flags.get() & OPTION_MASK != 0,
+        },
+        Command::Finish => Input::SpaceReleased,
         Command::Cancel => Input::Cancel,
     };
     if context.sender.try_send(input).is_err() {
         context.dropped.store(true, Ordering::Release);
     }
 }
-unsafe extern "C" fn callback(_proxy: CF, kind: u32, event: CF, info: *mut c_void) -> CF {
-    // A listen-only tap returns the event it was given whatever happens.
-    embed::contain(|| unsafe { tap_event(kind, event, info) });
-    event
+const SPACE_KEYCODE: u16 = 49;
+const OPTION_MASK: u64 = 1 << 19;
+const SPACE_MODIFIERS: u64 = (1 << 17) | (1 << 18) | (1 << 20) | (1 << 23);
+
+unsafe extern "C" fn callback(proxy: CF, kind: u32, event: CF, info: *mut c_void) -> CF {
+    let mut output = event;
+    embed::contain(|| unsafe { output = tap_event(proxy, kind, event, info) });
+    output
 }
-/// # Safety
-///
-/// `info` is the `TapContext` the tap was created with and `event` the
-/// event the tap delivered.
-unsafe fn tap_event(kind: u32, event: CF, info: *mut c_void) {
+
+/// `info` and `event` belong to the event tap for this invocation.
+unsafe fn tap_event(proxy: CF, kind: u32, event: CF, info: *mut c_void) -> CF {
     use crate::space_hotkey::Key;
     let context = unsafe { &*(info as *const TapContext) };
     if matches!(kind, 0xffff_fffe | 0xffff_ffff) {
-        let _ = context.sender.try_send(Input::TapDisabled);
-        return;
+        if context.sender.try_send(Input::TapDisabled).is_err() {
+            context.dropped.store(true, Ordering::Release);
+        }
+        return event;
     }
     let flags = unsafe { CGEventGetFlags(event) };
     let code = unsafe { CGEventGetIntegerValueField(event, 9) };
-    // Control is dictation; Control+Option marks it "answer aloud".
-    let Ok(mut control) = context.control.try_borrow_mut() else {
-        return;
+    let key = match (kind, code) {
+        (10, code) if code == i64::from(SPACE_KEYCODE) => {
+            if unsafe { CGEventGetIntegerValueField(event, 8) } != 0 {
+                Key::Repeat
+            } else if flags & SPACE_MODIFIERS != 0 || context.busy.get() {
+                Key::ModifiedDown
+            } else {
+                context.space_flags.set(flags);
+                Key::Down
+            }
+        }
+        (11, code) if code == i64::from(SPACE_KEYCODE) => Key::Up,
+        (10, 53) => Key::Escape,
+        (10, _) => Key::Other,
+        _ => return event,
     };
-    let Some(key) = control.event(kind, code, flags, context.busy.get()) else {
-        return;
-    };
-    drop(control);
     let Ok(mut space) = context.space.try_borrow_mut() else {
-        return;
+        return event;
     };
     let action = space.key(key, context.origin.elapsed().as_millis() as u64);
     drop(space);
@@ -348,8 +364,20 @@ unsafe fn tap_event(kind: u32, event: CF, info: *mut c_void) {
         let _ = context.sender.try_send(Input::HotkeyDown);
     }
     if action.replay {
+        // Post after this tap, in order and before any key that caused rollover.
+        for down in [true, false] {
+            let replay =
+                Owned(unsafe { CGEventCreateKeyboardEvent(ptr::null(), SPACE_KEYCODE, down) });
+            if !replay.0.is_null() {
+                unsafe {
+                    CGEventSetFlags(replay.0, context.space_flags.get());
+                    CGEventTapPostEvent(proxy, replay.0);
+                }
+            }
+        }
         let _ = context.sender.try_send(Input::HotkeyAbort);
     }
+    if action.consume { ptr::null() } else { event }
 }
 impl EventTap {
     fn new(sender: mpsc::SyncSender<Input>) -> Option<Self> {
@@ -359,14 +387,14 @@ impl EventTap {
             space: RefCell::new(Default::default()),
             origin: Instant::now(),
             busy: std::cell::Cell::new(false),
-            control: RefCell::new(Default::default()),
+            space_flags: Cell::new(0),
         });
         let port = unsafe {
             CGEventTapCreate(
                 1,
                 0,
-                1, // Listen only: Control does not need to suppress or replay typing.
-                (1 << 12) | (1 << 10),
+                0, // Suppress the held Space and replay ordinary typing.
+                (1 << 11) | (1 << 10),
                 callback,
                 (&mut *context as *mut TapContext).cast(),
             )
@@ -703,8 +731,6 @@ struct Shell {
     started: Instant,
     released: Instant,
     retry_at: Instant,
-    smoke: bool,
-    smoke_started: bool,
     launched: Instant,
     receiving: Arc<AtomicBool>,
     microphone_startup: crate::capture::MicrophoneStartup,
@@ -724,7 +750,7 @@ struct Shell {
     speech_stage: crate::fallback::Stage,
     remote_mode: bool,
     recording_remote: bool,
-    /// The dictation being finished was Control+Option.
+    /// The dictation being finished was Option+Space.
     recording_speak: bool,
     recording_remote_target: Option<RustDeskWindow>,
     remote_toggle: MenuItem,
@@ -811,7 +837,7 @@ impl Shell {
                     unreachable!("the standalone menu is a menu bar item's menu")
                 };
                 let tray = TrayIconBuilder::new()
-                    .with_title("Control")
+                    .with_title("Murmur")
                     .with_tooltip("Murmur")
                     .with_menu(Box::new(bar.clone()))
                     .build()
@@ -892,8 +918,6 @@ impl Shell {
             started: Instant::now(),
             released: Instant::now(),
             retry_at: Instant::now(),
-            smoke: std::env::args().any(|a| a == "--smoke"),
-            smoke_started: false,
             launched: Instant::now(),
             receiving: Arc::new(AtomicBool::new(false)),
             microphone_startup: Default::default(),
@@ -1112,12 +1136,9 @@ impl Shell {
             perform(permissions::request(grant, &snapshot));
         }
         let warning = snapshot.warning().or_else(|| {
-            self.tap.is_none().then(|| {
-                format!(
-                    "Keyboard access unavailable — Reopen Murmur or use Start dictation in the {} menu",
-                    crate::menu_name()
-                )
-            })
+            self.tap
+                .is_none()
+                .then(|| "Keyboard access unavailable · choose Reopen Murmur".into())
         });
         if warning != self.warning {
             let show = warning.is_some() || self.core.phase == Phase::Idle;
@@ -1164,8 +1185,8 @@ impl Shell {
                 }
                 _ => message.into(),
             },
-            None if self.remote_mode => "Hold Control to record for remote review".into(),
-            None => "Hold Control to dictate".into(),
+            None if self.remote_mode => "Hold Space to record for remote review".into(),
+            None => "Hold Space to dictate".into(),
         }
     }
     fn cancel(&mut self) {
@@ -1178,7 +1199,7 @@ impl Shell {
         }
     }
     fn start(&mut self) {
-        // Gate both shortcut and menu starts before focus preflight or capture.
+        // Check grants before focus preflight or capture.
         let remote_target = RustDeskWindow::selected();
         let route = if remote_target.is_some() {
             Route::RustDesk
@@ -1374,7 +1395,7 @@ impl Shell {
             Preflight::Refuse(failure) => Err(failure),
         }
     }
-    /// Asks the frontmost app to build its accessibility tree before Control is held.
+    /// Asks the frontmost app to build its accessibility tree before Space is held.
     fn prewarm(&mut self) {
         if self.prewarm_checked.elapsed() < Duration::from_millis(250) {
             return;
@@ -1442,6 +1463,23 @@ impl Shell {
     }
     /// Leave nothing of dictation running (D6). Loaded models are released
     /// by the caller, since they outlive any one shell.
+    fn close_microphone(&self) {
+        use crate::capture::{MIC_STOP_DEADLINE, MicrophoneState};
+        self.control.store(2, Ordering::Release);
+        let deadline = Instant::now() + MIC_STOP_DEADLINE;
+        while matches!(
+            self.microphone_startup.state(),
+            MicrophoneState::Preparing
+                | MicrophoneState::Starting
+                | MicrophoneState::Capturing
+                | MicrophoneState::Stopping
+                | MicrophoneState::CleaningUp
+        ) && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn unmount(&mut self) {
         // Cancel, not stop: a dictation in progress must insert nothing.
         self.microphone_readiness.cancel();
@@ -1457,6 +1495,7 @@ impl Shell {
             unsafe { NSEvent::removeMonitor(&monitor) };
         }
         self.pill.panel.orderOut(None);
+        self.close_microphone();
     }
     fn suspend_for_sleep(&mut self) {
         self.microphone_readiness.cancel();
@@ -1480,10 +1519,10 @@ impl Shell {
             // Explicit app exit wins; stale dictation/menu commands do not replay.
             // Embedded there is no Quit item, and the process is the host's.
             if id == "quit" && !embed::embedded() {
+                self.close_microphone();
                 std::process::exit(0);
             }
         }
-        self.smoke_started = true;
         if interrupted {
             self.show("Sleep interrupted dictation; release the shortcut and try again");
         }
@@ -1558,7 +1597,10 @@ impl Shell {
                 (host.request_quit)();
                 Ok(())
             }
-            None => std::process::exit(0),
+            None => {
+                self.close_microphone();
+                std::process::exit(0);
+            }
         }
     }
     /// Never leave dictation locked behind microphone ownership that cannot
@@ -1669,19 +1711,6 @@ impl Shell {
         self.vocabulary_menu
             .menu
             .set_enabled(self.core.phase == Phase::Idle);
-        if self.smoke && !self.smoke_started && self.launched.elapsed() > Duration::from_secs(2) {
-            self.smoke_started = true;
-            if self.core.start_manual() {
-                self.start();
-            }
-        }
-        if self.smoke
-            && self.core.phase == Phase::Recording
-            && self.started.elapsed() > Duration::from_secs(10)
-            && self.core.stop()
-        {
-            self.finish();
-        }
         if let Some(tap) = &self.tap {
             tap._context.busy.set(
                 self.core.phase == Phase::Processing
@@ -1699,16 +1728,17 @@ impl Shell {
             }
         }
 
-        if self
-            .tap
-            .as_ref()
-            .is_some_and(|tap| tap._context.dropped.swap(false, Ordering::AcqRel))
+        if let Some(tap) = &self.tap
+            && tap._context.dropped.swap(false, Ordering::AcqRel)
         {
+            tap._context.space.borrow_mut().suspend();
+            unsafe { CGEventTapEnable(tap.port.0, true) }
+            while self.input.try_recv().is_ok() {}
             self.cancel();
             self.show("Input queue overflow; dictation cancelled");
         }
         while let Ok(event) = self.input.try_recv() {
-            if matches!(event, Input::Flags(false, _) | Input::HotkeyAbort) {
+            if matches!(event, Input::SpaceReleased | Input::HotkeyAbort) {
                 self.microphone_readiness.cancel();
             }
             match event {
@@ -1717,27 +1747,22 @@ impl Shell {
                     self.indicator.arm(now)
                 }
                 Input::HotkeyAbort => self.indicator.disarm(),
-                Input::Flags(down, other) => match self.core.flags(down, other) {
-                    Some("start") => self.start(),
-                    Some("finish") => {
-                        // Control+Option: the agent should answer aloud.
-                        self.recording_speak = self
-                            .tap
-                            .as_ref()
-                            .is_some_and(|tap| tap._context.control.borrow().speak());
-                        self.finish()
+                Input::SpaceHeld { speak } => {
+                    if self.core.start_manual() {
+                        self.recording_speak = speak;
+                        self.start();
                     }
-                    Some("cancel") => {
-                        self.control.store(2, Ordering::Release);
-                        self.focus = None;
-                        self.show("Cancelled Control shortcut")
+                }
+                Input::SpaceReleased => {
+                    if self.core.stop() {
+                        self.finish();
                     }
-                    _ => {}
-                },
+                }
                 Input::Cancel => self.cancel(),
                 Input::TapDisabled => {
                     self.cancel();
                     if let Some(tap) = &self.tap {
+                        tap._context.space.borrow_mut().suspend();
                         unsafe { CGEventTapEnable(tap.port.0, true) }
                     }
                 }
@@ -1825,7 +1850,7 @@ impl Shell {
                         "Remote review mode: Off"
                     });
                     if self.remote_mode {
-                        self.show("Hold Control to record for remote review");
+                        self.show("Hold Space to record for remote review");
                     } else {
                         self.indicator.clear();
                         self.status(&self.ready());
@@ -1907,9 +1932,6 @@ impl Shell {
                 "local_restore" if self.core.phase == Phase::Idle && !self.remote_mode => {
                     self.restore_local_clipboard();
                 }
-                "start" if self.core.start_manual() => {
-                    self.start();
-                }
                 "stop" if self.core.stop() => {
                     self.finish();
                 }
@@ -1939,13 +1961,14 @@ impl Shell {
                 }
                 // Embedded, the process is the host's to end.
                 "quit" if !embed::embedded() => {
-                    self.control.store(2, Ordering::Release);
+                    self.close_microphone();
                     std::process::exit(0)
                 }
                 _ => {}
             }
         }
-        if self.core.phase == Phase::Recording && self.started.elapsed() >= Duration::from_secs(120)
+        if self.core.phase == Phase::Recording
+            && self.started.elapsed() >= crate::capture::MAX_CAPTURE_DURATION
         {
             self.core.stop();
             self.finish();
@@ -2086,7 +2109,7 @@ impl Shell {
             microphone,
         );
         // A streaming engine's partial replaces the listening bars while
-        // Control is held (nolanmak/murmur-deprecated#100). Display only: it is never inserted.
+        // Space is held (nolanmak/murmur-deprecated#100). Display only: it is never inserted.
         if matches!(look, Look::Listening | Look::Starting)
             && let Some(text) = self.speech_progress.live()
         {
@@ -2694,13 +2717,12 @@ impl Items {
         } else {
             Root::Bar(Menu::new())
         };
-        let status = MenuItem::with_id(embed::id("status"), "Hold Control to dictate", false, None);
+        let status = MenuItem::with_id(embed::id("status"), "Hold Space to dictate", false, None);
         let transcription_menu = super::macos_transcription::TranscriptionMenu::new()?;
         let language_menu = super::macos_language::LanguageMenu::new(paths.profile.clone())?;
         let vocabulary_menu = super::macos_vocabulary::VocabularyMenu::new(paths.profile)?;
         let cleanup_menu = super::macos_cleanup::CleanupMenu::new(paths.cleanup, paths.policy)?;
         let cancel = item("cancel", "Cancel dictation (Esc)");
-        let start = item("start", "Start dictation");
         let stop = item("stop", "Stop dictation");
         let copy = item("copy", "Copy Last Transcript (replaces clipboard)");
         let setup = item("setup", "Set up permissions");
@@ -2717,7 +2739,6 @@ impl Items {
         root.append(&vocabulary_menu.menu)?;
         root.append(&cleanup_menu.menu)?;
         for entry in [
-            &start,
             &stop,
             &cancel,
             &copy,

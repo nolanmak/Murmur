@@ -408,6 +408,100 @@ async fn batch_gateway(text: &'static str) -> (String, tokio::task::JoinHandle<u
 
 // ------------------------------------------------------------ tests
 
+#[derive(Default)]
+struct ManualTapSource {
+    sink: Mutex<Option<Box<dyn FrameSink>>>,
+    stopped: AtomicBool,
+}
+
+impl ManualTapSource {
+    fn send(&self) {
+        self.sink.lock().unwrap().as_mut().unwrap().on_frames(
+            &[0.25; 320],
+            CaptureTimestamp::new(0, 0),
+            FrameFlags::empty(),
+        );
+    }
+}
+
+struct ManualTap(TapId, Arc<ManualTapSource>);
+
+impl AudioTap for ManualTap {
+    fn id(&self) -> &TapId {
+        &self.0
+    }
+
+    fn format(&self) -> StreamFormat {
+        StreamFormat::new(16_000, 1, SampleFormat::F32)
+    }
+
+    fn format_is_authoritative(&self) -> bool {
+        true
+    }
+
+    fn start(&mut self, sink: Box<dyn FrameSink>) -> Result<StreamFormat, TapError> {
+        *self.1.sink.lock().unwrap() = Some(sink);
+        self.1.send();
+        Ok(self.format())
+    }
+
+    fn stop(&mut self) -> Result<(), TapError> {
+        self.1.sink.lock().unwrap().take();
+        self.1.stopped.store(true, Ordering::Release);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn duration_limit_and_attempt_shutdown_close_the_microphone() {
+    for abort in [false, true] {
+        let backend = FakeBackend::new(Script::Speak {
+            final_text: "Fixture speech.".into(),
+        });
+        let provider = streaming(&service(&backend), None);
+        let source = Arc::new(ManualTapSource::default());
+        let tap = ManualTap(TapId::mic("lifecycle"), source.clone());
+        let attempt = tokio::spawn(murmur::capture::run_provider_observed(
+            Box::new(tap),
+            provider,
+            Arc::new(AtomicU8::new(0)),
+            Arc::new(AtomicBool::new(false)),
+        ));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while backend.log().samples == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        if abort {
+            attempt.abort();
+            assert!(attempt.await.unwrap_err().is_cancelled());
+        } else {
+            use futures_util::FutureExt;
+            // Deliver a fresh frame at the limit. Keep the jump and frame
+            // delivery in one poll so the stall watchdog sees live input.
+            source.send();
+            tokio::time::pause();
+            let _ = tokio::time::advance(Duration::from_secs(120)).now_or_never();
+            tokio::time::resume();
+            let result = tokio::time::timeout(Duration::from_secs(2), attempt)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(result.as_deref(), Ok("Fixture speech."));
+        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !source.stopped.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn partials_show_while_held_and_only_the_final_is_returned() {
     let backend = FakeBackend::new(Script::Speak {

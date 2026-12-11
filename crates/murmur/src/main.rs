@@ -7,7 +7,7 @@ fn main() {
         "run     On macOS dictation runs inside the Murmur app; open the app instead"
     };
     let desktop_controls = if cfg!(target_os = "macos") {
-        "\n\nIn the Murmur app: hold Control to dictate; release to insert; Esc cancels."
+        "\n\nIn the Murmur app: hold Space to dictate; release to insert; Esc cancels."
     } else {
         ""
     };
