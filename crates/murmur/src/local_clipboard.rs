@@ -31,6 +31,7 @@ pub enum WriteFailure {
     Owned(Revision),
 }
 pub trait Board {
+    fn revision(&self) -> Revision;
     fn snapshot(&mut self) -> Result<Snapshot, Failure>;
     fn replace(&mut self, expected: Revision, items: &[Item]) -> Result<Revision, WriteFailure>;
     fn dispatch_paste(&mut self) -> bool;
@@ -93,7 +94,7 @@ impl Lease {
                 data: text.as_bytes().to_vec(),
             }],
         }];
-        match board.replace(before.revision, &replacement) {
+        let owned = match board.replace(before.revision, &replacement) {
             Ok(owned) => {
                 let original = self
                     .saved
@@ -101,6 +102,7 @@ impl Lease {
                     .map(|(_, items)| items)
                     .unwrap_or(before.items);
                 self.saved = Some((owned, original));
+                owned
             }
             Err(WriteFailure::Owned(owned)) => {
                 let original = self
@@ -114,6 +116,11 @@ impl Lease {
             }
             Err(WriteFailure::Changed) => return Err(Failure::Changed),
             Err(WriteFailure::Unchanged) => return Err(Failure::WriteFailed),
+        };
+        if board.revision() != owned {
+            self.saved = None;
+            self.reusable = false;
+            return Err(Failure::Changed);
         }
         self.reusable = board.dispatch_paste();
         if !self.reusable {

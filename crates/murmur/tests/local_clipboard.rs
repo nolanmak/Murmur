@@ -11,11 +11,16 @@ struct FakeBoard {
     fail_dispatch: bool,
     mutate_before_replace: bool,
     mutate_after_clear: bool,
+    mutate_after_write: bool,
     unavailable_snapshot: bool,
     changed_snapshot: bool,
     dispatches: usize,
 }
 impl Board for FakeBoard {
+    fn revision(&self) -> Revision {
+        Revision(self.revision)
+    }
+
     fn snapshot(&mut self) -> Result<Snapshot, Failure> {
         if self.unavailable_snapshot {
             return Err(Failure::UnsupportedClipboard);
@@ -51,7 +56,13 @@ impl Board for FakeBoard {
             return Err(WriteFailure::Owned(Revision(self.revision)));
         }
         self.items = items.to_vec();
-        Ok(Revision(self.revision))
+        let owned = Revision(self.revision);
+        if self.mutate_after_write {
+            self.revision += 1;
+            self.items = vec![text("newer owner")];
+            self.mutate_after_write = false;
+        }
+        Ok(owned)
     }
     fn dispatch_paste(&mut self) -> bool {
         self.dispatches += 1;
@@ -80,6 +91,20 @@ fn two_items_are_preserved_until_explicit_restore_even_after_delayed_paste() {
     assert!(board.items == vec![text("Café 👋")]); // no one-second timer
     lease.restore(&mut board).unwrap();
     assert!(board.items == vec![text("one"), text("two")]);
+}
+
+#[test]
+fn a_copy_after_the_transcript_write_prevents_paste_dispatch() {
+    let mut board = FakeBoard {
+        items: vec![text("one"), text("two")],
+        mutate_after_write: true,
+        ..Default::default()
+    };
+    let mut lease = Lease::default();
+    assert_eq!(lease.send(&mut board, "transcript"), Err(Failure::Changed));
+    assert_eq!(board.dispatches, 0);
+    assert!(!lease.pending());
+    assert!(board.items == vec![text("newer owner")]);
 }
 #[test]
 fn newer_copy_is_never_restored_over_and_failed_write_keeps_recovery() {
