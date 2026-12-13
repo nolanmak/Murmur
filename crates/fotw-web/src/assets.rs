@@ -207,10 +207,12 @@ mod tests {
         let html = std::str::from_utf8(&html.data).unwrap();
         let (_, header) = html.split_once("<header>").unwrap();
         let (header, _) = header.split_once("</header>").unwrap();
-        let (_, heading) = header.split_once("<h1").unwrap();
+        let heading = header.trim_start().strip_prefix("<h1").unwrap();
         let (heading, _) = heading.split_once("</h1>").unwrap();
+        let (logo, name) = heading.split_once("/>").unwrap();
 
-        assert!(heading.contains("Murmur"));
+        assert_eq!(name.trim(), "Murmur");
+        assert!(logo.contains("<img "));
         assert!(heading.contains("src=\"/assets/favicon.svg\""));
         assert!(heading.contains("alt=\"\""));
         assert!(Ui::get("favicon.svg").is_some());
