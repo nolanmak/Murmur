@@ -6,7 +6,10 @@ use capabilities::{DisplayProbe, Probe, Probes, Session, StartupError, detect};
 
 use crate::capture::{self, InputPreparation, MicrophoneStartup};
 use crate::core::{CompletionEffect, Dictation, Phase};
+use crate::space_hotkey::Command as Hotkey;
 use crate::vocabulary::ProfileFile as _;
+use crate::x11_shortcut::Shortcut;
+use std::borrow::Cow;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::{
@@ -17,12 +20,13 @@ use std::sync::{
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+const SHORTCUT_HEARTBEAT: Duration = Duration::from_millis(500);
 const UI_HELP: &str = "Cannot open the Murmur window. Run from a graphical desktop with Python 3, PyGObject and GTK 3 installed.";
 
 #[derive(serde::Serialize)]
 struct View<'a> {
     status: &'a str,
-    detail: &'a str,
+    detail: Cow<'a, str>,
     start: bool,
     stop: bool,
     cancel: bool,
@@ -39,6 +43,26 @@ struct Desktop {
     transcript: String,
     audio_issue: Option<String>,
     clipboard_ready: bool,
+    shortcut: Option<X11Shortcut>,
+    shortcut_failed: bool,
+}
+
+struct X11Shortcut {
+    policy: Shortcut,
+    origin: Instant,
+    heartbeat: Instant,
+    generation: Option<u64>,
+}
+
+impl X11Shortcut {
+    fn new(now: Instant) -> Self {
+        Self {
+            policy: Shortcut::default(),
+            origin: now,
+            heartbeat: now,
+            generation: None,
+        }
+    }
 }
 
 struct Attempt {
@@ -131,6 +155,70 @@ impl Desktop {
         }
     }
 
+    fn shortcut_command(&mut self, command: &str, now: Instant) {
+        let Some(shortcut) = &mut self.shortcut else {
+            return;
+        };
+        let clock = now.duration_since(shortcut.origin).as_millis() as u64;
+        let action = match command
+            .split_ascii_whitespace()
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            ["controls", mask, modified @ ("0" | "1")] => {
+                let Some(mask) = control_mask(mask) else {
+                    return;
+                };
+                let busy = self.attempt.is_some() || self.dictation.phase != Phase::Idle;
+                shortcut
+                    .policy
+                    .controls(mask, busy || *modified == "1", clock)
+            }
+            [kind @ ("sample" | "reset"), mask] => {
+                let Some(mask) = control_mask(mask) else {
+                    return;
+                };
+                shortcut.heartbeat = now;
+                if *kind == "sample" {
+                    shortcut.policy.sample(mask, clock)
+                } else {
+                    shortcut.policy.invalidate(mask)
+                }
+            }
+            ["chord"] => shortcut.policy.other(false, clock),
+            ["escape"] => shortcut.policy.other(true, clock),
+            ["failed"] => {
+                self.shortcut_lost();
+                return;
+            }
+            _ => return,
+        };
+        let owns_attempt = shortcut.generation == Some(self.dictation.generation());
+        match action {
+            Some(Hotkey::Start) => {
+                let previous = self.dictation.generation();
+                self.start();
+                let generation = self.dictation.generation();
+                if let Some(shortcut) = &mut self.shortcut {
+                    shortcut.generation =
+                        (previous != generation && self.attempt.is_some()).then_some(generation);
+                }
+            }
+            Some(Hotkey::Finish) if owns_attempt => self.command("stop"),
+            Some(Hotkey::Cancel) if owns_attempt => self.command("cancel"),
+            _ => {}
+        }
+    }
+
+    fn shortcut_lost(&mut self) {
+        if let Some(shortcut) = self.shortcut.take() {
+            self.shortcut_failed = true;
+            if shortcut.generation == Some(self.dictation.generation()) {
+                self.command("cancel");
+            }
+        }
+    }
+
     fn poll(&mut self) {
         let Some(attempt) = &self.attempt else { return };
         let result = match attempt.result.try_recv() {
@@ -198,7 +286,11 @@ impl Desktop {
             self.outcome.as_ref().map_or(
                 (
                     activity,
-                    "Use Start to dictate. Review and copy the result here.",
+                    if self.shortcut.is_some() {
+                        "Hold Control or use Start to dictate. Review and copy the result here."
+                    } else {
+                        "Use Start to dictate. Review and copy the result here."
+                    },
                 ),
                 |(status, text)| (*status, text.as_str()),
             )
@@ -207,7 +299,11 @@ impl Desktop {
         };
         View {
             status,
-            detail,
+            detail: if self.shortcut_failed && phase == Phase::Idle {
+                format!("{detail}\n\nGlobal Control shortcut unavailable.").into()
+            } else {
+                detail.into()
+            },
             start: phase == Phase::Idle
                 && self.attempt.is_none()
                 && mic == Mic::Idle
@@ -266,42 +362,69 @@ fn dictate(
     ))?
 }
 
+fn control_mask(value: &str) -> Option<u8> {
+    value.parse().ok().filter(|mask| *mask <= 3)
+}
+
 fn startup_capabilities(
     line: &str,
     audio: impl FnOnce() -> Probe,
 ) -> Result<capabilities::Capabilities, String> {
-    let (display, bus, clipboard) = match line {
-        "display-missing" => (DisplayProbe::Missing, Probe::Missing, Probe::Unsupported),
+    let (display, bus, clipboard, shortcut) = match line {
+        "display-missing" => (
+            DisplayProbe::Missing,
+            Probe::Missing,
+            Probe::Unsupported,
+            Probe::Unsupported,
+        ),
         _ => match line.split_whitespace().collect::<Vec<_>>().as_slice() {
             [
                 "ready",
                 backend @ ("x11" | "wayland"),
                 bus @ ("ready" | "missing" | "failed"),
                 clipboard @ ("ready" | "failed"),
-            ] => (
-                DisplayProbe::Connected(if *backend == "x11" {
-                    Session::X11
-                } else {
-                    Session::Wayland
-                }),
-                match *bus {
-                    "ready" => Probe::Ready,
-                    "missing" => Probe::Missing,
-                    _ => Probe::Failed,
-                },
-                if *clipboard == "ready" {
-                    Probe::Ready
-                } else {
-                    Probe::Failed
-                },
+                shortcut,
+            ] if matches!(
+                (*backend, *shortcut),
+                ("x11", "ready" | "failed") | ("wayland", "unsupported")
+            ) =>
+            {
+                (
+                    DisplayProbe::Connected(if *backend == "x11" {
+                        Session::X11
+                    } else {
+                        Session::Wayland
+                    }),
+                    match *bus {
+                        "ready" => Probe::Ready,
+                        "missing" => Probe::Missing,
+                        _ => Probe::Failed,
+                    },
+                    if *clipboard == "ready" {
+                        Probe::Ready
+                    } else {
+                        Probe::Failed
+                    },
+                    match *shortcut {
+                        "ready" => Probe::Ready,
+                        "failed" => Probe::Failed,
+                        _ => Probe::Unsupported,
+                    },
+                )
+            }
+            _ => (
+                DisplayProbe::Failed,
+                Probe::Unsupported,
+                Probe::Unsupported,
+                Probe::Unsupported,
             ),
-            _ => (DisplayProbe::Failed, Probe::Unsupported, Probe::Unsupported),
         },
     };
     detect(display, || Probes {
         bus,
         audio: audio(),
         clipboard,
+        shortcut,
         indicator: Probe::Ready,
         ..Probes::default()
     })
@@ -315,7 +438,15 @@ fn startup_capabilities(
 }
 
 pub fn run() -> Result<(), String> {
-    run_frontend(Command::new("python3").args(["-u", "-c", include_str!("linux/window.py")]))
+    run_frontend(Command::new("python3").args([
+        "-u",
+        "-c",
+        concat!(
+            include_str!("linux/x11.py"),
+            "\n",
+            include_str!("linux/window.py")
+        ),
+    ]))
 }
 
 fn run_frontend(command: &mut Command) -> Result<(), String> {
@@ -383,10 +514,22 @@ fn run_frontend(command: &mut Command) -> Result<(), String> {
     let mut desktop = Desktop {
         audio_issue,
         clipboard_ready: caps.clipboard.is_ready(),
+        shortcut: caps
+            .shortcut
+            .is_ready()
+            .then(|| X11Shortcut::new(Instant::now())),
+        shortcut_failed: caps.shortcut == Probe::Failed,
         ..Desktop::default()
     };
     let mut last = String::new();
     loop {
+        if desktop
+            .shortcut
+            .as_ref()
+            .is_some_and(|shortcut| shortcut.heartbeat.elapsed() >= SHORTCUT_HEARTBEAT)
+        {
+            desktop.shortcut_lost();
+        }
         desktop.poll();
         let next = serde_json::to_string(&desktop.view()).expect("serializable desktop view");
         if next != last {
@@ -396,7 +539,16 @@ fn run_frontend(command: &mut Command) -> Result<(), String> {
             last = next;
         }
         match receive.recv_timeout(Duration::from_millis(50)) {
-            Ok(command) => desktop.command(&command),
+            Ok(command) => {
+                if let Some(events) = command.strip_prefix("x11 ") {
+                    let now = Instant::now();
+                    for event in events.split('|') {
+                        desktop.shortcut_command(event, now);
+                    }
+                } else {
+                    desktop.command(&command);
+                }
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -439,25 +591,35 @@ mod tests {
         for (line, message) in [
             ("display-missing", "No graphical Linux session found"),
             ("display-failed", UI_HELP),
-            ("ready x11 bogus ready", UI_HELP),
-            ("ready unknown ready ready", UI_HELP),
+            ("ready x11 bogus ready ready", UI_HELP),
+            ("ready unknown ready ready ready", UI_HELP),
         ] {
             let result = startup_capabilities(line, || panic!("audio probed without a display"));
             assert!(result.err().unwrap().starts_with(message));
         }
 
-        for (line, session, bus, audio, clipboard) in [
+        for (line, session, bus, audio, clipboard, shortcut) in [
             (
-                "ready x11 missing ready",
+                "ready x11 missing ready ready",
                 Session::X11,
                 Probe::Missing,
                 Probe::Failed,
                 Probe::Ready,
+                Probe::Ready,
             ),
             (
-                "ready wayland failed failed",
+                "ready wayland failed failed unsupported",
                 Session::Wayland,
                 Probe::Failed,
+                Probe::Ready,
+                Probe::Failed,
+                Probe::Unsupported,
+            ),
+            (
+                "ready x11 ready ready failed",
+                Session::X11,
+                Probe::Ready,
+                Probe::Ready,
                 Probe::Ready,
                 Probe::Failed,
             ),
@@ -469,7 +631,7 @@ mod tests {
             assert_eq!(caps.clipboard, clipboard);
             assert!(caps.indicator.is_ready());
             assert!(!caps.insertion.is_ready());
-            assert!(!caps.shortcut.is_ready());
+            assert_eq!(caps.shortcut, shortcut);
         }
     }
 
@@ -500,6 +662,64 @@ mod tests {
         assert!(!view.copy);
         assert_eq!(view.detail, "Synthetic audio probe failure");
         assert_eq!(view.transcript, "Synthetic transcript");
+    }
+
+    #[test]
+    fn shortcut_loss_cancels_its_attempt_and_preserves_manual_controls() {
+        let now = Instant::now();
+        let mut desktop = Desktop {
+            shortcut: Some(X11Shortcut::new(now)),
+            ..Desktop::default()
+        };
+        let (send, control) = start_fixture(&mut desktop);
+        desktop.shortcut.as_mut().unwrap().generation = Some(desktop.dictation.generation());
+        desktop.shortcut_command("failed", now);
+        assert_eq!(control.load(Ordering::Acquire), 2);
+        send.send(Ok("Late synthetic transcript".into())).unwrap();
+        desktop.poll();
+        let view = desktop.view();
+        assert!(view.start);
+        assert!(view.detail.contains("Global Control shortcut unavailable"));
+        assert!(view.transcript.is_empty());
+
+        let (_send, manual_control) = start_fixture(&mut desktop);
+        desktop.shortcut_command("escape", now);
+        assert_eq!(manual_control.load(Ordering::Acquire), 0);
+        desktop.command("stop");
+        assert_eq!(manual_control.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn shortcut_events_cannot_cancel_a_manual_attempt() {
+        let now = Instant::now();
+        let mut desktop = Desktop {
+            shortcut: Some(X11Shortcut::new(now)),
+            ..Desktop::default()
+        };
+        let (_send, control) = start_fixture(&mut desktop);
+        desktop.shortcut_command("controls 1 0", now);
+        desktop.shortcut_command("sample 1", now + Duration::from_millis(350));
+        desktop.shortcut_command("escape", now + Duration::from_millis(360));
+        desktop.shortcut_command("controls 0 0", now + Duration::from_millis(370));
+        desktop.shortcut_lost();
+        assert_eq!(control.load(Ordering::Acquire), 0);
+        assert_eq!(desktop.dictation.phase, Phase::Recording);
+    }
+
+    #[test]
+    fn shutdown_cancels_before_applying_a_ready_shortcut_result() {
+        let mut desktop = Desktop {
+            shortcut: Some(X11Shortcut::new(Instant::now())),
+            ..Desktop::default()
+        };
+        let (send, control) = start_fixture(&mut desktop);
+        desktop.shortcut.as_mut().unwrap().generation = Some(desktop.dictation.generation());
+        desktop.command("stop");
+        send.send(Ok("Late synthetic transcript".into())).unwrap();
+        desktop.close();
+        assert_eq!(control.load(Ordering::Acquire), 2);
+        assert!(desktop.attempt.is_none());
+        assert!(desktop.transcript.is_empty());
     }
 
     #[test]

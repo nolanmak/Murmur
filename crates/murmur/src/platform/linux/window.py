@@ -182,8 +182,31 @@ def run():
     review_box.hide()
     GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, read_views)
     clipboard_ready = clipboard is not None and display.supports_selection_notification()
-    send(f"ready {backend} {bus} {'ready' if clipboard_ready else 'failed'}")
-    Gtk.main()
+    shortcut = None
+    if backend == "x11":
+        try:
+            shortcut = X11Shortcut(display.get_name())
+        except (AttributeError, OSError, RuntimeError):
+            pass
+    capability = "ready" if shortcut else "failed" if backend == "x11" else "unsupported"
+    send(f"ready {backend} {bus} {'ready' if clipboard_ready else 'failed'} {capability}")
+    if shortcut is not None:
+        send(f"x11 reset {shortcut.control_mask(shortcut.down)}")
+
+        def poll_shortcut():
+            try:
+                shortcut.poll(send)
+            except (OSError, RuntimeError):
+                send("x11 failed")
+                return GLib.SOURCE_REMOVE
+            return GLib.SOURCE_CONTINUE
+
+        GLib.timeout_add(20, poll_shortcut)
+    try:
+        Gtk.main()
+    finally:
+        if shortcut is not None:
+            shortcut.close()
 
 
 if __name__ == "__main__":
