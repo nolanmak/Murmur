@@ -1270,6 +1270,7 @@ async fn a_row_left_sending_at_restart_needs_review() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_release_send_in_flight_holds_off_a_restart() {
     use crate::quiescence::{Job, is_running};
     let r = rig();

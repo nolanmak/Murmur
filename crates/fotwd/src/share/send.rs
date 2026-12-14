@@ -570,6 +570,7 @@ mod tests {
         assert_eq!(*gws.marked_running.lock().unwrap(), [true]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_send_reaches_gws_once_and_records_sent() {
         let (mut db, id, root) = setup("happy");
