@@ -1566,7 +1566,7 @@ function renderCaptureHealth(body) {
     quiet: "Silence detected",
     recovering: "Recovering audio",
     exhausted: "Automatic recovery stopped",
-    cleanup_blocked: "Audio cleanup incomplete; reopen FlyOnTheWall",
+    cleanup_blocked: "Audio cleanup incomplete; reopen Murmur",
     stopped: "Stopped",
     unavailable: "Unavailable",
   };
@@ -2573,9 +2573,9 @@ function actionsRow(detail) {
 const TALK_MESSAGES = {
   bad_request: "That meeting can't be opened in a session.",
   not_found: "That meeting no longer exists.",
-  not_bundled: "Talk works only from the installed FlyOnTheWall app.",
+  not_bundled: "Talk works only from the installed Murmur app.",
   unsupported_path: "Talk can't run from a folder whose path has quotes or backslashes in it.",
-  automation_denied: "Allow FlyOnTheWall to control Terminal in System Settings → Privacy & Security → Automation, then try again.",
+  automation_denied: "Allow Murmur to control Terminal in System Settings → Privacy & Security → Automation, then try again.",
   launch_failed: "Couldn't open Terminal for the session.",
 };
 
@@ -2633,7 +2633,7 @@ function talkButton(meetingId, client, label) {
 async function main() {
   await redeemHandoff();
   if (!token()) {
-    say("This tab is not authorised. Click the FlyOnTheWall app icon to open a fresh one.");
+    say("This tab is not authorised. Click the Murmur app icon to open a fresh one.");
     return;
   }
   el.search.addEventListener("input", onSearch);

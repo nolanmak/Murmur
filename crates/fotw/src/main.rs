@@ -53,7 +53,7 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            println!("FlyOnTheWall record — {}s", options.seconds);
+            println!("Murmur record — {}s", options.seconds);
             match options.run(
                 fotwd::capture_settings::configured_diagnostic,
                 record::record,
@@ -125,7 +125,7 @@ impl FrameSink for ProbeSink {
 }
 
 fn doctor() -> ExitCode {
-    println!("FlyOnTheWall doctor");
+    println!("Murmur doctor");
     println!("  os            : {}", os_version());
     println!(
         "  bundled       : {}",

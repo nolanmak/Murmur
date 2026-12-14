@@ -1119,3 +1119,50 @@ async fn accepted_start_saves_a_disclosure_acknowledgement_with_the_meeting() {
     assert_eq!(doc.disclosures[0].channel, "acknowledgement");
     assert!(doc.disclosures[0].disclosed_at_ms <= doc.meeting.started_at_ms);
 }
+
+/// Dictation shares the recorder's process and may restart it to free a
+/// stuck microphone (docs/specs/MURMUR_MERGE.md D11). Once that restart is
+/// permitted nothing may begin; if it is called off, recording works again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permitted_restart_refuses_new_recordings_until_it_is_called_off() {
+    let root_dir = scratch("relaunching-refuses-start");
+    let root = root_dir.path();
+    let configured = Arc::new(AtomicU64::new(0));
+    let opened = Arc::new(AtomicU64::new(0));
+    let rec = Arc::new(counted_native_recorder(
+        &root.join("sessions"),
+        configured.clone(),
+        opened.clone(),
+    ));
+    let gate = fotwd::quiescence::Quiescence::new(rec.clone());
+    assert!(gate.quiescent(), "{:?}", gate.busy());
+    assert!(gate.permit_restart());
+
+    let refused = rec.start().expect_err("the dashboard start is refused");
+    assert!(format!("{refused:?}").contains("restarting"), "{refused:?}");
+    assert!(
+        rec.start_native(
+            fotw_shell::StartOrigin::Hotkey,
+            true,
+            fotwd::session::StopSignal::new()
+        )
+        .is_err(),
+        "and so is the hotkey"
+    );
+    assert_eq!(opened.load(Ordering::SeqCst), 0, "no capture was opened");
+    assert!(!rec.shutdown_status().closing, "this is not a shutdown");
+
+    // Other work appears before the restart happens: the gate says no and
+    // the refusal is lifted.
+    let gate = fotwd::quiescence::Quiescence::new(rec.clone()).also("a model install", || true);
+    assert_eq!(gate.busy(), ["a model install"]);
+    assert!(!gate.permit_restart());
+    rec.start().expect("recording works again");
+    assert!(until(|| rec.status().state == RecordingState::Recording).await);
+
+    // And a recording in progress is a reason on its own.
+    let gate = fotwd::quiescence::Quiescence::new(rec.clone());
+    assert!(gate.busy().contains(&"recording"), "{:?}", gate.busy());
+    assert!(!gate.permit_restart());
+    let _ = rec.stop();
+}

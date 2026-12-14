@@ -32,6 +32,38 @@ pub trait SurfaceHost {
     fn should_exit(&self) -> bool {
         false
     }
+    /// A click on a menu item this shell did not create, with the item's id
+    /// as given. The shell is the only reader of the process-wide menu
+    /// events, so a host that adds items to the tray hears of them here.
+    fn on_foreign_menu(&mut self, _id: &str) {}
+    /// The host's own turn on the AppKit main thread, once per pump after
+    /// [`tick`](Self::tick). Like `tick`, it must not block.
+    #[cfg(target_os = "macos")]
+    fn tick_native(&mut self, _native: &crate::platform::macos::NativeContext<'_>) {}
+}
+
+/// Where a menu click goes.
+// Only the macOS pump routes native menu events.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuRoute<'a> {
+    /// One of this shell's rows.
+    Action(MenuAction),
+    /// An item the host added: forwarded untouched, never acted on here.
+    Foreign(&'a str),
+    /// One of this shell's ids that is not a command (the status line).
+    Ignored,
+}
+
+/// Every id this shell creates starts `fotw.`; anything else is the host's.
+// Only the macOS pump routes native menu events.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn route_menu(id: &str) -> MenuRoute<'_> {
+    match MenuAction::from_id(id) {
+        Some(action) => MenuRoute::Action(action),
+        None if id.starts_with("fotw.") => MenuRoute::Ignored,
+        None => MenuRoute::Foreign(id),
+    }
 }
 impl<H: ShellHost> SurfaceHost for ShellRuntime<H> {
     fn on_event(&mut self, event: SurfaceEvent, now: Monotonic) {
@@ -172,5 +204,22 @@ mod tests {
         assert!(fake.calls().contains(&HostCall::StartCapture));
         SurfaceHost::on_event(&mut runtime, SurfaceEvent::Stop, Monotonic::ZERO);
         assert!(fake.calls().contains(&HostCall::StopCapture));
+    }
+
+    #[test]
+    fn recorder_clicks_reach_the_recorder_and_foreign_clicks_only_the_host() {
+        for action in MenuAction::ALL {
+            assert_eq!(route_menu(action.id()), MenuRoute::Action(action));
+        }
+        for id in ["dictation:start", "dictation:host:toggle", "quit", "1001"] {
+            assert_eq!(route_menu(id), MenuRoute::Foreign(id), "{id}");
+            assert!(
+                MenuAction::from_id(id).is_none(),
+                "{id} runs no recorder action"
+            );
+        }
+        // The shell's own non-command rows go nowhere.
+        assert_eq!(route_menu("fotw.status"), MenuRoute::Ignored);
+        assert_eq!(route_menu("fotw.extension"), MenuRoute::Ignored);
     }
 }

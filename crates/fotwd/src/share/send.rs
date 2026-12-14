@@ -285,6 +285,8 @@ pub fn send(
     req: &ShareRequest,
     sender: &mut dyn FnMut() -> Result<String, String>,
 ) -> SendResult {
+    // A restart of the process waits for this (quiescence, #448).
+    let _running = crate::quiescence::running(crate::quiescence::Job::ShareSend);
     // A repeated token answers with its row before anything else, so a
     // double click never re-validates, re-checks the sender or re-sends.
     if let Ok(Some(row)) = db.share_by_token(&req.client_token) {
@@ -444,6 +446,8 @@ mod tests {
     #[cfg(unix)]
     #[derive(Default)]
     struct FakeGws {
+        /// Whether a Share send was marked as running each time `gws` ran.
+        marked_running: Mutex<Vec<bool>>,
         sent: Mutex<Vec<Captured>>,
         answer: Mutex<Option<Result<Option<String>, MailError>>>,
     }
@@ -457,6 +461,12 @@ mod tests {
             m: &MailMessage<'_>,
         ) -> Result<Option<String>, MailError> {
             use std::os::unix::fs::PermissionsExt;
+            self.marked_running
+                .lock()
+                .unwrap()
+                .push(crate::quiescence::is_running(
+                    crate::quiescence::Job::ShareSend,
+                ));
             let files = m
                 .attachments
                 .iter()
@@ -544,6 +554,22 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn a_send_in_flight_holds_off_a_restart() {
+        let (mut db, id, root) = setup("quiescence");
+        let gws = FakeGws::default();
+        let mut calls = 0;
+        go(
+            &mut db,
+            &gws,
+            &root,
+            &id,
+            &request(&["ana@example.com"], (true, false, false)),
+            &mut calls,
+        );
+        assert_eq!(*gws.marked_running.lock().unwrap(), [true]);
+    }
+
     #[test]
     fn a_send_reaches_gws_once_and_records_sent() {
         let (mut db, id, root) = setup("happy");

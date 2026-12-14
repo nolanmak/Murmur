@@ -248,7 +248,7 @@ async fn reopen_for_launch(
 
 fn check_reentry_mode(native_requested: bool, existing_native: bool) -> Result<(), String> {
     if native_requested && !existing_native {
-        Err("A dashboard-only FlyOnTheWall daemon is already running. Its dashboard remains available. Finish and save its recording, quit the old fotwd process in Activity Monitor, then reopen the app for native controls.".into())
+        Err("A dashboard-only Murmur daemon is already running. Its dashboard remains available. Finish and save its recording, quit the old fotwd process in Activity Monitor, then reopen the app for native controls.".into())
     } else {
         Ok(())
     }
@@ -792,8 +792,8 @@ async fn serve_until_stopped(
     // recording they only discover afterwards.
     if !crate::recording::DaemonRecorder::launched_as_app() {
         println!("  ! Start will record through this terminal's audio grant, not");
-        println!("    FlyOnTheWall's. For a real meeting, launch the bundle:");
-        println!("      open -a FlyOnTheWall.app --args serve --port <n>");
+        println!("    Murmur's. For a real meeting, launch the bundle:");
+        println!("      open -a Murmur.app --args serve --port <n>");
     }
 
     println!("  listening  : http://{addr}");
@@ -847,6 +847,17 @@ async fn serve_until_stopped(
     if let Some(startup) = native {
         let (actions, requests) = std::sync::mpsc::sync_channel(4);
         let (feedback, feedback_receiver) = std::sync::mpsc::sync_channel(4);
+        // Whatever the dictation setting: agent voice uses this CLI too.
+        #[cfg(all(target_os = "macos", feature = "dictation"))]
+        if let (Some(home), Ok(exe)) = (std::env::var_os("HOME"), std::env::current_exe()) {
+            crate::dictation::repoint_cli(
+                &Path::new(&home).join(".local/bin/murmur"),
+                &exe.with_file_name("murmur"),
+                murmur::bundle::identifier,
+            );
+        }
+        #[cfg(all(target_os = "macos", feature = "dictation"))]
+        let dictation = dictation_config(&root, Arc::clone(&recorder), &state, &cleanup);
         let bridge = crate::native_bridge::RecorderBridge::spawn(recorder, startup.gate.clone())?;
         let home = std::env::var("FOTW_JURISDICTION").unwrap_or_else(|_| "US-CA".into());
         let notice = crate::consent::Rules::builtin()
@@ -860,6 +871,8 @@ async fn serve_until_stopped(
         )
         .with_owner(owner.clone())
         .with_feedback(feedback_receiver);
+        #[cfg(all(target_os = "macos", feature = "dictation"))]
+        let host = host.with_dictation(dictation);
         // Load before starting the read-only sampler. Corrupt saved suppression
         // must not silently re-enable automatic offers; manual Start still works.
         let host = match crate::open_library(&root).and_then(|db| {
@@ -996,6 +1009,41 @@ pub fn start_release(
 /// outside is the whole of this issue. A [`Pulse`](crate::journal::Pulse)
 /// resolves it: the answer goes to the journal when it changes, and once an
 /// hour when it does not.
+/// What the native host needs to run dictation in this process (#448): the
+/// setting, decided now if this is the first launch that has one, and the
+/// gate on restarts.
+#[cfg(all(target_os = "macos", feature = "dictation"))]
+fn dictation_config(
+    root: &Path,
+    recorder: Arc<crate::recording::DaemonRecorder>,
+    state: &fotw_web::AppState,
+    cleanup: &Arc<crate::post_pass::controller::Controller>,
+) -> crate::dictation_macos::Config {
+    use crate::dictation::SETTING_KEY;
+    let cleanup = Arc::clone(cleanup);
+    let models = state.model_setup();
+    let gate = crate::quiescence::Quiescence::new(recorder)
+        .also("cleanup", move || cleanup.running())
+        .also("model install", move || {
+            models
+                .as_ref()
+                .is_some_and(|models| models.read().job.worker_running)
+        });
+    // Read before any dictation code runs, so nothing dictation writes can
+    // influence the first value (D8).
+    let enabled = crate::open_library(root).is_ok_and(|mut db| {
+        let stored = db.get_setting(SETTING_KEY).map_err(|e| e.to_string());
+        crate::dictation::load_setting(stored, crate::dictation_macos::old_murmur, |json| {
+            db.put_setting(SETTING_KEY, json).map_err(|e| e.to_string())
+        })
+    });
+    crate::dictation_macos::Config {
+        enabled,
+        gate: Arc::new(gate),
+        root: root.to_owned(),
+    }
+}
+
 fn spawn_github_pusher(exporter: Arc<GithubExporter>, health: Option<Arc<Health>>) {
     if let Err(e) = std::thread::Builder::new()
         .name("fotw-github".into())

@@ -1270,6 +1270,21 @@ async fn a_row_left_sending_at_restart_needs_review() {
 }
 
 #[test]
+fn a_release_send_in_flight_holds_off_a_restart() {
+    use crate::quiescence::{Job, is_running};
+    let r = rig();
+    let _id = r.scheduled_sync();
+    let seen: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let during = Arc::clone(&seen);
+    *r.mail.during_send.lock().unwrap() = Some(Box::new(move || {
+        during.lock().unwrap().push(is_running(Job::ReleaseSend));
+    }));
+    r.tick();
+    assert_eq!(*seen.lock().unwrap(), [true]);
+    *r.mail.during_send.lock().unwrap() = None;
+}
+
+#[test]
 #[cfg(unix)]
 fn cancel_loses_to_a_send_already_running_and_wins_before_it() {
     // Cancel lands first: the send's compare-and-set loses; nothing is sent.
@@ -1684,7 +1699,7 @@ async fn the_owner_notice_goes_out_when_a_row_needs_review() {
     assert_eq!(sent[0].to, ["owner@example.com"]);
     assert_eq!(
         sent[0].subject,
-        "FlyOnTheWall: 1 meeting waiting for release review"
+        "Murmur: 1 meeting waiting for release review"
     );
     r.advance(MIN);
     r.tick();

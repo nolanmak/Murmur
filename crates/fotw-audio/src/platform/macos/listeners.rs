@@ -241,6 +241,23 @@ pub fn default_output_uid() -> Option<String> {
     Some(device.uid().ok()?.to_string())
 }
 
+/// A best-effort hint that the default input and output are both built in.
+/// macOS can expose these as one duplex device or as separate devices.
+/// This is only a route hint for onboarding. Acoustic coupling is measured
+/// separately because an external device can also play through speakers.
+#[must_use]
+pub fn likely_builtin_speaker_route() -> bool {
+    let (Ok(input), Ok(output)) = (
+        System::default_input_device(),
+        System::default_output_device(),
+    ) else {
+        return false;
+    };
+    let built_in = ca::DeviceTransportType::BUILT_IN;
+    output.transport_type().ok() == Some(built_in)
+        && (input == output || input.transport_type().ok() == Some(built_in))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

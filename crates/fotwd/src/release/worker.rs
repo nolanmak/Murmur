@@ -887,6 +887,8 @@ impl Worker {
 
     /// One send-loop tick.
     pub fn send_tick(&self) {
+        // A restart of the process waits for this (quiescence, #448).
+        let _running = crate::quiescence::running(crate::quiescence::Job::ReleaseSend);
         let now = (self.deps.clock)();
         let Some(settings) = self.settings() else {
             return;

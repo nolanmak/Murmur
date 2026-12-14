@@ -289,7 +289,7 @@ test('incomplete native cleanup explains restart and offers no retry',()=>{
  capture_health:{system:{state:'healthy'},mic:{state:'cleanup_blocked'}}});
  const panel=h.nodes.get('capture-health');
  assert.match(panel.textContent,/System audio: Healthy/);
- assert.match(panel.textContent,/Microphone: Audio cleanup incomplete; reopen FlyOnTheWall/);
+ assert.match(panel.textContent,/Microphone: Audio cleanup incomplete; reopen Murmur/);
  assert.equal(h.all(panel).some(n=>n.tagName==='button'&&!n.hidden),false);
 });
 

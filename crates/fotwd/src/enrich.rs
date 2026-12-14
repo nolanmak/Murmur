@@ -232,6 +232,12 @@ pub fn enriching_since(meeting_id: &str) -> Option<i64> {
     IN_FLIGHT.lock().ok()?.get(meeting_id).copied()
 }
 
+/// Whether any enrichment pass is running in this process.
+#[must_use]
+pub fn any_in_flight() -> bool {
+    IN_FLIGHT.lock().is_ok_and(|map| !map.is_empty())
+}
+
 /// Enrich against an open library and credential store.
 pub async fn enrich_meeting_with(
     db: &mut Db,

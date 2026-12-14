@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 
 [features]
+default = ["dictation"]
+# Hold-Control dictation in the recorder's process (docs/specs/MURMUR_MERGE.md
+# D6). The dependency exists on macOS only; elsewhere this does nothing.
+dictation = ["dep:murmur"]
 # Unqualified live AEC coordination; explicitly opt in for experiments only.
 # Normal app builds omit live coordination, admission and the pump adapter.
 experimental-aec = []
@@ -112,6 +116,9 @@ futures-util = { workspace = true, features = ["sink", "std"] }
 # Same objc2 0.6 / objc2-* 0.3 graph as fotw-shell, so `just tree-dup` holds.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.4"
+murmur = { path = "../murmur", optional = true }
+# The host's rows in the tray's Dictation submenu. Same version as fotw-shell.
+muda = "0.19"
 cidre = { version = "=0.20.0", default-features = false, features = ["ax"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSWorkspace"] }
 block2 = "0.6"

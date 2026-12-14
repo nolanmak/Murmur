@@ -20,7 +20,7 @@ Generation currently accepts transcripts up to 200 KB / 4,000 segments and manua
 notes up to 8,000 characters. Larger inputs return an explicit error before a model
 call; they are never silently shortened. The original meeting and any saved draft
 remain unchanged. Longer inputs need the full-coverage work tracked in
-[#235](https://github.com/nolanmak/FlyOnTheWall/issues/235).
+[#235](https://github.com/nolanmak/Murmur/issues/235).
 
 ## Create and download
 
