@@ -52,6 +52,12 @@ test:
     CARGO_BUILD_JOBS={{jobs}} cargo test --locked -p fotw-stt --example local_whisper_smoke
     if [[ "$(uname -s)" == Darwin ]]; then env -u FOTW_FLUIDAUDIO_SOURCE swift run --package-path tools/speech-eval/parakeet -j {{jobs}} parakeet-protocol-check; fi
     if [[ "$(uname -s)" == Darwin ]]; then just speechd-check; fi
+    if [[ "$(uname -s)" == Darwin ]]; then just packaging-check; fi
+
+# Exercise macOS assembly and notarization ordering with local fixtures.
+packaging-check:
+    bash tests/packaging/bundle-manifest.sh
+    bash tests/packaging/notarize.sh
 
 # The §9.4 search budget (#262). Wall-clock, so not part of `just test`:
 # run it in the release profile on an idle machine.
@@ -185,7 +191,7 @@ seam:
 bundle profile="release":
     #!/usr/bin/env bash
     set -euo pipefail
-    CARGO_BUILD_JOBS={{jobs}} cargo build -p fotwd -p murmur {{ if profile == "release" { "--release" } else { "" } }}
+    CARGO_BUILD_JOBS={{jobs}} cargo build --locked --target-dir target -p fotwd -p murmur {{ if profile == "release" { "--release" } else { "" } }}
     rm -rf "{{app}}"
     mkdir -p "{{app}}/Contents/MacOS" "{{app}}/Contents/Resources"
     cp "target/{{profile}}/fotwd" "{{app}}/Contents/MacOS/fotwd"
@@ -201,7 +207,7 @@ bundle profile="release":
     cp packaging/AppIcon.icns "{{app}}/Contents/Resources/AppIcon.icns"
     cp THIRD_PARTY_NOTICES.md "{{app}}/Contents/Resources/THIRD_PARTY_NOTICES.md"
     printf 'APPL????' > "{{app}}/Contents/PkgInfo"
-    plutil -lint "{{app}}/Contents/Info.plist"
+    bash scripts/verify-bundle-manifest.sh "{{app}}" "{{bundle_id}}" "{{speechd}}"
     echo "✓ assembled {{app}}"
 
 # THIRD_PARTY_NOTICES.md holds the notices and license texts for what fotwd
@@ -665,6 +671,7 @@ run: dev-sign
 release-sign identity:
     #!/usr/bin/env bash
     set -euo pipefail
+    bash scripts/verify-bundle-manifest.sh "{{app}}" "{{bundle_id}}" "{{speechd}}"
     find "{{app}}/Contents/MacOS" -type f -perm +111 -mindepth 2 -print0 \
       | xargs -0 -r -n1 codesign --force --options runtime --timestamp \
             --entitlements packaging/entitlements.plist --sign "{{identity}}"
@@ -690,6 +697,7 @@ release-sign identity:
 notarize keychain_profile:
     #!/usr/bin/env bash
     set -euo pipefail
+    codesign --verify --deep --strict "{{app}}"
     zip="{{build_dir}}/{{app_name}}.zip"
     staging=$(mktemp -d "{{build_dir}}/.notarize.XXXXXX")
     trap 'rm -rf "$staging"' EXIT
