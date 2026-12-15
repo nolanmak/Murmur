@@ -191,6 +191,10 @@ def wayland_shortcut(bus):
     return shortcut, close
 
 
+def probe_status(ready):
+    return "ready" if ready else "failed"
+
+
 def run():
     display = Gdk.Display.get_default()
     backend = {
@@ -232,7 +236,8 @@ def run():
     review_box.hide()
     GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, read_views)
     clipboard_ready = clipboard is not None and display.supports_selection_notification()
-    send(f"ready {backend} {bus} {'ready' if clipboard_ready else 'failed'}")
+    indicator_ready = status.get_mapped() and status.get_window() is not None
+    send(f"ready {backend} {bus} {probe_status(clipboard_ready)} {probe_status(indicator_ready)}")
     try:
         Gtk.main()
     finally:
