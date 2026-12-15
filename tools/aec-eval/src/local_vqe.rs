@@ -22,6 +22,14 @@ fn paths<'a>(
     Ok((model, library, model_path))
 }
 
+/// Every load is pinned to the one model the report names, so a file swapped
+/// between cases cannot be measured under the first file's identity.
+fn load(library: &Path, model_path: &Path, model: &'static PinnedModel) -> Result<Runtime> {
+    // SAFETY: the operator explicitly supplies a runtime they built from the
+    // pinned LocalVQE revision (see README); only the model can be verified.
+    Ok(unsafe { Runtime::load(library, model_path, &[model], 2) }?)
+}
+
 pub(super) fn run(args: &[OsString]) -> Result<()> {
     let (model, library, model_path) = paths(args, "--local-vqe-signals")?;
     let mut fixtures = Vec::new();
@@ -66,13 +74,13 @@ pub(super) fn run(args: &[OsString]) -> Result<()> {
                 let out = if backend == "passthrough" {
                     mic.clone()
                 } else {
-                    Runtime::load(library, model_path, &EVALUATED, 2)?
-                        .process_batch(&mic, reference)?
+                    load(library, model_path, model)?.process_batch(&mic, reference)?
                 };
+                let wall_ms = started.elapsed().as_secs_f64() * 1000.0;
                 if case == "near-only" {
                     lag = delay(&near, &out);
                 }
-                results.push(serde_json::json!({"backend":backend,"case":case,"metrics":metrics(clean,if case=="near-only" {&zero}else{&echo},&out,lag),"wall_ms_including_model_load":started.elapsed().as_secs_f64()*1000.0}));
+                results.push(serde_json::json!({"backend":backend,"case":case,"metrics":metrics(clean,if case=="near-only" {&zero}else{&echo},&out,lag),"wall_ms_including_model_load":wall_ms}));
             }
         }
         fixtures.push(serde_json::json!({"fixture":label,"far_seed":far_seed,"near_seed":near_seed,"room_taps":taps,"signal_qualification":quality_report(&results),"results":results}));
@@ -90,13 +98,13 @@ pub(super) fn run(args: &[OsString]) -> Result<()> {
 pub(super) fn run_clocked(args: &[OsString]) -> Result<()> {
     let (model, library, model_path) = paths(args, "--local-vqe-clocked-signals")?;
     // Load once up front so an unusable runtime fails before any fixture.
-    drop(Runtime::load(library, model_path, &EVALUATED, 2)?);
+    drop(load(library, model_path, model)?);
     let mut failure = None;
     let mut run = |far: &[f32],
                    mic: &[f32],
                    render: &[fotw_pipeline::ring::CaptureObservation],
                    capture: &[fotw_pipeline::ring::CaptureObservation]| {
-        match Runtime::load(library, model_path, &EVALUATED, 2) {
+        match load(library, model_path, model) {
             Ok(runtime) => clocked::run_backend(
                 localvqe::StreamingBackend::new(runtime),
                 far,
@@ -171,7 +179,7 @@ mod tests {
         let missing =
             std::env::temp_dir().join(format!("fotw-localvqe-absent-{}.gguf", std::process::id()));
         assert!(!missing.exists());
-        let error = Runtime::load(Path::new(&library), &missing, &EVALUATED, 2)
+        let error = load(Path::new(&library), &missing, &V1_4_AEC)
             .err()
             .expect("missing model must fail")
             .to_string();

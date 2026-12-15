@@ -105,6 +105,83 @@ pub fn verify(
         .ok_or(Error::Checksum)
 }
 
+/// Read and verify the whole file, returning the exact verified bytes.
+fn read_verified(
+    path: &Path,
+    allowed: &[&'static PinnedModel],
+) -> Result<(&'static PinnedModel, Vec<u8>), Error> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let file = std::fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    if !allowed.iter().any(|m| m.bytes == size) {
+        return Err(Error::Size);
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(size).map_err(|_| Error::Size)?);
+    file.take(size + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != size {
+        return Err(Error::Changed);
+    }
+    let hex: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let model = allowed
+        .iter()
+        .copied()
+        .find(|m| m.bytes == size && m.sha256 == hex)
+        .ok_or(Error::Checksum)?;
+    Ok((model, bytes))
+}
+
+/// A private copy of verified model bytes for native initialization, so the
+/// runtime never opens the caller's path and cannot read bytes that were not
+/// verified. Lives in a fresh owner-only directory; removed on drop.
+struct Snapshot {
+    dir: std::path::PathBuf,
+    path: std::path::PathBuf,
+}
+
+impl Snapshot {
+    fn new(bytes: &[u8], name: &str) -> Result<Self, Error> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "fotw-localvqe-{}-{nanos}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        // Fails rather than reusing anything already at this path.
+        builder.create(&dir)?;
+        let snapshot = Self {
+            path: dir.join(format!("{name}.gguf")),
+            dir,
+        };
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        std::io::Write::write_all(&mut options.open(&snapshot.path)?, bytes)?;
+        Ok(snapshot)
+    }
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_dir(&self.dir);
+    }
+}
+
 /// Validate a pair of PCM buffers before any native call.
 ///
 /// # Errors
@@ -202,7 +279,10 @@ impl<P: HopProcessor> crate::aec::Backend for StreamingBackend<P> {
 pub use native::Runtime;
 
 mod native {
-    use super::{Error, HOP_SAMPLES, HopProcessor, PinnedModel, RATE_HZ, validate_pcm, verify};
+    use super::{
+        Error, HOP_SAMPLES, HopProcessor, PinnedModel, RATE_HZ, Snapshot, read_verified,
+        validate_pcm,
+    };
     use libloading::Library;
     use std::{
         ffi::{CString, c_char, c_int},
@@ -235,29 +315,38 @@ mod native {
     }
 
     impl Runtime {
-        /// Verify the model against `allowed`, then load `library` and the model.
-        /// The model is verified again after native loading, so a file swapped
-        /// during initialization is refused.
+        /// Verify the model against `allowed`, then load `library` and
+        /// initialize from a private copy of exactly the verified bytes. The
+        /// runtime never opens `model_path` itself.
+        ///
+        /// # Safety
+        /// `library` is loaded and its initializers run; nothing here can
+        /// authenticate it (only the model is pinned). The caller must ensure
+        /// it is a trusted LocalVQE runtime built from revision
+        /// `7f61cd05095d42e56a135b303f5bb4d761da22b9`, whose initialization
+        /// and termination are sound to run in this process.
         ///
         /// # Errors
         /// Any verification refusal (before native code is loaded), a missing
         /// symbol, initialization failure or unexpected runtime shape.
-        pub fn load(
+        pub unsafe fn load(
             library: &Path,
             model_path: &Path,
             allowed: &[&'static PinnedModel],
             threads: u8,
         ) -> Result<Self, Error> {
-            let model = verify(model_path, allowed)?;
+            let (model, bytes) = read_verified(model_path, allowed)?;
+            let snapshot = Snapshot::new(&bytes, model.name)?;
+            drop(bytes);
             let runtime = |e: &dyn std::fmt::Display| Error::Runtime(e.to_string());
             let path = CString::new(
-                model_path
+                snapshot
+                    .path()
                     .to_str()
-                    .ok_or_else(|| Error::Runtime("model path must be UTF-8".into()))?,
+                    .ok_or_else(|| Error::Runtime("temporary path must be UTF-8".into()))?,
             )
             .map_err(|e| runtime(&e))?;
-            // SAFETY: the caller explicitly supplies a trusted runtime built
-            // from the pinned revision. Loading runs its initializers.
+            // SAFETY: upheld by this function's caller (see # Safety).
             let library = unsafe { Library::new(library) }.map_err(|e| runtime(&e))?;
             macro_rules! symbol {
                 ($name:literal, $ty:ty) => {
@@ -320,9 +409,8 @@ mod native {
                     "unexpected runtime shape or noise-gate refusal".into(),
                 ));
             }
-            if verify(model_path, &[model])? != model {
-                return Err(Error::Changed);
-            }
+            // The context has read the model; the private copy is removed here.
+            drop(snapshot);
             Ok(runtime)
         }
 
@@ -331,7 +419,10 @@ mod native {
             self.model
         }
 
-        /// Whole-clip processing (evaluation): output is sample-aligned.
+        /// Whole-clip processing (evaluation only). Upstream documents this
+        /// output as sample-aligned, but at the pinned revision the v1.4 model
+        /// measures 256 samples late and its final hop is not drained, so
+        /// callers must measure and compensate alignment themselves.
         ///
         /// # Errors
         /// Invalid PCM, runtime refusal or non-finite output.
@@ -413,6 +504,38 @@ mod tests {
     fn the_loaded_backend_can_move_onto_the_processing_worker() {
         fn send<T: Send + 'static>() {}
         send::<StreamingBackend<Runtime>>();
+    }
+
+    #[test]
+    fn native_init_reads_a_private_copy_of_the_verified_bytes() {
+        let bytes = b"verified model bytes".to_vec();
+        let copy = Snapshot::new(&bytes, "localvqe-v1.4-aec-200K-f32").unwrap();
+        assert_eq!(std::fs::read(copy.path()).unwrap(), bytes);
+        assert_eq!(
+            copy.path().file_name().unwrap(),
+            "localvqe-v1.4-aec-200K-f32.gguf"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(copy.path()), 0o600);
+            assert_eq!(mode(copy.path().parent().unwrap()), 0o700);
+        }
+        let dir = copy.path().parent().unwrap().to_owned();
+        drop(copy);
+        assert!(!dir.exists(), "the private copy is removed");
+    }
+
+    #[test]
+    fn load_refuses_an_unadmitted_model_before_opening_the_runtime() {
+        // v1.2's exact length, with only v1.4 admitted: refused by size, and
+        // the (nonexistent) runtime is never opened.
+        let path = temp("fotw-localvqe-v12-len-load", &vec![0; 5_173_088]);
+        // SAFETY: verification refuses before any library is loaded.
+        let result =
+            unsafe { Runtime::load(Path::new("/no/such/runtime"), &path, &[&V1_4_AEC], 1) };
+        assert!(matches!(result, Err(Error::Size)));
     }
 
     #[test]
@@ -585,16 +708,15 @@ mod tests {
 
     #[test]
     #[ignore = "requires an explicitly supplied trusted runtime and pinned model"]
-    fn supplied_runtime_refuses_v1_2_for_the_app_allowlist_before_loading() {
+    fn supplied_runtime_loads_v1_4_and_refuses_the_v1_2_length() {
         let (library, model) = supplied().expect("FOTW_LOCALVQE_LIBRARY/MODEL");
-        let v12 = model.with_file_name("localvqe-v1.2-1.3M-f32.gguf");
-        if v12.exists() {
-            assert!(matches!(
-                Runtime::load(&library, &v12, &[&V1_4_AEC], 1),
-                Err(Error::Size)
-            ));
-        }
-        let runtime = Runtime::load(&library, &model, &[&V1_4_AEC], 1).unwrap();
+        // Always exercised: v1.2's exact length, real runtime, v1.4-only list.
+        let v12 = temp("fotw-localvqe-v12-len-runtime", &vec![0; 5_173_088]);
+        // SAFETY: an explicitly supplied runtime built at the pinned revision.
+        let refused = unsafe { Runtime::load(&library, &v12, &[&V1_4_AEC], 1) };
+        assert!(matches!(refused, Err(Error::Size)));
+        // SAFETY: an explicitly supplied runtime built at the pinned revision.
+        let runtime = unsafe { Runtime::load(&library, &model, &[&V1_4_AEC], 1) }.unwrap();
         assert_eq!(runtime.model(), &V1_4_AEC);
     }
 
@@ -602,7 +724,8 @@ mod tests {
     #[ignore = "requires an explicitly supplied trusted runtime and pinned model"]
     fn supplied_streaming_delay_matches_the_declared_delay() {
         let (library, model) = supplied().expect("FOTW_LOCALVQE_LIBRARY/MODEL");
-        let runtime = Runtime::load(&library, &model, &[&V1_4_AEC], 2).unwrap();
+        // SAFETY: an explicitly supplied runtime built at the pinned revision.
+        let runtime = unsafe { Runtime::load(&library, &model, &[&V1_4_AEC], 2) }.unwrap();
         let mut backend = StreamingBackend::new(runtime);
         // Deterministic broadband near-end, silent reference: the model should
         // pass it through, so cross-correlation exposes the output delay.
