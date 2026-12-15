@@ -525,6 +525,20 @@ impl DaemonRecorder {
             work: Some(work),
         };
 
+        // EXPERIMENTAL, unqualified echo cancellation: only an explicit
+        // FOTW_EXPERIMENTAL_AEC opt-in in an experimental-aec build loads
+        // anything. Off (the default) leaves `processing` unset, so the
+        // recording takes exactly the default path. A refused opt-in records
+        // without it rather than blocking the meeting.
+        #[cfg(feature = "experimental-aec")]
+        {
+            let admission = crate::live_aec::experimental::admit(|key| std::env::var_os(key));
+            if let Some(notice) = admission.notice {
+                eprintln!("fotwd: {notice}");
+            }
+            control.processing = admission.processing;
+        }
+
         // CON-05: the gate runs before anything is captured. The HTTP layer
         // or native admission has already refused a start with no acknowledgement,
         // so reaching here means a human ticked the box; what is recorded here is *what

@@ -251,6 +251,7 @@ jobs:
           cargo test -p fotw-pipeline --lib --features localvqe localvqe
           cargo test -p fotwd --lib --features experimental-aec live_aec
           cargo test -p fotwd --test live_aec_session --features experimental-aec
+          cargo test -p fotwd --test experimental_aec_off --features experimental-aec
       - name: Test paired speech evaluation without models or providers
         run: python3 -m unittest discover -s tools/speech-eval/tests
       - name: Check bounded Whisper evaluation input without models
