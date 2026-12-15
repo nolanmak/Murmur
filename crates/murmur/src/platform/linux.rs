@@ -332,7 +332,12 @@ fn ready_or_failed(status: &str) -> Probe {
 
 pub fn run() -> Result<(), String> {
     run_frontend(
-        Command::new("python3").args(["-u", "-c", include_str!("linux/window.py")]),
+        Command::new("python3").args([
+            "-u",
+            "-c",
+            include_str!("linux/window.py"),
+            include_str!("wayland_adapter.py"),
+        ]),
         || microphone::default_input().map(|_| ()),
     )
 }
@@ -393,15 +398,14 @@ fn run_frontend(
             return Err(error);
         }
     };
+    let shortcut = if caps.session == Session::Wayland && caps.bus.is_ready() {
+        "Enable in window".into()
+    } else {
+        format!("{:?}", caps.shortcut)
+    };
     eprintln!(
-        "Linux desktop {:?} | Session bus {:?} | Audio {:?} | Global shortcut {:?} | Insertion {:?} | Clipboard {:?} | Window indicator {:?}",
-        caps.session,
-        caps.bus,
-        caps.audio,
-        caps.shortcut,
-        caps.insertion,
-        caps.clipboard,
-        caps.indicator
+        "Linux desktop {:?} | Session bus {:?} | Audio {:?} | Global shortcut {shortcut} | Insertion {:?} | Clipboard {:?} | Window indicator {:?}",
+        caps.session, caps.bus, caps.audio, caps.insertion, caps.clipboard, caps.indicator
     );
     let mut desktop = Desktop {
         audio_issue,
