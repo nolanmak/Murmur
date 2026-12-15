@@ -227,6 +227,33 @@
         "breaks": []
       },
       "cleaned": null
+    },
+    {
+      "name": "filler removal preserves technical layout",
+      "language": "en",
+      "raw": "um deploy:\n  ENABLED=false  RETRIES=0",
+      "plan": {
+        "version": 1,
+        "remove": [
+          0
+        ],
+        "breaks": []
+      },
+      "cleaned": null
+    },
+    {
+      "name": "apology in a new sentence is not a correction",
+      "language": "en",
+      "raw": "Send the file to Nora. Sorry Alice, you are next.",
+      "plan": {
+        "version": 1,
+        "remove": [
+          4,
+          5
+        ],
+        "breaks": []
+      },
+      "cleaned": null
     }
   ]
 }
