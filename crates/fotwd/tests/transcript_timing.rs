@@ -8,6 +8,7 @@ use fotw_stt::deepgram_wire::DeepgramEndpoint;
 use fotwd::session::{self, DeepgramLegs, SegmentTap, SessionControl, TapKind, Transcription};
 use futures_util::{SinkExt, StreamExt};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
@@ -77,14 +78,14 @@ struct ObservedTap {
 }
 struct ObservedSink {
     inner: Box<dyn FrameSink>,
-    first: Arc<AtomicU64>,
+    first_delivery: Option<Sender<u64>>,
 }
 impl FrameSink for ObservedSink {
     fn on_frames(&mut self, pcm: &[f32], ts: CaptureTimestamp, flags: FrameFlags) {
-        let _ =
-            self.first
-                .compare_exchange(u64::MAX, ts.host_ns, Ordering::SeqCst, Ordering::SeqCst);
         self.inner.on_frames(pcm, ts, flags);
+        if let Some(first_delivery) = self.first_delivery.take() {
+            let _ = first_delivery.send(ts.host_ns);
+        }
     }
     fn on_error(&mut self, e: TapError) {
         self.inner.on_error(e);
@@ -102,16 +103,25 @@ impl AudioTap for ObservedTap {
     }
     fn start(&mut self, sink: Box<dyn FrameSink>) -> Result<StreamFormat, TapError> {
         std::thread::sleep(self.delay);
-        self.inner.start(Box::new(ObservedSink {
+        // Start the next leg only after this fixture's first real callback.
+        let (first_delivery, delivered) = mpsc::channel();
+        let format = self.inner.start(Box::new(ObservedSink {
             inner: sink,
-            first: self.first.clone(),
-        }))
+            first_delivery: Some(first_delivery),
+        }))?;
+        let first_ns = delivered
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|e| {
+                TapError::platform(format!("fixture did not deliver its first buffer: {e}"))
+            })?;
+        self.first.store(first_ns, Ordering::SeqCst);
+        Ok(format)
     }
     fn stop(&mut self) -> Result<(), TapError> {
         self.inner.stop()
     }
 }
-async fn check_capture(speech_ms: u64, mic_delay: Duration) {
+async fn check_capture(speech_ms: u64, system_delay: Duration) {
     let root = tempfile::tempdir().unwrap();
     let (sys, sys_task) = provider("systemword", speech_ms).await;
     let (mic, mic_task) = provider("micword", speech_ms).await;
@@ -134,15 +144,17 @@ async fn check_capture(speech_ms: u64, mic_delay: Duration) {
     });
     let sys_first = Arc::new(AtomicU64::new(u64::MAX));
     let mic_first = Arc::new(AtomicU64::new(u64::MAX));
+    // The session starts the mic first. Its wrapper waits for the first
+    // callback before the system tap can start its delay.
     let sys_tap = Box::new(ObservedTap {
         inner: source(TapId::system_default(), speech_ms),
         first: sys_first.clone(),
-        delay: Duration::ZERO,
+        delay: system_delay,
     });
     let mic_tap = Box::new(ObservedTap {
         inner: source(TapId::mic("fixture"), speech_ms),
         first: mic_first.clone(),
-        delay: mic_delay,
+        delay: Duration::ZERO,
     });
     let session_root = root.path().to_path_buf();
     let task = tokio::spawn(async move {
@@ -198,23 +210,33 @@ async fn check_capture(speech_ms: u64, mic_delay: Duration) {
     assert_eq!(outcome.dropped_samples(), 0);
     assert_eq!(outcome.segments.len(), 2, "{:?}", outcome.stt_errors);
     let id = outcome.dir.file_name().unwrap().to_str().unwrap();
-    for seg in &outcome.segments {
-        assert_eq!(seg.session_id, id);
-        let system_ns = sys_first.load(Ordering::SeqCst);
-        let mic_ns = mic_first.load(Ordering::SeqCst);
-        let first = if seg.source == fotw_stt::Source::Mic {
-            mic_ns
-        } else {
-            system_ns
-        };
-        assert_eq!(
-            seg.start_ms,
-            speech_ms + (first - system_ns.min(mic_ns)) / 1_000_000
-        );
-    }
-    for seg in heard.lock().unwrap().iter() {
-        assert_eq!(seg.session_id, id);
-    }
+    let system_ns = sys_first.load(Ordering::SeqCst);
+    let mic_ns = mic_first.load(Ordering::SeqCst);
+    let stagger_ns = system_ns.checked_sub(mic_ns).expect("mic starts first");
+    assert!(
+        u128::from(stagger_ns) >= system_delay.as_nanos(),
+        "mic first buffer {mic_ns}, system first buffer {system_ns}, delay {system_delay:?}"
+    );
+    let check_segments = |segments: &[fotw_stt::TranscriptSegment]| {
+        assert_eq!(segments.len(), 2);
+        for (source, word, anchor_ms) in [
+            (
+                fotw_stt::Source::System,
+                "systemword",
+                stagger_ns / 1_000_000,
+            ),
+            (fotw_stt::Source::Mic, "micword", 0),
+        ] {
+            let seg = segments.iter().find(|seg| seg.source == source).unwrap();
+            assert_eq!(seg.session_id, id);
+            assert_eq!(seg.text, word);
+            let expected_start = speech_ms + anchor_ms;
+            assert_eq!(seg.start_ms, expected_start, "{source:?}");
+            assert_eq!(seg.end_ms, expected_start + 500, "{source:?}");
+        }
+    };
+    check_segments(&outcome.segments);
+    check_segments(&heard.lock().unwrap());
     let pcm = std::fs::read(outcome.dir.join("system.pcm")).unwrap();
     let prefix = speech_ms as usize * 48 * 2;
     assert!(pcm.len() >= prefix);
@@ -243,5 +265,5 @@ async fn speech_at_capture_zero_is_retained_despite_delayed_provider_connection(
 }
 #[tokio::test(flavor = "multi_thread")]
 async fn staggered_file_taps_use_measured_host_anchors_end_to_end() {
-    check_capture(17000, Duration::from_millis(30)).await;
+    check_capture(0, Duration::from_millis(30)).await;
 }

@@ -327,14 +327,28 @@ where
         return Err(SummarizeRunError::NoTranscript(meeting_id.to_owned()));
     };
 
-    let segments = load_segments(db, meeting_id, &transcript_id)?;
+    let mut segments = load_segments(db, meeting_id, &transcript_id)?;
     if segments.is_empty() {
         return Err(SummarizeRunError::NoTranscript(meeting_id.to_owned()));
     }
     // The user's typed notes, if any. They are a *saliency signal*, not just
     // another input: the prompt contract treats each line as a pointer to
     // expand from the transcript, never as a claim to accept (§8.3).
-    let notes = db.note_document(meeting_id)?;
+    let mut notes = db.note_document(meeting_id)?;
+    let (invitees, invitee_warning) = crate::invitees::summary_inputs(db, meeting_id);
+    let redactions = if invitees.is_empty() {
+        crate::invitees::redactions(db, meeting_id)
+    } else {
+        Vec::new()
+    };
+    let redact = |text: &str| fotw_web::documents::corrected_names(text, &redactions);
+    if !redactions.is_empty() {
+        for segment in &mut segments {
+            segment.text = redact(&segment.text);
+            segment.speaker = segment.speaker.as_deref().map(redact);
+        }
+        notes.body_md = redact(&notes.body_md);
+    }
     let anchors: Vec<fotw_summarize::note_context::Anchor> = notes
         .anchors
         .iter()
@@ -345,7 +359,7 @@ where
             Ok(fotw_summarize::note_context::Anchor {
                 id: a.id.clone(),
                 block_idx: usize::try_from(a.block_idx).map_err(|_| invalid())?,
-                text: a.block_text.clone(),
+                text: redact(&a.block_text),
                 typed_at_ms: u64::try_from(a.typed_at_ms).map_err(|_| invalid())?,
             })
         })
@@ -413,12 +427,12 @@ where
             })
         })
         .collect::<Result<Vec<_>, fotw_store::StoreError>>()?;
-    // The invite's spellings, unless turned off in Settings › Calendars.
-    let (invitees, invitee_warning) = crate::invitees::summary_inputs(db, meeting_id);
+    let sharing_names = !invitees.is_empty();
     let outcome = {
         let borrowed = Mutex::new(&mut *db);
         let check = || {
             let db = borrowed.lock().map_err(|_| changed())?;
+            crate::invitees::check_egress(&db, sharing_names).map_err(|_| changed())?;
             stamp.check(&db)
         };
         let prose = GuardedAdapter::new(built.prose.as_ref(), &check);
@@ -513,6 +527,7 @@ where
         provider: provider_name.to_owned(),
         model: recorded_model.clone(),
         prompt_hash: outcome.prompt_hash.clone(),
+        map_reduced: Some(outcome.map_reduced),
         body_md: markdown.clone(),
         coverage: Some(coverage),
         input_tokens: Some((outcome.usage_a.input_tokens + outcome.usage_b.input_tokens) as i64),
@@ -720,6 +735,7 @@ where
     if segments.is_empty() {
         return Err(SummarizeRunError::NoTranscript(meeting_id.to_owned()));
     }
+    let redactions = crate::invitees::redactions(db, meeting_id);
     let model = Preset::Cheap
         .extraction_model()
         .unwrap_or("claude-haiku-4-5");
@@ -731,7 +747,8 @@ where
     };
     let adapter = GuardedAdapter::new(built.prose.as_ref(), &check);
 
-    let document = TranscriptDocument::from_segments(&segments);
+    let document = TranscriptDocument::from_segments(&segments)
+        .map_text(|text| fotw_web::documents::corrected_names(text, &redactions));
     let request = title::title_request(
         &document,
         title::head_indices(&document),
@@ -825,10 +842,8 @@ fn user_warnings(outcome: &SummaryOutcome) -> Vec<UserWarning> {
             // would fire on every run of a configuration this crate supports,
             // which is exactly the failure the cache miss it shipped alongside
             // was. It is also nothing the user can act on: they cannot make
-            // the meeting shorter after the fact. The fact itself is already
-            // carried as provenance on `SummaryOutcome::map_reduced`, beside
-            // the prompt hash, where a statement about *how* a summary was
-            // made belongs.
+            // the meeting shorter after the fact. The generation path is stored
+            // with the summary alongside the prompt hash.
             Warning::MapReduced { .. } => None,
             // A cost diagnostic. It says Call B paid full input price for a
             // prefix Call A had already cached — money, not meaning, and

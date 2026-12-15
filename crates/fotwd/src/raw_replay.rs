@@ -70,7 +70,8 @@ mod compatibility {
     }
     #[test]
     fn processing_dependency_changes_require_an_explicit_recipe_compatibility_review() {
-        let lock = include_str!("../../../Cargo.lock");
+        // Normalized because a Windows checkout with core.autocrlf has CRLF.
+        let lock = include_str!("../../../Cargo.lock").replace("\r\n", "\n");
         let dependency = lock
             .split("[[package]]")
             .find(|entry| entry.contains("name = \"rubato\"\n"))

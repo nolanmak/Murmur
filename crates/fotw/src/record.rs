@@ -173,10 +173,31 @@ impl Channel {
 
 /// Record system audio for `seconds` into a session under `root`.
 pub fn record(root: PathBuf, seconds: u64, system_scope: SystemScope) -> Result<PathBuf, String> {
+    record_with(
+        root,
+        system_scope,
+        Arc::new(platform::host()),
+        Arc::new(HostClock),
+        || {
+            let began = Instant::now();
+            let target = Duration::from_secs(seconds);
+            while began.elapsed() < target {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        },
+    )
+}
+
+/// Record on the supplied backend and capture clock until the wait returns.
+fn record_with(
+    root: PathBuf,
+    system_scope: SystemScope,
+    plat: Arc<impl AudioPlatform + 'static>,
+    clock: Arc<dyn Clock>,
+    wait_until_stop: impl FnOnce(),
+) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&root)
         .map_err(|e| format!("could not create recording directory: {e}"))?;
-    let plat = Arc::new(platform::host());
-    let clock: Arc<dyn Clock> = Arc::new(HostClock);
     let capacity = 48_000 * 2 * RING_SECONDS;
 
     // Every allocation happens here, on this thread, before anything
@@ -325,11 +346,7 @@ pub fn record(root: PathBuf, seconds: u64, system_scope: SystemScope) -> Result<
         pump_recording(wal, legs, &*pump_plat, session_epoch_ns, &pump_stop)
     });
 
-    let began = Instant::now();
-    let target = Duration::from_secs(seconds);
-    while began.elapsed() < target {
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    wait_until_stop();
 
     // Ask the pump to stop, then let it drain what is still buffered. The
     // supervisors live on that thread now, so it stops the taps itself.
@@ -705,6 +722,156 @@ mod tests {
         dir
     }
 
+    struct EmittingTap(FakeTap, Vec<f32>);
+    impl AudioTap for EmittingTap {
+        fn id(&self) -> &TapId {
+            self.0.id()
+        }
+        fn format(&self) -> StreamFormat {
+            self.0.format()
+        }
+        fn format_is_authoritative(&self) -> bool {
+            self.0.format_is_authoritative()
+        }
+        fn start(&mut self, sink: Box<dyn FrameSink>) -> Result<StreamFormat, TapError> {
+            let format = self.0.start(sink)?;
+            self.0.emit(&self.1);
+            Ok(format)
+        }
+        fn stop(&mut self) -> Result<(), TapError> {
+            self.0.stop()
+        }
+    }
+
+    #[test]
+    fn record_pads_each_rebuilt_leg_in_its_own_archive_format() {
+        use fotw_audio::{
+            AppInfo, BoxFuture, DeviceInfo, Permission, PermissionState, PlatformCaps,
+            PlatformEvent, SampleFormat,
+        };
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::mpsc::{self, Receiver, Sender};
+
+        struct StallingPlatform {
+            system_opens: AtomicUsize,
+            mic_opens: AtomicUsize,
+            rebuilt: Sender<()>,
+        }
+
+        impl StallingPlatform {
+            fn open(
+                &self,
+                id: TapId,
+                format: StreamFormat,
+                opens: &AtomicUsize,
+            ) -> Box<dyn AudioTap> {
+                let tap = FakeTap::new(id, format);
+                if opens.fetch_add(1, Ordering::Relaxed) == 0 {
+                    Box::new(tap)
+                } else {
+                    let _ = self.rebuilt.send(());
+                    // 10 ms of audible samples after the initial stall.
+                    let samples =
+                        format.sample_rate_hz as usize / 100 * usize::from(format.channels);
+                    Box::new(EmittingTap(tap, vec![0.5; samples]))
+                }
+            }
+        }
+
+        impl AudioPlatform for StallingPlatform {
+            fn caps(&self) -> PlatformCaps {
+                MockPlatform::macos_taps().caps()
+            }
+            fn permission(&self, _: Permission) -> PermissionState {
+                PermissionState::NotApplicable
+            }
+            fn request_permission(&self, _: Permission) -> BoxFuture<'static, PermissionState> {
+                Box::pin(async { PermissionState::NotApplicable })
+            }
+            fn mics(&self) -> Vec<DeviceInfo> {
+                Vec::new()
+            }
+            fn capturable_apps(&self) -> Vec<AppInfo> {
+                Vec::new()
+            }
+            fn events(&self) -> Receiver<PlatformEvent> {
+                mpsc::channel().1
+            }
+            fn open_system(
+                &self,
+                _: SystemScope,
+                _: FormatRequest,
+            ) -> Result<Box<dyn AudioTap>, TapError> {
+                Ok(self.open(
+                    TapId::system_default(),
+                    StreamFormat::new(48_000, 2, SampleFormat::F32),
+                    &self.system_opens,
+                ))
+            }
+            fn open_mic(
+                &self,
+                device: &DeviceId,
+                _: FormatRequest,
+            ) -> Result<Box<dyn AudioTap>, TapError> {
+                Ok(self.open(
+                    TapId::mic(device.as_str()),
+                    StreamFormat::new(16_000, 1, SampleFormat::F32),
+                    &self.mic_opens,
+                ))
+            }
+        }
+
+        let root = scratch_dir("record-per-leg-gap");
+        let clock = ManualClock::new();
+        let (rebuilt, recoveries) = mpsc::channel();
+        let mut recovered = 0;
+        let result = record_with(
+            root.clone(),
+            SystemScope::DefaultOutputMix,
+            Arc::new(StallingPlatform {
+                system_opens: AtomicUsize::new(0),
+                mic_opens: AtomicUsize::new(0),
+                rebuilt,
+            }),
+            clock.clone(),
+            || {
+                clock.advance(Duration::from_secs(6));
+                while recovered < 2 && recoveries.recv_timeout(Duration::from_secs(3)).is_ok() {
+                    recovered += 1;
+                }
+            },
+        );
+        assert_eq!(recovered, 2, "both stalled taps should reopen");
+        let dir = result.unwrap();
+        let state = SessionState::read(&dir).unwrap();
+        assert!(state.manifest.ended_at_ms.is_some());
+        assert_eq!(state.manifest.gaps.len(), 2);
+        for (leg, frames, rate, channels) in [
+            ("system", state.system_frames, 48_000, 2),
+            ("mic", state.mic_frames, 16_000, 1),
+        ] {
+            let gap = state
+                .manifest
+                .gaps
+                .iter()
+                .find(|gap| gap.reason.starts_with(leg))
+                .unwrap();
+            assert_eq!((gap.start_ms, gap.end_ms), (0, 6_000), "{leg}");
+            assert_eq!(frames, rate * 6 + rate / 100, "{leg}");
+            let pcm = std::fs::read(dir.join(format!("{leg}.pcm"))).unwrap();
+            let padding = rate as usize * 6 * channels * 2;
+            assert_eq!(pcm.len(), frames as usize * channels * 2, "{leg}");
+            assert!(pcm[..padding].iter().all(|&byte| byte == 0), "{leg}");
+            assert!(
+                pcm[padding..]
+                    .chunks_exact(2)
+                    .all(|sample| sample == 16_383i16.to_le_bytes()),
+                "{leg}"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// The shape a stereo system leg's PCM is written in.
     fn stereo48() -> TrackFormat {
         TrackFormat::new(48_000, 2)
@@ -882,26 +1049,6 @@ mod tests {
 
     #[test]
     fn cli_recovery_keeps_new_format_after_gap_and_preserves_archive_duration() {
-        struct EmittingTap(FakeTap, Vec<f32>);
-        impl AudioTap for EmittingTap {
-            fn id(&self) -> &TapId {
-                self.0.id()
-            }
-            fn format(&self) -> StreamFormat {
-                self.0.format()
-            }
-            fn format_is_authoritative(&self) -> bool {
-                self.0.format_is_authoritative()
-            }
-            fn start(&mut self, sink: Box<dyn FrameSink>) -> Result<StreamFormat, TapError> {
-                let format = self.0.start(sink)?;
-                self.0.emit(&self.1);
-                Ok(format)
-            }
-            fn stop(&mut self) -> Result<(), TapError> {
-                self.0.stop()
-            }
-        }
         let root = scratch_dir("format-switch");
         let clock = ManualClock::new();
         let archive = TrackFormat::new(48_000, 2);

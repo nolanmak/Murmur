@@ -441,7 +441,19 @@ async fn dashboard_start_is_visible_without_a_native_start_or_speculative_clock(
     })
     .await;
     assert!(start.await.unwrap().is_ok());
-    host.on_event(SurfaceEvent::Stop, Monotonic::from_secs(800));
+    until(|| {
+        host.tick(Monotonic::from_secs(800));
+        host.view().tray.state == fotw_shell::TrayState::Recording
+    })
+    .await;
+    let view = host.view();
+    assert!(view.tray.title.unwrap().starts_with("Recording"));
+    assert!(view.pill.unwrap().stop_enabled);
+    assert!(view.menu.record.enabled);
+    host.on_event(
+        SurfaceEvent::Menu(fotw_shell::MenuAction::ToggleRecording),
+        Monotonic::from_secs(800),
+    );
     until(|| {
         host.tick(Monotonic::from_secs(800));
         rec.status().state == RecordingState::Idle
@@ -764,6 +776,8 @@ async fn detected_meeting_only_offers_consent_and_uses_the_shared_visible_start_
     .await;
     sender
         .try_send(ActivitySample {
+            conference: None,
+            calendar: None,
             captured_at_ns: fotw_audio::clock::host_ns(),
             snapshot: Ok(ActivitySnapshot {
                 clients: vec![
@@ -857,6 +871,8 @@ async fn detection_withdrawal_snooze_and_shutdown_cannot_acknowledge_or_replace_
     })
     .await;
     let sample = || ActivitySample {
+        conference: None,
+        calendar: None,
         captured_at_ns: fotw_audio::clock::host_ns(),
         snapshot: Ok(ActivitySnapshot {
             clients: vec![
@@ -877,6 +893,8 @@ async fn detection_withdrawal_snooze_and_shutdown_cannot_acknowledge_or_replace_
     host.on_event(SurfaceEvent::Acknowledge(true), Monotonic::ZERO);
     sender
         .try_send(ActivitySample {
+            conference: None,
+            calendar: None,
             captured_at_ns: fotw_audio::clock::host_ns(),
             snapshot: Err("synthetic failed probe".into()),
         })
@@ -902,6 +920,8 @@ async fn detection_withdrawal_snooze_and_shutdown_cannot_acknowledge_or_replace_
     );
     sender
         .try_send(ActivitySample {
+            conference: None,
+            calendar: None,
             captured_at_ns: fotw_audio::clock::host_ns(),
             snapshot: Err("synthetic failed probe".into()),
         })
@@ -943,6 +963,8 @@ async fn detected_start_revalidates_a_closed_sampler_without_waiting_for_the_nex
     .await;
     sender
         .try_send(ActivitySample {
+            conference: None,
+            calendar: None,
             captured_at_ns: fotw_audio::clock::host_ns(),
             snapshot: Ok(ActivitySnapshot {
                 clients: vec![
@@ -1002,6 +1024,8 @@ async fn native_declining_a_detected_offer_records_the_app_and_never_starts_capt
     .await;
     sender
         .try_send(ActivitySample {
+            conference: None,
+            calendar: None,
             captured_at_ns: fotw_audio::clock::host_ns(),
             snapshot: Ok(fotw_audio::activity::ActivitySnapshot {
                 clients: vec![
@@ -1034,6 +1058,8 @@ async fn native_declining_a_detected_offer_records_the_app_and_never_starts_capt
 
 fn detection_sample(app: &str) -> fotwd::native_detection::ActivitySample {
     fotwd::native_detection::ActivitySample {
+        conference: None,
+        calendar: None,
         captured_at_ns: fotw_audio::clock::host_ns(),
         snapshot: Ok(fotw_audio::activity::ActivitySnapshot {
             clients: vec![
@@ -1204,4 +1230,42 @@ async fn native_preference_audit_failure_is_visible_and_quit_requires_acknowledg
     })
     .await;
     assert_eq!(opened.load(Ordering::SeqCst), 0);
+}
+
+/// Dictation's permitted restart leaves through the app's quit path, so the
+/// library and runtime shut down cleanly (docs/specs/MURMUR_MERGE.md D11).
+#[cfg(all(target_os = "macos", feature = "dictation"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_dictation_was_permitted_goes_through_the_quit_path() {
+    use fotw_shell::{Monotonic, SurfaceHost};
+    let root = tempfile::tempdir().unwrap();
+    let gate = RenderGate::new(Duration::from_secs(3));
+    let rec = recorder(root.path(), &gate, Arc::new(AtomicU64::new(0)));
+    let mut host = native_host(rec.clone(), gate).with_dictation(fotwd::dictation_macos::Config {
+        enabled: false,
+        gate: Arc::new(fotwd::quiescence::Quiescence::new(rec.clone())),
+        root: root.path().to_owned(),
+    });
+    until(|| {
+        host.tick(Monotonic::ZERO);
+        host.view().menu.record.enabled
+    })
+    .await;
+    assert!(!rec.shutdown_status().closing, "nothing asked to quit yet");
+
+    fotwd::dictation_macos::request_quit();
+    host.tick(Monotonic::from_secs(1));
+    assert!(
+        rec.shutdown_status().closing,
+        "the quit path closed admission"
+    );
+    until(|| {
+        host.tick(Monotonic::from_secs(2));
+        host.should_exit()
+    })
+    .await;
+    assert!(
+        !fotwd::dictation_macos::take_quit(),
+        "the request is read once"
+    );
 }

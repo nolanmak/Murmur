@@ -46,7 +46,7 @@
 //! source of truth until something else provably is.
 
 use std::fs::{File, OpenOptions};
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -1224,13 +1224,15 @@ fn encode_track(
 }
 
 fn read_jsonl(path: &Path) -> Vec<SttRecord> {
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Ok(file) = File::open(path) else {
         return Vec::new();
     };
-    text.lines()
-        // A torn final line simply fails to parse and is dropped. Every
-        // complete record before it survives.
-        .filter_map(|l| serde_json::from_str(l).ok())
+    // Parse each line as bytes so a torn UTF-8 character in the last record
+    // cannot make the valid prefix unreadable.
+    BufReader::new(file)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .filter_map(|line| serde_json::from_slice(&line).ok())
         .collect()
 }
 

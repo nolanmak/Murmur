@@ -81,6 +81,7 @@ async fn check_policy_change(destination: &'static str, restore: bool) {
                 provider: "fixture".into(),
                 model: "fixture".into(),
                 prompt_hash: "fixture".into(),
+                map_reduced: None,
                 body_md: "Keep the previous valid summary".into(),
                 coverage: None,
                 input_tokens: None,
@@ -150,6 +151,7 @@ impl fotw_summarize::HttpTransport for SteerDuringReply {
                             provider: fotw_store::AGENT_SESSION_PROVIDER.into(),
                             model: "claude-code".into(),
                             prompt_hash: String::new(),
+                            map_reduced: None,
                             body_md: "Steered in Talk".into(),
                             coverage: None,
                             input_tokens: None,
@@ -386,6 +388,7 @@ fn seeded_meeting(db: &mut Db, dir: &std::path::Path) -> String {
         mic_buffers: None,
         system_dropped_samples: 0,
         mic_dropped_samples: 0,
+        capture_warnings: None,
         segments: vec![
             seg(
                 0,
@@ -570,6 +573,7 @@ async fn an_unparseable_extraction_still_stores_a_summary_with_a_warning() {
         .current_summary(&id)
         .unwrap()
         .expect("the summary row was not written");
+    assert_eq!(stored.map_reduced, Some(false));
     assert!(
         stored.body_md.contains("Numbers were above target"),
         "Call A's prose did not reach the store: {}",
@@ -883,6 +887,7 @@ async fn meeting_edits_during_prose_fence_extraction_and_preserve_old_results() 
                     provider: "fixture".into(),
                     model: "fixture".into(),
                     prompt_hash: "fixture".into(),
+                    map_reduced: None,
                     body_md: "Previous valid summary".into(),
                     coverage: None,
                     input_tokens: None,
@@ -1319,4 +1324,46 @@ async fn refuses_a_title_template_selected_for_superseded_inputs() {
     assert_eq!(mock.call_count(), 0);
     assert!(result.is_err());
     assert!(db.meetings().current_summary(&id).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn the_default_keeps_invitee_names_out_of_summary_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = db_at(dir.path());
+    let id = seeded_meeting(&mut db, dir.path());
+    let name = "Rafiya Lindqvist";
+    db.conn()
+        .execute(
+            "UPDATE segments SET text = ?2 WHERE meeting_id = ?1",
+            (&id, format!("{name} said the numbers were above target.")),
+        )
+        .unwrap();
+    fotwd::invitees::store_names(&mut db, &id, &[name.to_owned()]).unwrap();
+    assert_eq!(fotwd::invitees::read(&db, &id).names, [name]);
+
+    let reply = |text: &str| {
+        serde_json::json!({
+            "content": [{"type": "text", "text": text}],
+            "usage": {"input_tokens": 100, "output_tokens": 20},
+            "stop_reason": "end_turn"
+        })
+    };
+    let mock = Arc::new(
+        MockTransport::new()
+            .with_json(reply("Numbers were above target."))
+            .with_json(reply(
+                r#"{"action_items":[],"decisions":[],"open_questions":[],"follow_ups":[],"topics":[]}"#,
+            )),
+    );
+    summarize::summarize_meeting_with(&mut db, &anthropic(), &id, &general(), Arc::clone(&mock))
+        .await
+        .unwrap();
+
+    assert!(mock.call_count() > 0, "no request was made");
+    for (index, request) in mock.requests().iter().enumerate() {
+        assert!(
+            !request.body.to_string().contains(name),
+            "summary request {index} carried an invitee spelling with the default setting"
+        );
+    }
 }

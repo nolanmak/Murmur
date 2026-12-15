@@ -2176,3 +2176,49 @@ fn initially_failed_native_start_is_dropped_and_can_be_retried_after_exhaustion(
     assert_eq!(sup.format(), Some(f16()));
     assert_eq!(sup.recovery_status().state, DeliveryState::Confirming);
 }
+
+#[test]
+fn sleep_and_wake_coalesce_into_one_rebuild_with_a_continuous_clock_gap() {
+    let h = Harness::new();
+    let cfg = SupervisorConfig {
+        rebuild_on_device_change: false,
+        ..supervisor_config()
+    };
+    let mut sup = h.supervisor(cfg.clone());
+    sup.start().unwrap();
+    let signal = sup.signal();
+    let activity = TapActivity::default();
+
+    signal.raise(DeviceChangeKind::WillSleep);
+    assert_eq!(
+        sup.poll(activity, &OutputActivity::Active),
+        PollOutcome::Waiting
+    );
+    let sleep = Duration::from_secs(3 * 60 * 60);
+    h.advance(sleep);
+    assert_eq!(
+        sup.poll(activity, &OutputActivity::Active),
+        PollOutcome::Waiting
+    );
+    assert_eq!(h.opens.load(Ordering::Relaxed), 1);
+    signal.raise(DeviceChangeKind::DidWake);
+    signal.raise(DeviceChangeKind::DefaultOutput);
+    assert_eq!(
+        sup.poll(activity, &OutputActivity::Active),
+        PollOutcome::Waiting
+    );
+    h.advance(cfg.device_change_debounce);
+    assert_eq!(
+        sup.poll(activity, &OutputActivity::Active),
+        PollOutcome::Rebuilt
+    );
+    assert_eq!(sup.rebuilds(), 1);
+    assert!(sup.drain_events().iter().any(|event| matches!(
+        event,
+        HealthEvent::Recovered { gaps, .. } if gaps.len() == 1
+            && gaps[0].start_ns == 0
+            && gaps[0].end_ns == h.clock.now_ns()
+            && gaps[0].kind == GapKind::Unwritten
+            && gaps[0].frames_to_pad(48_000) >= sleep.as_secs() * 48_000
+    )));
+}

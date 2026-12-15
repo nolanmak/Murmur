@@ -388,6 +388,7 @@ impl Rules {
 #[derive(Debug, Clone)]
 pub struct DisclosureKit {
     notice: String,
+    retention_notice: Option<String>,
 }
 
 impl Default for DisclosureKit {
@@ -396,6 +397,7 @@ impl Default for DisclosureKit {
             notice: "Heads up — I'm using an AI notetaker to transcribe this call \
                      for my own notes. Let me know if you'd prefer I stop."
                 .to_owned(),
+            retention_notice: None,
         }
     }
 }
@@ -414,21 +416,39 @@ impl DisclosureKit {
         self
     }
 
+    /// Include the configured lifetime of local meeting content in the notices.
+    #[must_use]
+    pub fn with_meeting_days(mut self, days: u32) -> Self {
+        let notice = format!("Local meeting copies expire after {days} days.");
+        self.notice.push(' ');
+        self.notice.push_str(&notice);
+        self.retention_notice = Some(notice);
+        self
+    }
+
     /// A paragraph to paste into a calendar invite description.
     #[must_use]
     pub fn calendar_blurb(&self) -> String {
-        "Note: I use an AI notetaker to transcribe meetings for my own notes. \
-         No bot joins the call. Recordings and transcripts stay on my own \
-         machine. Tell me if you'd rather I didn't for this meeting."
-            .to_owned()
+        self.add_retention(
+            "Note: I use an AI notetaker to transcribe meetings for my own notes. \
+             No bot joins the call. Tell me if you'd rather I didn't for this meeting.",
+        )
     }
 
     /// What to say out loud at the top of the call.
     #[must_use]
     pub fn verbal_script(&self) -> String {
-        "Before we start — I'm recording and transcribing this for my own \
-         notes. Any objections?"
-            .to_owned()
+        self.add_retention(
+            "Before we start — I'm recording and transcribing this for my own \
+             notes. Any objections?",
+        )
+    }
+
+    fn add_retention(&self, notice: &str) -> String {
+        match &self.retention_notice {
+            Some(retention) => format!("{notice} {retention}"),
+            None => notice.to_owned(),
+        }
     }
 
     /// A `mailto:` asking attendees for consent ahead of the meeting.

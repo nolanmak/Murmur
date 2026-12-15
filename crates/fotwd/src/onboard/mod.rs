@@ -174,8 +174,7 @@ impl TrustWarning {
                 "THIS RESULT IS NOT EVIDENCE — the grant may belong to your terminal ({terminal})"
             ),
             Self::NotInBundle => {
-                "Not running from FlyOnTheWall.app — macOS never sees our usage descriptions"
-                    .to_owned()
+                "Not running from Murmur.app — macOS never sees our usage descriptions".to_owned()
             }
             Self::IdentityChurnsEveryBuild => {
                 "Ad-hoc signature — this grant will be dropped by the next `cargo build`".to_owned()
@@ -213,7 +212,7 @@ impl Environment {
     /// Everything that makes this run's evidence untrustworthy, worst first.
     ///
     /// Note that the terminal case does **not** depend on being unbundled.
-    /// Launching `FlyOnTheWall.app/Contents/MacOS/fotwd` from a shell makes the
+    /// Launching `Murmur.app/Contents/MacOS/fotwd` from a shell makes the
     /// *terminal* the responsible process just as surely as running a bare
     /// `target/debug/fotwd` does — the bundle only helps when the bundle is
     /// what gets launched (`open -a`, Finder, launchd). Getting this wrong
@@ -341,7 +340,7 @@ impl Outcome {
 fn system_audio_remedy() -> Remedy {
     Remedy {
         headline: "System Settings → Privacy & Security → Screen & System Audio Recording, \
-                   then enable FlyOnTheWall under \"System Audio Recording Only\". \
+                   then enable Murmur under \"System Audio Recording Only\". \
                    We never get screen access; that is just where Apple put it."
             .to_owned(),
         settings_url: Some(SYSTEM_AUDIO_SETTINGS_URL),
@@ -355,7 +354,7 @@ fn system_audio_remedy() -> Remedy {
 
 fn microphone_remedy() -> Remedy {
     Remedy {
-        headline: "System Settings → Privacy & Security → Microphone, then enable FlyOnTheWall."
+        headline: "System Settings → Privacy & Security → Microphone, then enable Murmur."
             .to_owned(),
         settings_url: Some(MICROPHONE_SETTINGS_URL),
         commands: vec![format!("tccutil reset Microphone {BUNDLE_ID}")],

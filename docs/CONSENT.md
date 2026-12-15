@@ -220,35 +220,41 @@ Source and device-free checks:
   and [`runtime tests`](../crates/fotw-shell/tests/runtime.rs): direct Starts,
   toggles, menu/hotkey dispatch and acknowledgement consumption across all origins.
 
-### Disclosure evidence remains incomplete
+### Disclosure evidence, objections, and retention
 
-**The first gap, stated plainly.** The `meetings.disclosed` column exists, is
-exported, and has a builder — and **nothing in the codebase ever sets it to
-true.** The app hands you the words and then does not record that you said
-them. That is CON-04, and it is the difference between a tool that helps you
-comply and a tool that can show you did. Given that the central allegation in
-the Otter case is precisely "no notice to participants," the record of notice
-is not bookkeeping — it is the artifact that answers the allegation.
+Configure a local meeting lifetime before recording:
 
-What that needs, concretely:
+```sh
+fotwd retention --meeting-days 30
+```
 
-1. **A disclosure ledger per meeting** — what was disclosed, by which channel
-   (calendar / chat / verbal / email), when, and by whom. Append-only, exported
-   with the meeting, because evidence you can edit afterwards is not evidence.
-2. **Connect admission acknowledgements to disclosure evidence.** The production
-   gate above records a user's consent assertion; it does not establish what
-   notice was actually delivered, to whom, or by which channel. A disclosure
-   ledger must preserve that distinction rather than infer notice from Start.
-3. **First-class objection handling.** One action that stops recording *and*
-   deletes, because the correct response to an objection is not a menu.
-4. **Retention that is a promise, not a default.** "How long do you keep it"
-   is a question you have to answer under GDPR, so the answer should be
-   configured up front and enforced.
+Choose the number of days you will communicate to participants. The
+Disclosure Kit includes the configured duration. Each new recording carries
+a fixed deadline from capture start. Changing the setting
+applies to future recordings. The daemon deletes expired meetings, including
+their transcript, audio, notes, and disclosure ledger, on its scheduled
+retention sweep. Run `fotwd retention` to preview or `fotwd retention --apply`
+to apply immediately. Existing meetings without a deadline keep their prior
+policy. The separate audio budget can evict audio earlier.
 
-Point 1 is the honest one to be self-critical about: the current design gives
-the user the script and then quietly relies on them to remember. That is a
-smaller version of the same "outsource it to the customer" move the Otter
-complaint attacks.
+Start confirmation records the local operator's acknowledgement and sets
+`disclosed`. That entry attests to the operator's consent assertion. To record
+the actual notice you delivered, append its wording, channel, and sender to
+the saved meeting. Use `--at-ms` when the notice was delivered earlier:
+
+```sh
+fotwd disclosure-record <meeting-id> chat "Meeting host" "I’m recording and transcribing this call. Local copies expire after 30 days. Tell me if you object."
+```
+
+The ledger accepts `calendar`, `chat`, `verbal`, and `email`. It records both
+the delivery time you supply and the time you added the entry. The ledger
+travels in meeting JSON and library archives. If you need to correct an entry,
+append a correction. Deleting the meeting removes its ledger.
+
+If anyone objects, use **Objection — stop and delete** in the dashboard while
+the recording is active. The action stops the whole capture, discards its local
+audio and transcript, and deletes its draft notes. Copies already sent to a
+provider or exported outside the library remain outside the app's control.
 
 ---
 

@@ -120,10 +120,46 @@ pub(super) fn strip_fences(raw: &str) -> &str {
         .trim()
 }
 
+/// Substitute stable local labels for participant metadata in model requests.
+pub(super) fn recipient_redactions(
+    input: &PrepareInput,
+) -> Vec<fotw_web::documents::NameCorrection> {
+    if input.include_summary_spellings {
+        return Vec::new();
+    }
+    let mut rules = Vec::new();
+    for (index, recipient) in input.recipients.iter().enumerate() {
+        let name = recipient.display_name.as_deref();
+        let local_part = recipient.address.split('@').next().unwrap_or_default();
+        for spelling in name
+            .into_iter()
+            .chain(name.and_then(|name| name.split_whitespace().next()))
+            .chain([local_part, recipient.address.as_str()])
+            .filter(|text| !text.is_empty())
+        {
+            rules.push(fotw_web::documents::NameCorrection {
+                from: spelling.to_owned(),
+                to: format!("Recipient {}", index + 1),
+            });
+        }
+    }
+    rules.extend(
+        input
+            .corrections
+            .iter()
+            .map(|correction| fotw_web::documents::NameCorrection {
+                from: correction.to.clone(),
+                to: "[attendee]".into(),
+            }),
+    );
+    rules
+}
+
 /// `[#N] speaker @ HH:MM:SS — text` for each listed index that exists in this
 /// meeting's input. Only `input.segments` is ever read, so a call can carry
 /// nothing from another meeting (OT2).
 pub(super) fn excerpt_lines(input: &PrepareInput, indices: &[usize]) -> Vec<String> {
+    let redactions = recipient_redactions(input);
     indices
         .iter()
         .filter_map(|i| segment(input, *i))
@@ -131,9 +167,9 @@ pub(super) fn excerpt_lines(input: &PrepareInput, indices: &[usize]) -> Vec<Stri
             format!(
                 "[#{}] {} @ {} — {}",
                 s.index,
-                s.speaker,
+                fotw_web::documents::corrected_names(&s.speaker, &redactions),
                 hms(s.offset_ms),
-                s.text
+                fotw_web::documents::corrected_names(&s.text, &redactions),
             )
         })
         .collect()

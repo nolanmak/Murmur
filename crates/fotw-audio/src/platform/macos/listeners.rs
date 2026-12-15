@@ -70,6 +70,7 @@ pub struct DeviceWatcher {
     block: arc::R<PropListenerBlock>,
     queue: arc::R<dispatch::Queue>,
     registered: Vec<PropAddr>,
+    power: Option<super::power::PowerWatcher>,
 }
 
 // The listener block and its queue are handed to Core Audio and are not
@@ -103,7 +104,9 @@ impl Drop for DeviceWatcher {
 ///
 /// The returned watcher must be kept alive for the length of the session.
 pub fn watch(signal: Arc<DeviceChangeSignal>) -> Result<DeviceWatcher, TapError> {
-    watch_with_register(signal, register)
+    let mut watcher = watch_with_register(Arc::clone(&signal), register)?;
+    watcher.power = Some(super::power::PowerWatcher::watch(signal)?);
+    Ok(watcher)
 }
 
 fn register(
@@ -154,6 +157,7 @@ fn watch_with_register(
         block,
         queue,
         registered: Vec::with_capacity(WATCHED.len()),
+        power: None,
     };
     for (selector, _) in WATCHED {
         let addr = selector.global_addr();
@@ -235,6 +239,23 @@ pub fn debug_output_report() -> String {
 pub fn default_output_uid() -> Option<String> {
     let device = ca::System::default_output_device().ok()?;
     Some(device.uid().ok()?.to_string())
+}
+
+/// A best-effort hint that the default input and output are both built in.
+/// macOS can expose these as one duplex device or as separate devices.
+/// This is only a route hint for onboarding. Acoustic coupling is measured
+/// separately because an external device can also play through speakers.
+#[must_use]
+pub fn likely_builtin_speaker_route() -> bool {
+    let (Ok(input), Ok(output)) = (
+        System::default_input_device(),
+        System::default_output_device(),
+    ) else {
+        return false;
+    };
+    let built_in = ca::DeviceTransportType::BUILT_IN;
+    output.transport_type().ok() == Some(built_in)
+        && (input == output || input.transport_type().ok() == Some(built_in))
 }
 
 #[cfg(test)]

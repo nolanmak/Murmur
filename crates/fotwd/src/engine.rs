@@ -17,7 +17,7 @@
 //! `fotwd engine` records the acknowledgement in the settings row, and the
 //! resolver refuses to use the CLI without it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use fotw_secrets::{KeyStore, Provider, SecretKey, SecretString};
 use fotw_store::Db;
@@ -493,7 +493,12 @@ pub fn resolve_binary(configured: &str) -> Option<PathBuf> {
     refuse_test_egress(configured);
     let path_var = std::env::var_os("PATH");
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    probe(configured, path_var.as_deref(), home.as_deref())
+    probe(
+        configured,
+        path_var.as_deref(),
+        home.as_deref(),
+        global_install_dirs(),
+    )
 }
 
 /// Whether this process asked for real engines — #83's escape hatch.
@@ -618,14 +623,14 @@ fn refuse_test_egress(configured: &str) {
 /// reason summaries work at all on a LaunchServices-launched daemon. The
 /// candidate order below is production behaviour, in tests and out.
 ///
-/// Pure by construction — `path_var` and `home` are arguments — so the whole
-/// candidate order is testable without mutating process-global environment,
-/// and a test describing a machine is never a test touching one.
+/// The caller supplies PATH, HOME, and the system-wide install directories,
+/// so tests can exercise the full search order with fixture directories.
 #[must_use]
 pub fn probe(
     configured: &str,
     path_var: Option<&std::ffi::OsStr>,
-    home: Option<&std::path::Path>,
+    home: Option<&Path>,
+    global_dirs: [&Path; 3],
 ) -> Option<PathBuf> {
     if configured.is_empty() {
         return None;
@@ -651,9 +656,17 @@ pub fn probe(
         // For a daemon whose working directory is whatever LaunchServices
         // handed it, that is not a search path, it is an accident.
         .filter(|dir| !dir.as_os_str().is_empty())
-        .chain(candidate_dirs(home))
+        .chain(candidate_dirs(home, global_dirs))
         .map(|dir| dir.join(&name))
         .find(|candidate| is_executable(candidate))
+}
+
+fn global_install_dirs() -> [&'static Path; 3] {
+    [
+        Path::new("/opt/homebrew/bin"),
+        Path::new("/usr/local/bin"),
+        Path::new("/Applications/Codex.app/Contents/Resources"),
+    ]
 }
 
 /// Where the two CLIs actually install, searched after `$PATH`.
@@ -661,18 +674,24 @@ pub fn probe(
 /// Also the tail of the `PATH` handed to the spawned child (see
 /// [`TokioCliRunner`]), so the list is written once.
 ///
+/// The system-wide entries are the Homebrew bin directory, the local bin
+/// directory, and the Codex app resources, in that order.
+///
 /// `~/.claude/local` is the claude installer's own private prefix, `~/.bun/bin`
 /// is bun's, and `~/.nvm/versions/node/*/bin` is where an npm-installed
 /// `claude` lands — a directory name nothing could guess, which is why it is
 /// enumerated rather than assumed.
 #[must_use]
-pub fn candidate_dirs(home: Option<&std::path::Path>) -> Vec<PathBuf> {
+pub fn candidate_dirs(
+    home: Option<&Path>,
+    [homebrew_bin, local_bin, codex_app_resources]: [&Path; 3],
+) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(home) = home {
         dirs.push(home.join(".local/bin"));
     }
-    dirs.push(PathBuf::from("/opt/homebrew/bin"));
-    dirs.push(PathBuf::from("/usr/local/bin"));
+    dirs.push(homebrew_bin.to_path_buf());
+    dirs.push(local_bin.to_path_buf());
     if let Some(home) = home {
         dirs.push(home.join(".claude/local"));
         dirs.push(home.join(".bun/bin"));
@@ -680,7 +699,7 @@ pub fn candidate_dirs(home: Option<&std::path::Path>) -> Vec<PathBuf> {
     }
     // codex also ships as an app bundle, which puts its binary somewhere no
     // `bin` directory convention would find.
-    dirs.push(PathBuf::from("/Applications/Codex.app/Contents/Resources"));
+    dirs.push(codex_app_resources.to_path_buf());
     dirs
 }
 
@@ -854,7 +873,7 @@ fn child_path(binary: &std::path::Path) -> std::ffi::OsString {
         dirs.push(parent.to_path_buf());
     }
     dirs.extend(std::env::split_paths(&inherited));
-    dirs.extend(candidate_dirs(home.as_deref()));
+    dirs.extend(candidate_dirs(home.as_deref(), global_install_dirs()));
 
     let mut seen = std::collections::HashSet::new();
     dirs.retain(|dir| !dir.as_os_str().is_empty() && seen.insert(dir.clone()));
@@ -982,6 +1001,20 @@ mod tests {
         Db::open_in_memory(&DbKey::from_bytes([0x01; 32])).unwrap()
     }
 
+    // These tests resolve the test executable without running it.
+    fn executable_fixture() -> String {
+        std::env::current_exe()
+            .and_then(|path| {
+                path.into_os_string().into_string().map_err(|_| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "the test executable path cannot be stored in settings",
+                    )
+                })
+            })
+            .unwrap()
+    }
+
     fn enable(db: &mut Db, kind: CliKind, binary: &str) {
         let settings = SummarizeSettings {
             policy: None,
@@ -1005,7 +1038,7 @@ mod tests {
             )
             .unwrap();
         let mut db = db();
-        enable(&mut db, CliKind::Codex, "/bin/sh"); // an executable that exists
+        enable(&mut db, CliKind::Codex, &executable_fixture());
         assert!(
             matches!(resolve_engine(&store, &db), Some(Engine::Anthropic { .. })),
             "an explicit key is explicit configuration and must win"
@@ -1016,8 +1049,7 @@ mod tests {
     fn codex_is_chosen_when_it_is_the_configured_kind() {
         let store = InMemoryKeyStore::new();
         let mut db = db();
-        // `/bin/sh` stands in for a real, resolvable binary on every unix CI.
-        enable(&mut db, CliKind::Codex, "/bin/sh");
+        enable(&mut db, CliKind::Codex, &executable_fixture());
         assert!(matches!(
             resolve_engine(&store, &db),
             Some(Engine::Codex { .. })
@@ -1028,7 +1060,7 @@ mod tests {
     fn the_claude_kind_still_resolves_to_the_claude_engine() {
         let store = InMemoryKeyStore::new();
         let mut db = db();
-        enable(&mut db, CliKind::Claude, "/bin/sh");
+        enable(&mut db, CliKind::Claude, &executable_fixture());
         assert!(matches!(
             resolve_engine(&store, &db),
             Some(Engine::ClaudeCli { .. })
@@ -1042,7 +1074,12 @@ mod tests {
         let mut db = db();
         db.put_setting(
             SETTINGS_KEY,
-            r#"{"cli_enabled":true,"acknowledged_egress":true,"binary":"/bin/sh"}"#,
+            &serde_json::json!({
+                "cli_enabled": true,
+                "acknowledged_egress": true,
+                "binary": executable_fixture(),
+            })
+            .to_string(),
         )
         .unwrap();
         assert_eq!(SummarizeSettings::read(&db).cli_kind, CliKind::Claude);
@@ -1062,7 +1099,7 @@ mod tests {
             cli_enabled: true,
             acknowledged_egress: false, // enabled, but not acknowledged
             cli_kind: CliKind::Codex,
-            binary: "/bin/sh".to_owned(),
+            binary: executable_fixture(),
         };
         db.put_setting(SETTINGS_KEY, &serde_json::to_string(&settings).unwrap())
             .unwrap();
