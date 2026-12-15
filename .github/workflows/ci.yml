@@ -141,6 +141,7 @@ jobs:
           cargo run --release --manifest-path tools/aec-eval/Cargo.toml --locked --features native-webrtc -- --heldout-signals
           cargo run --release --manifest-path tools/aec-eval/Cargo.toml --locked --features native-webrtc -- --clocked-signals
           cargo run --release --manifest-path tools/aec-eval/Cargo.toml --locked --features native-webrtc -- --bandlimited-signals
+          cargo run --release --manifest-path tools/aec-eval/Cargo.toml --locked --features native-webrtc -- --relearning-signals
 
   keyring-interop:
     timeout-minutes: 10
@@ -246,6 +247,8 @@ jobs:
       - name: Test experimental AEC hooks without a native backend
         run: |
           cargo clippy -p fotwd --all-targets --features experimental-aec -- -D warnings
+          cargo clippy -p fotw-pipeline --all-targets --features localvqe -- -D warnings
+          cargo test -p fotw-pipeline --lib --features localvqe localvqe
           cargo test -p fotwd --lib --features experimental-aec live_aec
           cargo test -p fotwd --test live_aec_session --features experimental-aec
       - name: Test paired speech evaluation without models or providers
