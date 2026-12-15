@@ -5,16 +5,38 @@
 async fn main() -> Result<(), String> {
     use fotwd::local_summary::{catalog::Catalog, provision};
     let mut args = std::env::args_os().skip(1);
+    let usage = "usage: local_summary_install <plan|download> MODEL_ID OWNED_DESTINATION";
+    let action = args.next().ok_or(usage)?;
+    if action != "plan" && action != "download" {
+        return Err(usage.into());
+    }
     let id = args
         .next()
         .and_then(|v| v.into_string().ok())
-        .ok_or("usage: local_summary_install MODEL_ID OWNED_DESTINATION")?;
-    let parent = std::path::PathBuf::from(args.next().ok_or("missing owned destination")?);
+        .ok_or(usage)?;
+    let parent = std::path::absolute(args.next().ok_or(usage)?)
+        .map_err(|_| "cannot resolve requested destination")?;
     if args.next().is_some() {
         return Err("unexpected arguments".into());
     }
-    std::fs::create_dir_all(&parent).map_err(|_| "cannot create requested destination")?;
     let catalog = std::sync::Arc::new(Catalog::bundled()?);
+    let plan = provision::download_plan(&catalog, &id, &parent)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&plan).map_err(|_| "cannot describe requested package")?
+    );
+    if action == "plan" {
+        return Ok(());
+    }
+    eprintln!("Type download to provision this package.");
+    let mut confirmation = String::new();
+    std::io::stdin()
+        .read_line(&mut confirmation)
+        .map_err(|_| "cannot read download confirmation")?;
+    if confirmation.trim() != "download" {
+        return Err("download cancelled".into());
+    }
+    std::fs::create_dir_all(&parent).map_err(|_| "cannot create requested destination")?;
     let mut last = None;
     let mut tick = std::time::Instant::now();
     let job = provision::begin(catalog, id, parent, move |p| {

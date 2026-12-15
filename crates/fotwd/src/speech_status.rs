@@ -56,6 +56,7 @@ fn durable(source: CaptureSource, reader: &StatusReader) -> SpeechSourceStatus {
             .reason
             .and_then(|reason| serde_json::to_value(reason).ok())
             .and_then(|v| v.as_str().map(str::to_owned)),
+        from_provider: status.from_provider,
         pending_audio_ms: Some(status.lag_samples / 16),
         word_timestamps_supported: Some(words),
         diarization_supported: Some(speakers),
@@ -138,6 +139,7 @@ impl SpeechMonitor {
                 epoch: None,
                 from_ms: None,
                 switch_reason: None,
+                from_provider: None,
                 pending_audio_ms: None,
                 word_timestamps_supported: Some(words),
                 diarization_supported: Some(speakers),

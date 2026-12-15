@@ -84,9 +84,9 @@ impl Snapshot {
         let headline = match missing.as_slice() {
             [] => return None,
             [grant] => format!("{} off · {}", grant.name(), grant.effect()),
-            [rest @ .., last] => {
-                let rest: Vec<_> = rest.iter().map(|g| g.name()).collect();
-                format!("{} and {} off", rest.join(", "), last.name())
+            grants => {
+                let names: Vec<_> = grants.iter().map(|g| g.name()).collect();
+                format!("{} off", names.join(", "))
             }
         };
         // macOS applies an Input Monitoring grant only to newly launched processes.

@@ -1,0 +1,34 @@
+{
+  "contract_version": 1,
+  "language": "en",
+  "quality": {
+    "status": "UNVERIFIED",
+    "corpus": "corpus-v1.json",
+    "expanded_corpus_sha256": "058aad91ab11f4962c748d37aab90f3d81c28ce61b0e96607fef8596349e1abf",
+    "origin": "Synthetic, repository Apache-2.0 license",
+    "independent_annotations": 0,
+    "gold_adjudicated": false,
+    "stress_reference_tokenizer": "Python str.split, no special tokens",
+    "stress_reference_tokens": 60000,
+    "generations_per_fixture": 3,
+    "retry_limit": 1,
+    "schema_and_evidence_valid_percent": 100,
+    "minimum_precision_percent": 95,
+    "minimum_recall_percent": 85,
+    "maximum_critical_errors": 0,
+    "maximum_no_action_errors": 0
+  },
+  "hardware": {
+    "status": "UNVERIFIED",
+    "reference_limits": {
+      "8": {"private_bytes": 2684354560, "cold_load_ms": 60000, "warm_ms": {"10": 300000, "60": 900000}},
+      "16": {"private_bytes": 5368709120, "cold_load_ms": 60000, "warm_ms": {"10": 180000, "60": 600000}},
+      "24": {"private_bytes": 8589934592, "cold_load_ms": 60000, "warm_ms": {"10": 120000, "60": 480000}}
+    },
+    "required_physical_gib": [8, 24, {"minimum_gib": 64, "working_set_strictly_above_bytes": 8589934592}],
+    "measured_envelopes": []
+  },
+  "fit_estimates": [],
+  "calibration_receipts": [],
+  "recommendations": []
+}

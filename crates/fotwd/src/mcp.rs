@@ -33,6 +33,12 @@
 //! those things *through this server*. It says nothing about the agent's
 //! other tools.
 
+/// The name this server reports, and the one Talk registers it under.
+/// Agent configs written by hand may still call it `flyonthewall`, its name
+/// before the rename; a client takes tool names from its own config entry,
+/// so those keep working.
+pub const SERVER_NAME: &str = "murmur-meetings";
+
 use std::io::{BufRead, Write};
 
 use fotw_store::{AGENT_SESSION_PROVIDER, Db, NewSummary, SearchQuery};
@@ -189,7 +195,7 @@ impl Server {
         json!({
             "protocolVersion": version,
             "capabilities": { "tools": {} },
-            "serverInfo": { "name": "flyonthewall", "version": env!("CARGO_PKG_VERSION") }
+            "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") }
         })
     }
 
@@ -521,7 +527,7 @@ mod tests {
         );
         assert_eq!(resp["result"]["protocolVersion"], "2025-06-18");
         assert!(resp["result"]["capabilities"]["tools"].is_object());
-        assert_eq!(resp["result"]["serverInfo"]["name"], "flyonthewall");
+        assert_eq!(resp["result"]["serverInfo"]["name"], "murmur-meetings");
     }
 
     #[test]

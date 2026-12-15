@@ -284,7 +284,11 @@ async fn run_job(
                     .transcribe(&window.pcm)
                     .await?
                     .into_iter()
-                    .map(|w| TimedWord::new(w.text, w.start_ms + offset, w.end_ms + offset))
+                    .map(|mut word| {
+                        word.end_ms = word.end_ms.max(word.start_ms) + offset;
+                        word.start_ms += offset;
+                        word
+                    })
                     .collect()
             };
             progress.done += 1;
@@ -737,6 +741,37 @@ mod tests {
         );
         let job = lock(&db).post_pass_job(&meeting_id).unwrap().unwrap();
         assert!(job.detail.unwrap().contains("no diarizer"));
+    }
+
+    #[tokio::test]
+    async fn window_checkpoints_preserve_estimated_word_times_on_the_meeting_clock() {
+        let (db, meeting_id) = library();
+        let engine = FakeEngine {
+            estimated_times: true,
+            ..FakeEngine::default()
+        };
+        let open = opener(track(860, &[(1_000, 320, 3)]), Vec::new());
+        queue(&db, &meeting_id, &engine);
+        let stop = AtomicBool::new(false);
+        let pause = || {
+            let finished = engine.transcribed.load(Ordering::SeqCst) == 1;
+            stop.store(finished, Ordering::SeqCst);
+            finished
+        };
+
+        assert_eq!(
+            run(&db, &meeting_id, &engine, &open, &stop, &pause)
+                .await
+                .unwrap(),
+            Outcome::Stopped
+        );
+        let checkpoints = lock(&db).post_pass_windows(&meeting_id, "mic").unwrap();
+        let (index, payload) = checkpoints.last().unwrap();
+        assert_eq!(*index, 1);
+        assert_eq!(
+            serde_json::from_str::<Vec<TimedWord>>(payload).unwrap(),
+            [TimedWord::estimated("w1000", 32_000, 32_300)]
+        );
     }
 
     #[tokio::test]

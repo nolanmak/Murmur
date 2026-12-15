@@ -1,5 +1,5 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
-function rig(api) {
+function rig(api, summary=false) {
  class Node {
   constructor(tag){this.tagName=tag;this.children=[];this.listeners={};this.hidden=false;this.disabled=false;this.value='';this.isConnected=true;}
   appendChild(n){this.children.push(n);return n;}get firstChild(){return this.children[0];}removeChild(n){this.children.splice(this.children.indexOf(n),1);}
@@ -8,7 +8,7 @@ function rig(api) {
  }
  const timers=[],ctx=vm.createContext({document:{createElement:t=>new Node(t)},setTimeout:f=>timers.push(f)});
  vm.runInContext(fs.readFileSync(path.join(__dirname,'../../ui/models.js'),'utf8'),ctx);
- const root=ctx.FOTWModels.mount(new Node('div'),api);
+ const root=ctx.FOTWModels.mount(new Node('div'),api,summary);
  const all=(n=root)=>[n,...n.children.flatMap(all)];
  const node=id=>all().find(n=>n.id===id);
  return {root,node,timers};
@@ -16,6 +16,23 @@ function rig(api) {
 const job=(phase='idle',running=false,id=0)=>({id:String(id),model:running?'small.en':null,phase,bytes:0,total:100,worker_running:running,message:null});
 const state=j=>({models:[{name:'small.en',description:'English-only',bytes:487614201,sha256:'a'.repeat(64),revision:'b'.repeat(40),license:'MIT',license_url:'https://example.test/license',present:false}],job:j||job()});
 const settle=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
+test('summary setup previews the full pinned package and downloads only by explicit action',async()=>{
+ const calls=[],h=rig(async(url,options)=>{
+  calls.push([url,options]);
+  return {...state(),summary_models:[{model_id:'fixture',bundle_sha256:'a'.repeat(64),model:'Fixture',quantization:'Q8_0',
+   model_license:'Apache-2.0',runtime_version:'b11946',runtime_license:'MIT',sources:['https://example.test/pinned'],
+   download_bytes:25000000000,required_free_bytes:28000000000,destination:'/owned/package'}]};
+ },true);
+ await settle();
+ assert.equal(calls.length,1);
+ const metadata=h.node('summary-model-metadata').textContent;
+ for (const part of ['Fixture','Q8_0','Apache-2.0','b11946','MIT','https://example.test/pinned','25000000000','28000000000','/owned/package'])
+  assert.ok(metadata.includes(part),part);
+ assert.equal(h.node('summary-model-import').hidden,true);
+ h.node('summary-model-choice').listeners.change();assert.equal(calls.length,1);
+ await h.node('summary-model-download').listeners.click();
+ assert.deepEqual(JSON.parse(calls.at(-1)[1].body),{source:'summary_download',model:'fixture',bundle_sha256:'a'.repeat(64)});
+});
 test('reading catalog and choosing a tier never starts a download; explicit actions show pinned metadata',async()=>{
  const calls=[],h=rig(async(url,options)=>{calls.push([url,options]);return state();});await settle();
  assert.equal(calls.length,1);assert.equal(calls[0][0],'/api/models');assert.equal(calls[0][1],undefined);
@@ -27,7 +44,9 @@ test('cancel uses current job identity and retains retry exclusion until owned w
  const calls=[];let current=state(job('transferring',true,7));
  const h=rig(async(url,options)=>{calls.push([url,options]);if(url.endsWith('/cancel'))current=state(job('stopping',true,7));return current;});await settle();
  assert.equal(h.node('model-download').disabled,true);assert.equal(h.node('model-import').disabled,true);
- await h.node('model-cancel').listeners.click();assert.deepEqual(JSON.parse(calls.at(-1)[1].body),{job_id:'7'});
+ const cancellation=h.node('model-cancel').listeners.click();
+ assert.match(h.node('model-status').textContent,/Requesting cancellation/);
+ await cancellation;assert.deepEqual(JSON.parse(calls.at(-1)[1].body),{job_id:'7'});
  assert.equal(h.node('model-download').disabled,true);assert.equal(h.node('model-cancel').disabled,true);assert.match(h.node('model-status').textContent,/Waiting/);
  current=state(job('cancelled',false,7));await h.node('model-refresh').listeners.click();assert.equal(h.node('model-download').disabled,false);
 });
