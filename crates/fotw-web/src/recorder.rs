@@ -140,6 +140,9 @@ pub struct SpeechSourceStatus {
     pub from_ms: Option<u64>,
     /// Stable switch-reason code. None for an initial engine.
     pub switch_reason: Option<String>,
+    /// Actual provider before the switch, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_provider: Option<String>,
     /// Uncommitted audio duration; None when the runtime cannot measure it.
     pub pending_audio_ms: Option<u64>,
     /// Backend streaming capabilities; None means unknown, not supported.
@@ -218,6 +221,10 @@ pub struct RecordingStatus {
     /// Actual active-source transcription telemetry; older recorders omit it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub speech_status: Vec<SpeechSourceStatus>,
+    /// User-facing label of an explicitly enabled, unqualified audio processor
+    /// (experimental echo cancellation). Absent for every default recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental_processing: Option<String>,
 }
 
 impl RecordingStatus {
@@ -235,6 +242,7 @@ impl RecordingStatus {
             capture_health: None,
             preparation_cancel_requested: false,
             speech_status: Vec::new(),
+            experimental_processing: None,
         }
     }
 
@@ -270,6 +278,7 @@ impl RecordingStatus {
             capture_health: None,
             preparation_cancel_requested: false,
             speech_status: Vec::new(),
+            experimental_processing: None,
         }
     }
 
@@ -291,6 +300,7 @@ impl RecordingStatus {
             capture_health: None,
             preparation_cancel_requested: false,
             speech_status: Vec::new(),
+            experimental_processing: None,
         }
     }
 
@@ -305,6 +315,13 @@ impl RecordingStatus {
     #[must_use]
     pub fn with_auto_stop_at_ms(mut self, deadline: u64) -> Self {
         self.auto_stop_at_ms = Some(deadline);
+        self
+    }
+
+    /// Name an explicitly enabled experimental processor; blank means none.
+    #[must_use]
+    pub fn with_experimental_processing(mut self, label: Option<String>) -> Self {
+        self.experimental_processing = label.filter(|l| !l.trim().is_empty());
         self
     }
 
@@ -389,6 +406,11 @@ pub trait RecorderControl: Send + Sync + 'static {
     /// [`RecorderError::Failed`] if the device or the library refused.
     fn start(&self) -> Result<RecordingStatus, RecorderError>;
 
+    /// Begin capture after receiving an explicit pre-flight consent acknowledgement.
+    fn start_with_acknowledgement(&self) -> Result<RecordingStatus, RecorderError> {
+        self.start()
+    }
+
     /// Stop capturing and finalize the session.
     ///
     /// Returns as soon as the tap is closed, not when the meeting is on disk:
@@ -403,6 +425,13 @@ pub trait RecorderControl: Send + Sync + 'static {
     /// [`RecorderError::NotRecording`] if nothing is in flight, or
     /// [`RecorderError::Failed`] if finalizing failed.
     fn stop(&self) -> Result<RecordingStatus, RecorderError>;
+
+    /// Stop and discard the entire named capture when a participant objects.
+    fn object(&self, _session_id: &str) -> Result<RecordingStatus, RecorderError> {
+        Err(RecorderError::Failed(
+            "This recorder does not support discarding captures.".into(),
+        ))
+    }
 
     /// Queue a retry for an exhausted source in the named active session.
     /// The session ID fences late requests from old tabs. Implementations must

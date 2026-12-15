@@ -35,7 +35,7 @@
 //! # Every refusal is the same bare 404
 //!
 //! ING-09. A `401 Unauthorized` with a `WWW-Authenticate` realm answers a
-//! question the caller had no right to ask: *is FlyOnTheWall running, i.e. is
+//! question the caller had no right to ask: *is Murmur running, i.e. is
 //! this person in a meeting right now?* A port-scanning page learns that from
 //! the status code alone, without ever passing a single check. So
 //! [`not_found`] is the only rejection this server has, it carries no body and

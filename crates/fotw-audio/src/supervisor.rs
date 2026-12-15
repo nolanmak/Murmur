@@ -77,8 +77,8 @@
 //! frame progress with audible evidence releases quarantine, but a brief burst
 //! from a flapping device cannot reset the budget.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use crate::clock::Clock;
@@ -112,6 +112,8 @@ pub enum GapReason {
     TapStalledSilent,
     /// A device change forced a rebuild.
     DeviceChanged,
+    /// Sleep and the subsequent capture restart.
+    SleepWake,
     /// The time spent tearing the old tap down and building the new one.
     RebuildWindow,
     /// A callback explicitly reported an invalidated device or stream format.
@@ -128,6 +130,7 @@ impl GapReason {
             Self::TapStalledNoBuffers => "tap-stall-no-buffers",
             Self::TapStalledSilent => "tap-stall-silent",
             Self::DeviceChanged => "device-changed",
+            Self::SleepWake => "sleep-wake",
             Self::RebuildWindow => "rebuild-window",
             Self::CallbackFault => "callback-fault",
             Self::InitiallyUnavailable => "initially-unavailable",
@@ -451,7 +454,8 @@ pub struct SupervisorConfig {
     /// forever. Reset requires ten seconds of sustained healthy delivery; a
     /// brief burst from a flapping device does not earn a new budget.
     pub max_ineffective_recoveries: u32,
-    /// Which kinds of device change are worth a rebuild.
+    /// Which ordinary device changes are worth a rebuild. Wake always fences
+    /// the old tap and enters bounded recovery.
     ///
     /// Not everything the platform reports is. [`DeviceChangeKind::DeviceList`]
     /// is excluded by default because **our own rebuild changes the device
@@ -500,7 +504,6 @@ impl Default for SupervisorConfig {
                 DeviceChangeKind::DefaultOutput,
                 DeviceChangeKind::DefaultInput,
                 DeviceChangeKind::StreamFormat,
-                DeviceChangeKind::DidWake,
             ]),
             min_rebuild_interval: Duration::from_secs(15),
             rebuild_on_device_change: true,
@@ -551,13 +554,24 @@ struct FaultObservingSink {
     fault: Arc<AtomicU64>,
     admission: Arc<AtomicU8>,
     clock: Arc<dyn Clock>,
+    signal: Arc<DeviceChangeSignal>,
+    power_generation: u64,
+    last_delivery_ns: Arc<AtomicU64>,
 }
 impl FrameSink for FaultObservingSink {
     fn on_frames(&mut self, pcm: &[f32], ts: CaptureTimestamp, flags: FrameFlags) {
         let Some(_delivery) = CallbackDelivery::admit(&self.admission) else {
             return;
         };
-        if self.fault.load(Ordering::Acquire) == NO_CALLBACK_FAULT {
+        // Sample before checking the fence so a callback admitted just
+        // before sleep cannot advance the boundary with a post-wake reading.
+        let now = self.clock.now_ns();
+        if self.signal.permits_delivery(self.power_generation)
+            && self.fault.load(Ordering::Acquire) == NO_CALLBACK_FAULT
+        {
+            if !pcm.is_empty() {
+                self.last_delivery_ns.store(now, Ordering::Release);
+            }
             self.inner.on_frames(pcm, ts, flags);
         }
     }
@@ -565,6 +579,9 @@ impl FrameSink for FaultObservingSink {
         let Some(_delivery) = CallbackDelivery::admit(&self.admission) else {
             return;
         };
+        if !self.signal.permits_delivery(self.power_generation) {
+            return;
+        }
         if error.is_transient_device_fault() {
             let _ = self.fault.compare_exchange(
                 NO_CALLBACK_FAULT,
@@ -611,19 +628,36 @@ enum State {
     Quarantined,
 }
 
+type StartedTap = Result<(Box<dyn AudioTap>, StreamFormat), TapError>;
+
+enum NativeRecovery {
+    Retiring(mpsc::Receiver<Result<(), TapError>>),
+    Rebuilding(mpsc::Receiver<(OpenFn, u64, StartedTap)>),
+}
+
+fn recovery_worker_error() -> TapError {
+    TapError::Cleanup {
+        state: CleanupState::Unconfirmed,
+        message: "capture recovery worker exited before reporting cleanup".into(),
+    }
+}
+
 /// Keeps one tap alive for the length of a session.
 ///
 /// Owns the tap, the stall watchdog and the device-change mailbox, and is
 /// driven by a caller that polls it on whatever cadence suits — every 50 to
-/// 250 ms in practice. It does not sleep or spawn, but native open/start/stop
-/// operations are currently synchronous and may block the polling thread.
+/// 250 ms in practice. Recovery runs inline by default. WAL writers can
+/// opt into background recovery after initial startup.
 pub struct CaptureSupervisor {
     config: SupervisorConfig,
     clock: Arc<dyn Clock>,
-    open: OpenFn,
+    open: Option<OpenFn>,
+    background_recovery: bool,
+    native_recovery: Option<NativeRecovery>,
     make_sink: SinkFn,
     callback_fault: Arc<AtomicU64>,
     callback_admission: Arc<AtomicU8>,
+    last_delivery_ns: Arc<AtomicU64>,
     tap: Option<Box<dyn AudioTap>>,
     format: Option<StreamFormat>,
     watchdog: Watchdog,
@@ -648,6 +682,13 @@ pub struct CaptureSupervisor {
 impl Drop for CaptureSupervisor {
     fn drop(&mut self) {
         self.retire_callbacks();
+        if self.background_recovery
+            && let Some(mut tap) = self.tap.take()
+        {
+            std::thread::spawn(move || {
+                let _ = tap.stop();
+            });
+        }
     }
 }
 
@@ -681,10 +722,13 @@ impl CaptureSupervisor {
         Self {
             config,
             clock,
-            open: Box::new(open),
+            open: Some(Box::new(open)),
+            background_recovery: false,
+            native_recovery: None,
             make_sink: Box::new(make_sink),
             callback_fault: Arc::new(AtomicU64::new(NO_CALLBACK_FAULT)),
             callback_admission: Arc::new(AtomicU8::new(CALLBACK_CLOSED)),
+            last_delivery_ns: Arc::new(AtomicU64::new(0)),
             tap: None,
             format: None,
             watchdog,
@@ -707,15 +751,40 @@ impl CaptureSupervisor {
         }
     }
 
+    /// Run native recovery calls off the polling thread. The owner still
+    /// polls for retry decisions and commits replacements. Stopping during
+    /// a native operation cancels the attempt and retires this supervisor.
+    pub fn enable_background_recovery(&mut self) {
+        self.background_recovery = true;
+    }
+
+    /// Whether a native recovery operation still belongs to this session.
+    #[must_use]
+    pub fn has_pending_recovery(&self) -> bool {
+        self.native_recovery.is_some()
+    }
+
+    fn cancel_native_recovery(&mut self) {
+        if self.native_recovery.take().is_some() {
+            // A native owner may still hold the device. Prevent reuse of this
+            // supervisor after detaching the attempt.
+            self.open = None;
+        }
+    }
+
     fn observing_sink(&mut self) -> Box<dyn FrameSink> {
         self.retire_callbacks();
         self.callback_admission = Arc::new(AtomicU8::new(0));
         self.callback_fault = Arc::new(AtomicU64::new(NO_CALLBACK_FAULT));
+        self.last_delivery_ns = Arc::new(AtomicU64::new(self.clock.now_ns()));
         Box::new(FaultObservingSink {
             inner: (self.make_sink)(),
             fault: Arc::clone(&self.callback_fault),
             admission: Arc::clone(&self.callback_admission),
             clock: Arc::clone(&self.clock),
+            signal: Arc::clone(&self.signal),
+            power_generation: self.signal.power_generation(),
+            last_delivery_ns: Arc::clone(&self.last_delivery_ns),
         })
     }
 
@@ -732,8 +801,12 @@ impl CaptureSupervisor {
         self.callback_admission.load(Ordering::Acquire) == CALLBACK_CLOSED
     }
 
-    fn start_observed(&mut self, tap: &mut dyn AudioTap) -> Result<StreamFormat, TapError> {
-        let result = tap.start(self.observing_sink());
+    fn start_observed(
+        &mut self,
+        tap: &mut dyn AudioTap,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<StreamFormat, TapError> {
+        let result = tap.start_cancellable(self.observing_sink(), cancelled);
         if let Err(error) = &result {
             self.retire_callbacks();
             self.remember_cleanup(error);
@@ -763,14 +836,18 @@ impl CaptureSupervisor {
             return self.cleanup_error().map_or(Ok(()), Err);
         };
         let result = tap.stop();
-        if let Err(error) = &result {
+        self.remember_stop_result(&result);
+        result
+    }
+
+    fn remember_stop_result(&mut self, result: &Result<(), TapError>) {
+        if let Err(error) = result {
             if error.cleanup_state().is_none() {
                 self.cleanup_blocked = Some((CleanupState::Unconfirmed, error.to_string()));
             } else {
                 self.remember_cleanup(error);
             }
         }
-        result
     }
 
     /// The mailbox a platform listener raises into.
@@ -785,20 +862,32 @@ impl CaptureSupervisor {
 
     /// Open and start the tap.
     pub fn start(&mut self) -> Result<StreamFormat, TapError> {
+        self.start_cancellable(&|| false)
+    }
+
+    /// Open and start the tap with a cancellation predicate for native setup.
+    pub fn start_cancellable(
+        &mut self,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<StreamFormat, TapError> {
         if let Some(error) = self.cleanup_error() {
             return Err(error);
+        }
+        if cancelled() {
+            return Err(TapError::platform("capture setup cancelled"));
         }
         if !matches!(self.state, State::Idle) {
             return Err(TapError::AlreadyRunning);
         }
-        let mut tap = match (self.open)() {
+        let open = self.open.as_mut().ok_or(TapError::AlreadyRunning)?;
+        let mut tap = match open() {
             Ok(tap) => tap,
             Err(error) => {
                 self.remember_cleanup(&error);
                 return Err(error);
             }
         };
-        let format = self.start_observed(&mut *tap)?;
+        let format = self.start_observed(&mut *tap, cancelled)?;
         let now = self.clock.now_ns();
         self.tap = Some(tap);
         self.format = Some(format);
@@ -826,7 +915,7 @@ impl CaptureSupervisor {
     /// startup outage, and still requires sustained delivery to confirm health.
     /// Native open/start calls remain synchronous.
     pub fn start_recovering(&mut self) -> Result<StreamFormat, TapError> {
-        if !matches!(self.state, State::Idle) {
+        if !matches!(self.state, State::Idle) || self.open.is_none() {
             return Err(TapError::AlreadyRunning);
         }
         let started_at = self.clock.now_ns();
@@ -887,6 +976,7 @@ impl CaptureSupervisor {
     /// that as a fault would resurrect capture after the recording closed.
     pub fn stop(&mut self) -> Result<(), TapError> {
         self.retire_callbacks();
+        self.cancel_native_recovery();
         let result = self.stop_tap();
         self.state = State::Idle;
         self.debounce.clear();
@@ -914,6 +1004,7 @@ impl CaptureSupervisor {
     /// [`Self::callbacks_quiescent`] before treating the ring as final.
     pub fn take_running_tap(&mut self) -> Option<Box<dyn AudioTap>> {
         self.retire_callbacks();
+        self.cancel_native_recovery();
         let tap = self.tap.take();
         self.state = State::Idle;
         self.debounce.clear();
@@ -987,16 +1078,27 @@ impl CaptureSupervisor {
     /// optional source's timeline. The snapshot does not schedule recovery.
     #[must_use]
     pub fn pending_startup_gap(&self) -> Option<CaptureGap> {
+        self.pending_recovery_gaps()[1].filter(|gap| gap.reason == GapReason::InitiallyUnavailable)
+    }
+
+    /// Snapshot the current recovery's silent and unwritten intervals, in
+    /// recording order. Take this before stopping and apply it after draining
+    /// the retiring generation. This does not schedule another attempt.
+    #[must_use]
+    pub fn pending_recovery_gaps(&self) -> [Option<CaptureGap>; 2] {
         let recovery = match &self.state {
             State::Recovering(recovery) | State::Abandoned(recovery) => recovery,
-            _ => return None,
+            _ => return [None, None],
         };
-        (recovery.reason == GapReason::InitiallyUnavailable).then(|| CaptureGap {
-            start_ns: recovery.unwritten_start_ns,
-            end_ns: self.clock.now_ns(),
-            kind: GapKind::Unwritten,
-            reason: recovery.reason,
-        })
+        [
+            recovery.silent_gap,
+            Some(CaptureGap {
+                start_ns: recovery.unwritten_start_ns,
+                end_ns: self.clock.now_ns(),
+                kind: GapKind::Unwritten,
+                reason: recovery.reason,
+            }),
+        ]
     }
 
     /// Queue an explicit user retry after exhaustion. No device work happens
@@ -1025,12 +1127,45 @@ impl CaptureSupervisor {
         if self.cleanup_blocked.is_some() {
             return PollOutcome::Abandoned;
         }
+        let (changes, asleep) = self.signal.take_with_sleep_state();
+        if changes.contains(DeviceChangeKind::WillSleep) {
+            self.debounce.clear();
+        }
+        self.pending_changes = self.pending_changes.union(changes);
+        if asleep {
+            return PollOutcome::Waiting;
+        }
+        // A wake must retire the old generation even when ordinary route
+        // changes are configured to keep it. Handle it before the watchdog,
+        // which has no way to distinguish elapsed sleep from a tap stall.
+        let waking = self.pending_changes.contains(DeviceChangeKind::DidWake);
+        if changes.contains(DeviceChangeKind::DidWake)
+            || changes.intersects(self.config.rebuild_triggers)
+        {
+            self.debounce.signal(now);
+        }
+        if waking && self.debounce.is_pending() && !self.debounce.poll(now) {
+            return PollOutcome::Waiting;
+        }
+        if waking && matches!(self.state, State::Running | State::Quarantined) {
+            if std::mem::take(&mut self.retry_requested) {
+                self.episode_attempts = 0;
+                self.ineffective_recoveries = 0;
+            }
+            let changes = std::mem::take(&mut self.pending_changes);
+            self.events.push(HealthEvent::DeviceChanged {
+                tap: self.config.id.clone(),
+                changes,
+                rebuilt: self.episode_attempts < self.config.max_attempts,
+            });
+            return self.begin_recovery(now, None, now, GapReason::SleepWake);
+        }
+
         if std::mem::take(&mut self.retry_requested) {
             self.episode_attempts = 0;
             self.ineffective_recoveries = 0;
             self.debounce.clear();
             self.pending_changes = DeviceChanges::empty();
-            let _ = self.signal.take();
             match std::mem::replace(&mut self.state, State::Idle) {
                 State::Abandoned(mut recovery) => {
                     recovery.next_attempt_ns = self.next_attempt_at(now);
@@ -1049,27 +1184,15 @@ impl CaptureSupervisor {
             }
         }
 
-        let changes = self.signal.take();
-        if !changes.is_empty() {
-            for kind in changes.kinds() {
-                self.pending_changes = self.pending_changes.with(kind);
-            }
-            // Only the kinds worth acting on arm the debounce. The rest are
-            // still recorded so the event names everything that happened, but
-            // a device-list change on its own must never start a rebuild —
-            // our own rebuild causes one.
-            if changes.intersects(self.config.rebuild_triggers) {
-                self.debounce.signal(now);
-            }
-        }
-
         match std::mem::replace(&mut self.state, State::Idle) {
             State::Idle => {
                 self.state = State::Idle;
                 PollOutcome::Stopped
             }
             State::Recovering(recovery) => {
-                if now >= recovery.next_attempt_ns {
+                if let Some(native) = self.native_recovery.take() {
+                    self.poll_native_recovery(now, recovery, native)
+                } else if now >= recovery.next_attempt_ns {
                     self.attempt_rebuild(now, recovery)
                 } else {
                     self.state = State::Recovering(recovery);
@@ -1285,7 +1408,7 @@ impl CaptureSupervisor {
         unwritten_start_ns: u64,
         reason: GapReason,
     ) -> PollOutcome {
-        if self.episode_attempts >= self.config.max_attempts {
+        if reason != GapReason::SleepWake && self.episode_attempts >= self.config.max_attempts {
             self.events.push(HealthEvent::GaveUp {
                 tap: self.config.id.clone(),
                 attempts: self.episode_attempts,
@@ -1295,7 +1418,6 @@ impl CaptureSupervisor {
             return PollOutcome::Abandoned;
         }
         self.retire_callbacks();
-        let cleanup = self.stop_tap();
         self.format = None;
         let recovery = Recovery {
             unwritten_start_ns,
@@ -1303,13 +1425,41 @@ impl CaptureSupervisor {
             reason,
             attempt: 0,
             next_attempt_ns: self.next_attempt_at(now),
-            last_error: cleanup
-                .as_ref()
-                .err()
-                .map(ToString::to_string)
-                .unwrap_or_default(),
+            last_error: String::new(),
         };
-        if self.cleanup_blocked.is_some() {
+        if self.background_recovery
+            && let Some(mut tap) = self.tap.take()
+        {
+            let (send, receive) = mpsc::sync_channel(0);
+            std::thread::spawn(move || {
+                let result = tap.stop();
+                drop(tap);
+                let _ = send.send(result);
+            });
+            self.native_recovery = Some(NativeRecovery::Retiring(receive));
+            self.state = State::Recovering(recovery);
+            return PollOutcome::Waiting;
+        }
+        let cleanup = self.stop_tap();
+        self.finish_retirement(now, recovery, cleanup)
+    }
+
+    fn finish_retirement(
+        &mut self,
+        now: u64,
+        mut recovery: Recovery,
+        cleanup: Result<(), TapError>,
+    ) -> PollOutcome {
+        if let Err(error) = cleanup {
+            recovery.last_error = error.to_string();
+        }
+        if recovery.reason == GapReason::SleepWake {
+            recovery.unwritten_start_ns = self.last_delivery_ns.load(Ordering::Acquire);
+        }
+        if self.episode_attempts >= self.config.max_attempts && recovery.last_error.is_empty() {
+            recovery.last_error = "capture did not sustain healthy delivery".into();
+        }
+        if self.cleanup_blocked.is_some() || self.episode_attempts >= self.config.max_attempts {
             self.events.push(HealthEvent::GaveUp {
                 tap: self.config.id.clone(),
                 attempts: self.episode_attempts,
@@ -1327,18 +1477,126 @@ impl CaptureSupervisor {
     }
 
     fn attempt_rebuild(&mut self, now: u64, mut recovery: Recovery) -> PollOutcome {
+        if self.background_recovery && !self.callbacks_quiescent() {
+            self.state = State::Recovering(recovery);
+            return PollOutcome::Waiting;
+        }
+        if self.background_recovery
+            && recovery.reason == GapReason::SleepWake
+            && recovery.attempt == 0
+        {
+            recovery.unwritten_start_ns = self.last_delivery_ns.load(Ordering::Acquire);
+        }
         self.episode_attempts = self.episode_attempts.saturating_add(1);
         recovery.attempt = self.episode_attempts;
         self.last_attempt_ns = Some(now);
 
-        let started = (self.open)().and_then(|mut tap| {
-            let format = self.start_observed(&mut *tap)?;
+        if self.background_recovery {
+            // This attempt services the changes already observed. A later
+            // wake must survive completion because it fences this sink.
+            self.pending_changes = DeviceChanges::empty();
+            self.debounce.clear();
+            let mut open = self.open.take().expect("recovery has an opener");
+            let sink = self.observing_sink();
+            let admission = Arc::clone(&self.callback_admission);
+            let clock = Arc::clone(&self.clock);
+            let (send, receive) = mpsc::sync_channel(0);
+            std::thread::spawn(move || {
+                let mut restart_ns = now;
+                let started = (|| {
+                    if admission.load(Ordering::Acquire) & CALLBACK_CLOSED != 0 {
+                        return Err(TapError::NotRunning);
+                    }
+                    let mut tap = open()?;
+                    // Start can synchronously deliver the replacement's first
+                    // PCM. Opening the tap cannot, so that time belongs to the
+                    // outage.
+                    restart_ns = clock.now_ns();
+                    if admission.load(Ordering::Acquire) & CALLBACK_CLOSED != 0 {
+                        return Err(TapError::NotRunning);
+                    }
+                    let format = match tap.start(sink) {
+                        Ok(format) => format,
+                        Err(error) => {
+                            admission.fetch_or(CALLBACK_CLOSED, Ordering::AcqRel);
+                            return Err(error);
+                        }
+                    };
+                    Ok((tap, format))
+                })();
+                // A rendezvous keeps ownership on this thread until poll
+                // accepts the result. Cancellation disconnects the receiver,
+                // including when the native call finishes after session Stop.
+                if let Err(mpsc::SendError((_, _, Ok((mut tap, _))))) =
+                    send.send((open, restart_ns, started))
+                {
+                    let _ = tap.stop();
+                }
+            });
+            self.native_recovery = Some(NativeRecovery::Rebuilding(receive));
+            self.state = State::Recovering(recovery);
+            return PollOutcome::Waiting;
+        }
+
+        let mut restart_ns = now;
+        let open = self.open.as_mut().expect("recovery has an opener");
+        let started = open().and_then(|mut tap| {
+            // Start can synchronously deliver the replacement's first PCM.
+            // Opening the tap cannot, so that time belongs to the outage.
+            restart_ns = self.clock.now_ns();
+            let format = self.start_observed(&mut *tap, &|| false)?;
             Ok((tap, format))
         });
+        let now = self.clock.now_ns();
 
+        self.finish_rebuild(now, recovery, restart_ns, started)
+    }
+
+    fn poll_native_recovery(
+        &mut self,
+        now: u64,
+        recovery: Recovery,
+        native: NativeRecovery,
+    ) -> PollOutcome {
+        match native {
+            NativeRecovery::Retiring(receive) => match receive.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.native_recovery = Some(NativeRecovery::Retiring(receive));
+                }
+                result => {
+                    let cleanup = result.unwrap_or_else(|_| Err(recovery_worker_error()));
+                    self.remember_stop_result(&cleanup);
+                    return self.finish_retirement(now, recovery, cleanup);
+                }
+            },
+            NativeRecovery::Rebuilding(receive) => match receive.try_recv() {
+                Ok((open, restart_ns, started)) => {
+                    self.open = Some(open);
+                    return self.finish_rebuild(now, recovery, restart_ns, started);
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.native_recovery = Some(NativeRecovery::Rebuilding(receive));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return self.finish_rebuild(now, recovery, now, Err(recovery_worker_error()));
+                }
+            },
+        }
+        self.state = State::Recovering(recovery);
+        PollOutcome::Waiting
+    }
+
+    fn finish_rebuild(
+        &mut self,
+        now: u64,
+        mut recovery: Recovery,
+        restart_ns: u64,
+        started: StartedTap,
+    ) -> PollOutcome {
         let (tap, format) = match started {
             Ok(pair) => pair,
             Err(e) => {
+                self.retire_callbacks();
                 self.remember_cleanup(&e);
                 recovery.last_error = e.to_string();
                 if self.cleanup_blocked.is_some() || recovery.attempt >= self.config.max_attempts {
@@ -1359,7 +1617,10 @@ impl CaptureSupervisor {
                     error: recovery.last_error.clone(),
                     retry_in,
                 });
-                recovery.next_attempt_ns = now.saturating_add(retry_in.as_nanos() as u64);
+                recovery.next_attempt_ns = self
+                    .last_attempt_ns
+                    .unwrap_or(now)
+                    .saturating_add(retry_in.as_nanos() as u64);
                 self.state = State::Recovering(recovery);
                 return PollOutcome::Retrying;
             }
@@ -1371,7 +1632,7 @@ impl CaptureSupervisor {
         }
         gaps.push(CaptureGap {
             start_ns: recovery.unwritten_start_ns,
-            end_ns: now,
+            end_ns: restart_ns,
             kind: GapKind::Unwritten,
             reason: recovery.reason,
         });
@@ -1384,11 +1645,13 @@ impl CaptureSupervisor {
         self.health_confirmed = false;
         self.healthy_since_ns = None;
         self.previous_delivery = None;
-        // A change that arrived during the outage has been answered by this
-        // rebuild. Leaving it pending would fire a second, pointless rebuild
-        // 300 ms later — and spend another gap on it.
-        self.debounce.clear();
-        self.pending_changes = DeviceChanges::empty();
+        // An inline rebuild has answered the changes observed so far. A
+        // background rebuild clears those when it launches, so preserve any
+        // newer notifications that arrived during native open/start.
+        if !self.background_recovery {
+            self.debounce.clear();
+            self.pending_changes = DeviceChanges::empty();
+        }
         self.no_audio_notified = false;
         self.state = State::Running;
         self.events.push(HealthEvent::Recovered {

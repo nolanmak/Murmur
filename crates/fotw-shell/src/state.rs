@@ -664,19 +664,17 @@ impl ShellCore {
         };
         let elapsed_label = format_elapsed(self.phase.elapsed());
         let (title, tooltip) = match &self.phase {
-            Phase::Idle => (None, "FlyOnTheWall — not recording".to_owned()),
+            Phase::Idle => (None, "Murmur — not recording".to_owned()),
             Phase::Recording { .. } => (
                 Some(elapsed_label.clone()),
-                format!("FlyOnTheWall — recording {elapsed_label}"),
+                format!("Murmur — recording {elapsed_label}"),
             ),
             Phase::Finishing { .. } => (
                 Some(elapsed_label.clone()),
-                format!("FlyOnTheWall — saving {elapsed_label}"),
+                format!("Murmur — saving {elapsed_label}"),
             ),
-            Phase::Finished { .. } => (None, format!("FlyOnTheWall — saved {elapsed_label}")),
-            Phase::Faulted { reason, .. } => {
-                (None, format!("FlyOnTheWall — recording failed: {reason}"))
-            }
+            Phase::Finished { .. } => (None, format!("Murmur — saved {elapsed_label}")),
+            Phase::Faulted { reason, .. } => (None, format!("Murmur — recording failed: {reason}")),
         };
         TrayView {
             state,

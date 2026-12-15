@@ -247,7 +247,9 @@ fn pinned_local_model(
         Some(model) => model.sha256.to_owned(),
         None => sha256_file(&path)?,
     };
-    let engine = fotw_stt::WhisperEngine::new(&path, settings.language()).with_speech_gate(vad);
+    let engine = fotw_stt::WhisperEngine::new(&path, settings.language())
+        .with_speech_gate(vad)
+        .with_music_gate(fotw_stt::music::evaluation_enabled());
     engine.load().map_err(|e| e.message)?;
     // The context must correspond to the revision we will promise on restart.
     if sha256_file(&path)? != digest {
@@ -322,7 +324,9 @@ fn saved_local_model_with(
             "Install the original model revision before retrying; audio retained".to_owned()
         })?;
     let vad = verify_detector(data_root, detector).map_err(|e| format!("{e} Audio retained."))?;
-    let engine = fotw_stt::WhisperEngine::new(&path, plan.language.clone()).with_speech_gate(&vad);
+    let engine = fotw_stt::WhisperEngine::new(&path, plan.language.clone())
+        .with_speech_gate(&vad)
+        .with_music_gate(fotw_stt::music::evaluation_enabled());
     if engine.model() != plan.engine.model {
         return Err("Installed model identity differs from saved audio".into());
     }
@@ -790,8 +794,9 @@ pub(crate) fn local_transcription_with(
             // capture rather than record a transcript of hallucinations.
             let vad = verify_detector(&data_root, detector)?;
             let path = settings.model_path(&data_root);
-            let engine =
-                fotw_stt::WhisperEngine::new(&path, settings.language()).with_speech_gate(&vad);
+            let engine = fotw_stt::WhisperEngine::new(&path, settings.language())
+                .with_speech_gate(&vad)
+                .with_music_gate(fotw_stt::music::evaluation_enabled());
             let expected_revision =
                 known_model(engine.model()).map(|model| format!("sha256:{}", model.sha256));
             let checked = verify_model(&path)
@@ -924,6 +929,11 @@ async fn parakeet_factory(
         fotw_stt::whisper::SileroDetector::load(&vad)
             .map(|detector| Box::new(detector) as Box<dyn fotw_stt::SpeechDetector>)
     });
+    let gated = if fotw_stt::music::evaluation_enabled() {
+        gated.with_music_classifier(fotw_stt::music::sound_analysis_classifier)
+    } else {
+        gated
+    };
     Ok((std::sync::Arc::new(gated), revision))
 }
 

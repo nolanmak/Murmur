@@ -37,6 +37,7 @@ const EXPECTED_TABLES: &[&str] = &[
     "app_meta",
     "devices",
     "folders",
+    "meeting_disclosures",
     "meeting_documents",
     "meeting_participants",
     "meeting_releases",
@@ -284,6 +285,56 @@ fn every_fts_index_has_all_three_sync_triggers() {
             }
         }
     }
+}
+
+#[test]
+fn meeting_title_index_follows_value_and_rowid_changes() {
+    let db = open();
+    let conn = db.conn();
+    conn.execute_batch(
+        "INSERT INTO meetings (rowid, id, title, started_at_ms, tz, state, created_at, updated_at, origin_device_id)
+         VALUES (42, 'm1', 'planning', 0, 'UTC', 'ready', 0, 0, 'local');",
+    )
+    .unwrap();
+    let matches = |term: &str| -> Vec<i64> {
+        conn.prepare("SELECT rowid FROM meetings_fts WHERE meetings_fts MATCH ?1")
+            .unwrap()
+            .query_map([term], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(matches("planning"), [42]);
+    conn.execute("UPDATE meetings SET title = 'roadmap' WHERE rowid = 42", [])
+        .unwrap();
+    assert!(matches("planning").is_empty());
+    assert_eq!(matches("roadmap"), [42]);
+
+    conn.execute("UPDATE meetings SET _rowid_ = 43 WHERE rowid = 42", [])
+        .unwrap();
+    assert_eq!(matches("roadmap"), [43]);
+
+    // Naming title also updates the summary input generation.
+    for (update, expected_changes) in [
+        (
+            "UPDATE meetings SET enrich_status = 'ok' WHERE rowid = 43",
+            1,
+        ),
+        ("UPDATE meetings SET title = title WHERE rowid = 43", 2),
+    ] {
+        let before = conn.total_changes();
+        assert_eq!(conn.execute(update, []).unwrap(), 1);
+        assert_eq!(
+            conn.total_changes() - before,
+            expected_changes,
+            "{update} rewrote FTS"
+        );
+        assert_eq!(matches("roadmap"), [43]);
+    }
+
+    conn.execute("DELETE FROM meetings WHERE rowid = 43", [])
+        .unwrap();
+    assert!(matches("roadmap").is_empty());
 }
 
 /// STRICT is what makes the column types above mean anything. Without it

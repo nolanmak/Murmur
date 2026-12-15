@@ -906,3 +906,55 @@ fn a_skipped_playback_update_keeps_the_source_and_rolls_back_the_other_track() {
     assert_eq!(inventory[0].audio.len(), 1);
     assert_eq!(inventory[0].audio[0].rel_path, "media/stale-mic.ogg");
 }
+
+#[test]
+fn an_explicit_meeting_lifetime_is_frozen_and_expires_the_entire_meeting() {
+    let root = tmpdir("meeting-lifetime");
+    let mut db = db_at(&root);
+    assert!(retention::configured_meeting_days(&db).is_err());
+    retention::set_meeting_days(&mut db, 7).unwrap();
+    assert_eq!(retention::configured_meeting_days(&db).unwrap(), 7);
+    let mut meeting = NewMeeting::new("fixture", "UTC");
+    meeting.delete_after_ms = Some(NOW as i64);
+    let id = db.meetings().create(meeting).unwrap();
+    db.record_disclosure(&id, "verbal", "Recording this call", "Host", 1)
+        .unwrap();
+    retention::set_meeting_days(&mut db, 90).unwrap();
+    let report = retention::sweep(&mut db, &root, NOW, SweepMode::DryRun).unwrap();
+    assert_eq!(report.expired_meetings, std::slice::from_ref(&id));
+    assert!(db.export_meeting(&id).is_ok());
+    retention::sweep(&mut db, &root, NOW - 1, SweepMode::Apply).unwrap();
+    assert!(db.export_meeting(&id).is_ok());
+    retention::sweep(&mut db, &root, NOW, SweepMode::Apply).unwrap();
+    assert!(db.export_meeting(&id).is_err());
+    assert!(db.meeting_was_deleted(&id).unwrap());
+}
+
+#[test]
+fn missing_meeting_lifetime_error_points_at_the_dashboard_setting() {
+    let root = tmpdir("meeting-lifetime-message");
+    let db = db_at(&root);
+    let error = retention::configured_meeting_days(&db).unwrap_err();
+    assert!(error.contains("Settings → Meeting retention"), "{error}");
+    assert!(error.contains("--meeting-days"), "{error}");
+}
+
+#[test]
+fn dashboard_retention_control_reads_unset_and_saves_future_lifetime() {
+    use fotw_web::retention::{RetentionControl, RetentionSettingsDoc};
+    let root = tmpdir("meeting-lifetime-control");
+    let control = retention::MeetingRetentionControl::new(db_at(&root));
+    let unset = control.read();
+    assert_eq!(unset.meeting_days, None);
+    assert_eq!(unset.error, None);
+    control
+        .set(RetentionSettingsDoc { meeting_days: 1826 })
+        .unwrap();
+    assert_eq!(control.read().meeting_days, Some(1826));
+    assert!(
+        control
+            .set(RetentionSettingsDoc { meeting_days: 0 })
+            .is_err()
+    );
+    assert_eq!(control.read().meeting_days, Some(1826));
+}

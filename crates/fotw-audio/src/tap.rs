@@ -61,6 +61,19 @@ pub trait AudioTap: Send {
     /// Begin delivering frames to `sink`, returning the authoritative format.
     fn start(&mut self, sink: Box<dyn FrameSink>) -> Result<StreamFormat, TapError>;
 
+    /// Start with a cancellation predicate that may change during native setup.
+    /// Backends that can interrupt startup release partial resources before returning.
+    fn start_cancellable(
+        &mut self,
+        sink: Box<dyn FrameSink>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<StreamFormat, TapError> {
+        if cancelled() {
+            return Err(TapError::platform("capture setup cancelled"));
+        }
+        self.start(sink)
+    }
+
     /// Stop delivering frames. Idempotent.
     ///
     /// On `Ok(())`, all delivery into the sink has finished and no further

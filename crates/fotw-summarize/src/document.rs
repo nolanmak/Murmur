@@ -118,10 +118,27 @@ fn format_timestamp(ms: u64) -> String {
 /// The transcript, indexed for citation.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TranscriptDocument {
-    segments: Vec<DocumentSegment>,
+    segments: std::sync::Arc<[DocumentSegment]>,
 }
 
 impl TranscriptDocument {
+    /// Copy the document with mapped text and speaker labels, preserving
+    /// transcript indices and timing for evidence lookup.
+    #[must_use]
+    pub fn map_text(&self, map: impl Fn(&str) -> String) -> Self {
+        let segments = self
+            .segments
+            .iter()
+            .map(|segment| {
+                let mut segment = segment.clone();
+                segment.text = map(&segment.text);
+                segment.speaker = segment.speaker.as_deref().map(&map);
+                segment
+            })
+            .collect();
+        Self { segments }
+    }
+
     /// Build the document from raw `fotw-stt` segments.
     ///
     /// Collapses revisions (newest wins per `id`), drops empty text, and sorts

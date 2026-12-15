@@ -7,9 +7,15 @@ license.workspace = true
 repository.workspace = true
 
 [features]
+default = ["dictation"]
+# Hold-Control dictation in the recorder's process (docs/specs/MURMUR_MERGE.md
+# D6). The dependency exists on macOS only; elsewhere this does nothing.
+dictation = ["dep:murmur"]
 # Unqualified live AEC coordination; explicitly opt in for experiments only.
 # Normal app builds omit live coordination, admission and the pump adapter.
-experimental-aec = []
+# With it, FOTW_EXPERIMENTAL_AEC=localvqe-v1.4 opts one recording into the
+# unqualified LocalVQE backend; it stays off unless that variable is set.
+experimental-aec = ["fotw-pipeline/localvqe"]
 # Compiles the #83 test-egress refusal into `engine::resolve_binary`, and with
 # it `fotwd::testing`. Never enabled for a shipped build -- see the self
 # dev-dependency below for how it is switched on, and why it has to be.
@@ -60,10 +66,11 @@ sha2 = "0.11"
 libc = "0.2"
 # Attendee release dates and times in the meeting's IANA zone (D9, 5.4). Reads
 # the system zoneinfo; the bundled database is only for platforms without one.
-jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+jiff = { version = "1.0", default-features = false, features = ["std", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 # The attendee release tables' compare-and-set statements (#331). The same
 # version fotw-store pins (its features unify), so no new supply chain.
 rusqlite = "0.40.2"
+regex = "1"
 reqwest = { version = "0.13.4", default-features = false, features = ["http2", "native-tls", "json", "charset", "blocking"] }
 
 # Private HTTP/1 IPC over an already authenticated Unix stream. No connector,
@@ -111,6 +118,11 @@ futures-util = { workspace = true, features = ["sink", "std"] }
 # Same objc2 0.6 / objc2-* 0.3 graph as fotw-shell, so `just tree-dup` holds.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.4"
+murmur = { path = "../murmur", optional = true }
+# The host's rows in the tray's Dictation submenu. Same version as fotw-shell.
+muda = "0.19"
+cidre = { version = "=0.20.0", default-features = false, features = ["ax"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSWorkspace"] }
 block2 = "0.6"
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
   "std",

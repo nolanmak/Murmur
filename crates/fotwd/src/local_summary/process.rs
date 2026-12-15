@@ -57,10 +57,53 @@ pub struct RuntimeConfig {
     pub output_tokens: usize,
     /// CPU threads; selected by resource admission, not inferred from RAM alone.
     pub threads: usize,
-    /// Declared cold-load deadline for this configuration.
+    /// Declared cold-load deadline for this configuration, defaulting to 60 seconds.
+    #[serde(default = "default_load_timeout_seconds")]
     pub load_timeout_seconds: u64,
-    /// Declared per-call deadline, including rendering and tokenization.
+    /// Declared per-call deadline including rendering and tokenization, defaulting to 120 seconds.
+    #[serde(default = "default_call_timeout_seconds")]
     pub call_timeout_seconds: u64,
+}
+
+impl RuntimeConfig {
+    pub(super) fn binding_id(&self) -> String {
+        let mut runtime: Vec<_> = self
+            .runtime_files
+            .iter()
+            .map(|file| {
+                (
+                    file.path.file_name().and_then(|name| name.to_str()),
+                    &file.sha256,
+                )
+            })
+            .collect();
+        runtime.sort_unstable();
+        let weights: Vec<_> = std::iter::once(&self.model)
+            .chain(&self.model_shards)
+            .map(|file| &file.sha256)
+            .collect();
+        let binding = serde_json::json!({
+            "protocol": 1,
+            "executable": self.executable,
+            "runtime": runtime,
+            "weights": weights,
+            "context_tokens": self.context_tokens,
+            "output_tokens": self.output_tokens,
+        });
+        let digest: String = Sha256::digest(binding.to_string())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        format!("sha256:{digest}")
+    }
+}
+
+fn default_load_timeout_seconds() -> u64 {
+    60
+}
+
+fn default_call_timeout_seconds() -> u64 {
+    120
 }
 
 /// Cancellation request for one owned model load. Requesting cancellation is
@@ -259,7 +302,9 @@ impl Drop for Process {
     }
 }
 
-const PROFILE: &str = "(version 1)(allow default)(deny network*)(allow network-inbound (local unix-socket (path-literal (param \"FOTW_SOCKET\"))))";
+// Block bootstrap lookups as well as direct sockets so the runtime cannot
+// delegate DNS or networking to a Mach service outside its process tree.
+const PROFILE: &str = "(version 1)(allow default)(deny network*)(deny mach-lookup)(allow network-inbound (local unix-socket (path-literal (param \"FOTW_SOCKET\"))))";
 
 pub(super) fn validate(config: &RuntimeConfig) -> Result<(), String> {
     if config.model_id.is_empty()
@@ -497,7 +542,7 @@ pub(super) async fn launch(
             "--model".into(),
             model.first_path.to_string_lossy().into_owned(),
             "--alias".into(),
-            config.model_id.clone(),
+            config.binding_id(),
             "--ctx-size".into(),
             config.context_tokens.to_string(),
             "--threads".into(),
@@ -735,27 +780,52 @@ fn inherit_file(command: &mut Command, file: &File) {
 }
 
 #[cfg(test)]
-/// Own a deliberately slow fixture and publish listening readiness separately
-/// from socket creation and request receipt.
-pub(super) fn stalled_fixture(startup_delay: Duration) -> (Process, PathBuf, PathBuf) {
+pub(super) fn idle_fixture() -> Process {
+    let root = tempfile::tempdir().unwrap();
+    let child = Command::new("/bin/sleep")
+        .arg("30")
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let pid = child.id().unwrap();
+    Process {
+        child: Arc::new(Mutex::new(child)),
+        pid,
+        group_pid: pid,
+        supervision: None,
+        stopped: Arc::new(AtomicBool::new(false)),
+        monitor: None,
+        socket: root.path().join("unused.sock"),
+        _root: root,
+        _models: None,
+        lease: None,
+    }
+}
+
+#[cfg(test)]
+/// Own a fixture that waits for permission to listen after binding its socket.
+pub(super) fn stalled_fixture() -> (Process, PathBuf, PathBuf, PathBuf) {
     let root = tempfile::Builder::new()
         .prefix("fotw-summary-test-")
         .tempdir_in("/private/tmp")
         .unwrap();
     let socket = root.path().join("owned.sock");
+    let allow_listen = root.path().join("allow-listen");
     let marker = root.path().join("received");
     let listening = root.path().join("listening");
-    let code = r#"import socket,pathlib
-s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);s.bind('owned.sock');time.sleep(0.2);s.listen(1);pathlib.Path('listening').write_text('ready')
+    let code = r#"import socket,pathlib,time
+s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+s.bind('owned.sock')
+while not pathlib.Path('allow-listen').exists():
+ time.sleep(0.01)
+s.listen(1)
+pathlib.Path('listening').write_text('ready')
 c,_=s.accept();c.recv(8192);pathlib.Path('received').write_text('received')
 while c.recv(8192):pass
 "#;
-    let code = format!(
-        "import time;time.sleep({});\n{code}",
-        startup_delay.as_secs_f64()
-    );
     let child = sandboxed_command(Path::new("/usr/bin/python3"), root.path(), &socket)
-        .args(["-I", "-S", "-c", &code])
+        .args(["-I", "-S", "-c", code])
         .spawn()
         .unwrap();
     let pid = child.id().unwrap();
@@ -772,6 +842,7 @@ while c.recv(8192):pass
             lease: None,
             socket,
         },
+        allow_listen,
         listening,
         marker,
     )
@@ -799,7 +870,8 @@ pub(super) fn protocol_fixture(content: &str) -> (Process, PathBuf, PathBuf) {
 s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
 s.bind('owned.sock');s.listen(1)
 pathlib.Path('listening').write_text('ready')
-for _ in range(3):
+completed=0
+while True:
  c,_=s.accept()
  data=b''
  while b'\r\n\r\n' not in data:
@@ -820,7 +892,9 @@ for _ in range(3):
  elif path==b'/tokenize': answer=json.dumps({'tokens':[1,2,3]}).encode()
  elif path==b'/completion':
   pathlib.Path('completion.json').write_bytes(body)
-  answer=pathlib.Path('answer.json').read_bytes()
+  candidate=pathlib.Path(f'answer-{completed}.json')
+  answer=(candidate if candidate.exists() else pathlib.Path('answer.json')).read_bytes()
+  completed+=1
  else: raise RuntimeError('unexpected fixture endpoint')
  c.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: '+str(len(answer)).encode()+b'\r\n\r\n'+answer)
  c.close()

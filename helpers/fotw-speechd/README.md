@@ -1,6 +1,6 @@
 # fotw-speechd
 
-The FluidAudio speech helper (#243). FlyOnTheWall and Murmur are Rust; the
+The FluidAudio speech helper (#243). The recorder and dictation are Rust; the
 models they want (Parakeet, Silero VAD, and later Nemotron, Parakeet realtime
 EOU and the diarizer) are Swift and Core ML. This one signed executable runs
 them, and the apps talk to it over [the protocol](../../docs/SPEECHD_PROTOCOL.md)
@@ -84,7 +84,7 @@ check leaves the previous selection as it was. Loading reads local files only.
 | `parakeet-eou-320ms` (live captions, #245) | NVIDIA Open Model License |
 | `parakeet-eou-160ms` (live captions, faster variant, not the default) | NVIDIA Open Model License |
 | `nemotron-3.5` (560 ms + 1120 ms variants; streaming dictation, Murmur #100) | OpenMDW-1.1 |
-| `diarizer` (#246) | Unconfirmed (#277): the model card scopes CC-BY-4.0 to other files and lists these two as legacy exclusions (see `THIRD_PARTY_NOTICES.md`) |
+| `diarizer` (#246) | Unconfirmed (#277): the model card scopes CC-BY-4.0 to other files and lists these two as legacy exclusions. Resolve #277 before a public release with this pin (see [Third-party notices](../../THIRD_PARTY_NOTICES.md)). |
 
 ## Real-model suite
 

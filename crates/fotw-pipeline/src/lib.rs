@@ -12,6 +12,8 @@ pub mod aec;
 pub mod aec_worker;
 pub mod capture_clock;
 pub mod echo;
+#[cfg(feature = "localvqe")]
+pub mod localvqe;
 pub mod opus;
 pub mod promote;
 pub mod reference_clock;
