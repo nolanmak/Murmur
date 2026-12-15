@@ -258,6 +258,10 @@ fn routes(state: AppState) -> Router {
             get(crate::capture::get).post(crate::capture::post),
         )
         .route(
+            "/api/settings/retention",
+            get(crate::retention::get).post(crate::retention::post),
+        )
+        .route(
             "/api/settings/calendar",
             get(crate::calendar::get).post(crate::calendar::post),
         )

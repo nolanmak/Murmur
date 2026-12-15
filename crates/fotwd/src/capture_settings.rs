@@ -248,9 +248,23 @@ fn existing_policy(
     require_initialized: bool,
     load: impl FnOnce(&std::path::Path) -> Result<fotw_audio::SystemScope, String>,
 ) -> Result<fotw_audio::SystemScope, String> {
-    let db_path = root.parent().unwrap_or(root).join("db.sqlite3");
+    let library = root.parent().unwrap_or(root);
+    let db_path = library.join("db.sqlite3");
     match std::fs::symlink_metadata(db_path) {
         Ok(_) => load(root),
+        // Unix reports a file in place of the library directory as ENOTDIR,
+        // which the last arm refuses. Windows reports it as not found, and
+        // that must not read as "no library yet, record the whole mix".
+        #[cfg(windows)]
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && std::fs::metadata(library).is_ok_and(|m| !m.is_dir()) =>
+        {
+            Err(
+                "Cannot inspect saved audio exclusions: the library path is not a directory"
+                    .into(),
+            )
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && !require_initialized => {
             Ok(fotw_audio::SystemScope::DefaultOutputMix)
         }

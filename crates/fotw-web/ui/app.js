@@ -77,6 +77,12 @@ const el = {
   captureReload: document.getElementById("capture-reload"),
   captureStatus: document.getElementById("capture-status"),
   captureDisclosure: document.getElementById("capture-disclosure"),
+  retentionSettings: document.getElementById("retention-settings"),
+  retentionSummary: document.getElementById("retention-summary"),
+  retentionDays: document.getElementById("retention-days"),
+  retentionSave: document.getElementById("retention-save"),
+  retentionStatus: document.getElementById("retention-status"),
+  retentionDisclosure: document.getElementById("retention-disclosure"),
   speechSettings: document.getElementById("speech-settings"),
   speechMode: document.getElementById("speech-mode"),
   speechModel: document.getElementById("speech-model"),
@@ -1849,6 +1855,8 @@ async function onRecord() {
       say(unconfirmedStop + (body.error ? " The recorder said: " + body.error : ""));
     } else if (body.error === "consent_required") {
       say("Tick the box first: everyone on the call has to have consented.");
+    } else if (body.error && revealRetentionIfNeeded(body.error)) {
+      say("Set Meeting retention in Settings (opened below), save, then press Start again.");
     } else if (body.error) {
       say("The recorder said: " + body.error);
     } else if (body.state === "recording") {
@@ -2062,6 +2070,58 @@ async function onCaptureSave() {
     controls.forEach(control => { control.disabled = false; });
     paintCapturePolicy();
   }
+}
+
+let retentionSaving = false;
+function renderRetentionSettings(body) {
+  const days = Number.isInteger(body.meeting_days) && body.meeting_days > 0 ? body.meeting_days : null;
+  el.retentionSummary.textContent = days ? "Meeting retention: " + days + " days" : "Meeting retention: not set";
+  el.retentionDays.value = days ? String(days) : "";
+  el.retentionDisclosure.textContent = "How long to keep each new meeting. When it expires, the whole meeting is deleted: transcript, summary, notes, audio and its disclosure record.";
+  el.retentionStatus.textContent = body.error || (days
+    ? "Saved. Applies to meetings recorded from now on."
+    : "Set how many days to keep meetings before you can record.");
+  el.retentionSettings.hidden = false;
+}
+async function loadRetention() {
+  if (!el.retentionSettings || retentionSaving) return;
+  try { renderRetentionSettings(await api("/api/settings/retention")); }
+  catch (e) {
+    el.retentionSettings.hidden = e.status === 404;
+    if (e.status !== 404) {
+      el.retentionSummary.textContent = "Meeting retention: saved choice unavailable";
+      el.retentionStatus.textContent = "Could not load meeting retention. Reload the page to retry.";
+    }
+  }
+}
+async function onRetentionSave() {
+  if (retentionSaving) return;
+  const raw = String(el.retentionDays.value).trim();
+  const days = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(days) || days < 1 || days > 4294967295) {
+    el.retentionStatus.textContent = "Enter a whole number of days, 1 or more.";
+    return;
+  }
+  retentionSaving = true;
+  el.retentionSave.disabled = true;
+  try {
+    const body = await api("/api/settings/retention", {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({meeting_days:days})});
+    if (body.error) el.retentionStatus.textContent = "Not saved. " + body.error;
+    else renderRetentionSettings(body);
+  } catch (_) {
+    el.retentionStatus.textContent = "Save could not be confirmed. Reload the page to check; your draft is still here.";
+  } finally {
+    retentionSaving = false;
+    el.retentionSave.disabled = false;
+  }
+}
+// A Start refused because no lifetime is set opens the setting that fixes it.
+function revealRetentionIfNeeded(error) {
+  if (typeof error !== "string" || !/Meeting retention|--meeting-days/.test(error)) return false;
+  if (el.settingsPanel) el.settingsPanel.open = true;
+  if (el.retentionSettings) { el.retentionSettings.hidden = false; el.retentionSettings.open = true; }
+  el.retentionDays?.focus?.();
+  return true;
 }
 
 function renderSpeechSettings(body) {
@@ -2659,6 +2719,7 @@ async function main() {
   el.captureBrave?.addEventListener("change", onCaptureChange);
   el.captureSave?.addEventListener("click", onCaptureSave);
   el.captureReload?.addEventListener("click", loadCapture);
+  el.retentionSave?.addEventListener("click", onRetentionSave);
   el.speechReload?.addEventListener("click", loadSpeech);
   el.speechMode?.addEventListener("change", paintSpeechPolicy);
   el.sumSave.addEventListener("click", onSummarizeSave);
@@ -2670,6 +2731,7 @@ async function main() {
     if (el.ghSettings.open) loadGithubRepos();
   });
   await loadCapture();
+  await loadRetention();
   await loadSpeech();
   const modelSetup = document.getElementById("model-setup-mount");
   if (modelSetup && typeof FOTWCleanup !== "undefined") FOTWCleanup.settings(modelSetup.parentNode, api);
