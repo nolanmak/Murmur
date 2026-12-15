@@ -48,6 +48,7 @@ test:
     CARGO_BUILD_JOBS={{jobs}} cargo test -p fotwd --test live_aec_session --features experimental-aec
     node --test crates/fotw-web/tests/ui/*.cjs
     python3 -m unittest discover -s tools/speech-eval/tests
+    python3 -m unittest discover -s tools/summary-eval/tests
     python3 crates/murmur/scripts/check-repo.py
     cd crates/murmur && python3 -m unittest discover -s tests -p 'test_x11_insertion.py'
     cd crates/murmur && python3 -m unittest discover -s scripts -p 'test_local_whisper.py'

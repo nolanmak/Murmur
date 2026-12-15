@@ -43,11 +43,13 @@ fn scales_continuously_through_future_mac_capacities() {
     }
     let models = [
         candidate("small", GIB, 9500, 60_000),
-        candidate("large", 160 * GIB, 9900, 900_000),
+        candidate("medium", 10 * GIB, 9600, 120_000),
+        candidate("large", 40 * GIB, 9800, 300_000),
+        candidate("largest", 160 * GIB, 9900, 900_000),
     ];
     let small = select_models(
         &models,
-        memory_budget(host(24), None).unwrap(),
+        memory_budget(host(8), None).unwrap(),
         Some(2000 * GIB),
         Preference::HigherQuality,
     );
@@ -60,7 +62,7 @@ fn scales_continuously_through_future_mac_capacities() {
     assert_eq!(small.eligible, ["small"]);
     assert_eq!(
         large.eligible,
-        ["large", "small"],
+        ["largest", "large", "medium", "small"],
         "512 GiB must not be capped to the 24 GiB profile"
     );
 }
@@ -68,6 +70,19 @@ fn scales_continuously_through_future_mac_capacities() {
 #[test]
 fn current_headroom_pressure_and_user_cap_override_installed_ram() {
     let mut snapshot = host(512);
+    snapshot.available_bytes = Some(32 * GIB);
+    let budget = memory_budget(snapshot, None).unwrap();
+    assert_eq!(budget.runtime_bytes, 0);
+    assert!(
+        select_models(
+            &[candidate("large", 40 * GIB, 9800, 300_000)],
+            budget,
+            Some(2000 * GIB),
+            Preference::HigherQuality,
+        )
+        .eligible
+        .is_empty()
+    );
     snapshot.available_bytes = Some(60 * GIB);
     let budget = memory_budget(snapshot, Some(4 * GIB)).unwrap();
     assert_eq!(budget.runtime_bytes, 4 * GIB);
