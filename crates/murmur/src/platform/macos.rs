@@ -1179,6 +1179,14 @@ impl Shell {
     }
     fn start(&mut self) {
         // Gate both shortcut and menu starts before focus preflight or capture.
+        // A remote desktop forwards its Control key here; dictating then would
+        // only spend speech credits on this Mac's microphone.
+        if let Some(remote) = crate::remote_session::current() {
+            self.last.begin();
+            self.cancel();
+            self.show(remote.message());
+            return;
+        }
         let remote_target = RustDeskWindow::selected();
         let route = if remote_target.is_some() {
             Route::RustDesk
