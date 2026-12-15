@@ -36,8 +36,8 @@ path. This backend change does not change Murmur capture.
 
 ## Signed-app qualification
 
-Use headphones or digital isolation, an installed signed FlyOnTheWall build,
-and authorized test audio. Record the macOS version and build, FlyOnTheWall
+Use headphones or digital isolation, an installed signed Murmur build,
+and authorized test audio. Record the macOS version and build, Murmur
 version, Spotify/Brave/Chrome versions, and output device for each run.
 
 | Saved policy | Expected system-track sources |
