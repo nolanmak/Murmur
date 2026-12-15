@@ -268,6 +268,7 @@ fn the_host_platform_advertises_what_this_build_can_do() {
         assert!(caps.system_mix);
         assert!(caps.exclude_scope);
         assert!(caps.needs_consent_for_system);
+        assert!(!caps.emits_silence_when_idle);
 
         // The grant cannot be queried — there is no API — and a denial is
         // delivered as silence. Reporting anything definite here would make

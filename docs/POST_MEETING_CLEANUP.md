@@ -1,6 +1,6 @@
 # Post-meeting transcript cleanup (#246)
 
-After Stop, in local mode, FlyOnTheWall transcribes the meeting a second time
+After Stop, in local mode, Murmur transcribes the meeting a second time
 from its saved audio, with more context than the live path had and with
 speaker labels for the other participants. The result is a **new transcript
 version** shown in place of the live one. The live version is kept.

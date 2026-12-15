@@ -23,6 +23,8 @@ mod worker;
 #[cfg(target_os = "macos")]
 pub use adapter::LocalAdapter;
 #[cfg(target_os = "macos")]
+pub(crate) use adapter::SharedAdapter;
+#[cfg(target_os = "macos")]
 pub use process::{Artifact, LoadCancellation, RuntimeConfig};
 #[cfg(target_os = "macos")]
 pub use worker::run_worker_if_requested;
@@ -40,3 +42,6 @@ pub mod provision;
 
 /// Catalog-backed local recommendation and admission policy.
 pub mod recommend;
+
+#[cfg(target_os = "macos")]
+pub(crate) mod selection;

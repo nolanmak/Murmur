@@ -4,7 +4,9 @@ Both daemon and CLI now allocate a separate bounded ring for each tap attempt.
 A replacement can deliver inside `start()`; those samples stay out of the retired
 ring. At the recovery boundary the pump drains and finishes the old converter,
 pads the gap in archive units, and installs a fresh converter for the replacement.
-The track's original archive rate/channels remain fixed. Rate conversion uses
+A replacement with a different rate or channel count can continue the same
+track. The pump converts its audio to the track's original archive format before
+writing to the WAL. Rate conversion uses
 an anti-aliasing FFT filter, trims its latency and flushes exactly
 `floor(native_frames * archive_rate / native_rate)` frames per generation.
 Unchanged formats are bit-exact before the existing WAL quantization. Mono is
@@ -63,6 +65,18 @@ They verify good PCM, zero gap padding, final duration, and `ended_at_ms`; daemo
 warnings flow through the existing user-visible degradation channel. Converter
 tests compare salvaged FFT tails with strict conversion of the complete input
 prefix across identity, upsampling and downsampling.
+
+## Abandoned drain tails
+
+A daemon drain deadline leaves the finalized archive at the last sample each
+leg wrote. The existing `stt_errors` degradation report identifies each affected
+leg and counts the samples still queued at expiry. That snapshot describes queue
+occupancy. Earlier drops can make those samples discontinuous, and a delivery
+still in flight can be missing from the count entirely.
+
+Reserve WAL gap markers for outages with a known start and end on the session
+timeline. An abandoned drain adds no gap marker or silence padding. This keeps
+the archive duration tied to the audio the pump actually wrote.
 
 ## Complete Opus tails and page clocks
 

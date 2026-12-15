@@ -32,7 +32,7 @@
 //! one set of pending changes and one rebuild rather than forty.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// A kind of change the platform can report.
@@ -73,24 +73,9 @@ pub enum DeviceChangeKind {
     /// ASBD produces garbage audio instead of no audio — which is worse, since
     /// nothing downstream can tell.
     StreamFormat,
-    /// The machine is about to sleep.
-    ///
-    /// **Nothing in this crate raises this yet.** Sleep and wake come from
-    /// `NSWorkspace.willSleepNotification` / `didWakeNotification`, which is
-    /// AppKit and therefore `fotw-shell`'s to observe; the variant exists so
-    /// that when it does, it feeds the same debounce and the same rebuild as
-    /// every other change rather than growing a parallel path. The
-    /// idle-sleep assertion issue #26 also asks for (`IOPMAssertionCreate`)
-    /// is likewise a shell concern.
+    /// The machine is about to sleep. This fences delivery until recovery.
     WillSleep,
-    /// The machine woke.
-    ///
-    /// The HAL topology is not guaranteed valid across sleep, so this is a
-    /// rebuild trigger in its own right and not merely a hint.
-    ///
-    /// Not raised here yet either — see [`DeviceChangeKind::WillSleep`]. The
-    /// macOS capture clock now includes sleep, but notification wiring must
-    /// still retain the suspend boundary and preserve the full wake gap.
+    /// The machine woke. The HAL topology may have changed during sleep.
     DidWake,
 }
 
@@ -171,6 +156,10 @@ impl DeviceChanges {
         kinds.into_iter().fold(Self::empty(), Self::with)
     }
 
+    pub(crate) const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
     /// Whether any kind is in both sets.
     #[must_use]
     pub const fn intersects(self, other: Self) -> bool {
@@ -196,15 +185,21 @@ impl std::fmt::Display for DeviceChanges {
 
 /// The lock-free mailbox between a platform notification and the supervisor.
 ///
-/// [`raise`](Self::raise) is wait-free and allocation-free and is the only
-/// thing a Core Audio listener block does. [`take`](Self::take) is the
+/// [`raise`](Self::raise) is allocation-free and is the only thing a Core
+/// Audio listener block does. [`take`](Self::take) is the
 /// supervisor's side and clears what it returns, so one AirPods connect
 /// produces one rebuild rather than a rebuild per poll forever.
 #[derive(Debug, Default)]
 pub struct DeviceChangeSignal {
-    pending: AtomicU32,
+    state: AtomicU64,
     raises: AtomicU64,
 }
+
+// Keep the power generation and pending notifications in the same word so
+// callbacks and the supervisor cannot observe a wake without its fence.
+const CHANGE_MASK: u64 = 0xff;
+const ASLEEP: u64 = 1 << 8;
+const POWER_GENERATION: u64 = 1 << 9;
 
 impl DeviceChangeSignal {
     /// A signal with nothing pending, ready to share with a listener.
@@ -215,26 +210,54 @@ impl DeviceChangeSignal {
 
     /// Record that `kind` happened.
     ///
-    /// Callable from a Core Audio notification thread: two relaxed
-    /// read-modify-writes, no allocation, no lock, no syscall, no branch that
-    /// can re-enter the runtime.
+    /// Core Audio changes take two atomic operations without allocation or
+    /// locks. Power notifications update the delivery fence in the same word.
     pub fn raise(&self, kind: DeviceChangeKind) {
-        // Release so a supervisor that observes the bit also observes anything
-        // the listener wrote before raising it.
-        self.pending.fetch_or(kind.bit(), Ordering::Release);
+        let bit = u64::from(kind.bit());
+        match kind {
+            DeviceChangeKind::WillSleep => {
+                self.state.fetch_or(ASLEEP | bit, Ordering::Release);
+            }
+            DeviceChangeKind::DidWake => {
+                let _ = self
+                    .state
+                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                        Some((state & !ASLEEP).wrapping_add(POWER_GENERATION) | bit)
+                    });
+            }
+            _ => {
+                self.state.fetch_or(bit, Ordering::Release);
+            }
+        }
         self.raises.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Take and clear everything pending.
     #[must_use]
     pub fn take(&self) -> DeviceChanges {
-        DeviceChanges(self.pending.swap(0, Ordering::Acquire))
+        self.take_with_sleep_state().0
+    }
+
+    pub(crate) fn take_with_sleep_state(&self) -> (DeviceChanges, bool) {
+        let state = self.state.fetch_and(!CHANGE_MASK, Ordering::Acquire);
+        (
+            DeviceChanges((state & CHANGE_MASK) as u32),
+            state & ASLEEP != 0,
+        )
     }
 
     /// Look without clearing.
     #[must_use]
     pub fn peek(&self) -> DeviceChanges {
-        DeviceChanges(self.pending.load(Ordering::Acquire))
+        DeviceChanges((self.state.load(Ordering::Acquire) & CHANGE_MASK) as u32)
+    }
+
+    pub(crate) fn power_generation(&self) -> u64 {
+        self.state.load(Ordering::Acquire) & !(CHANGE_MASK | ASLEEP)
+    }
+
+    pub(crate) fn permits_delivery(&self, generation: u64) -> bool {
+        self.state.load(Ordering::Acquire) & !CHANGE_MASK == generation
     }
 
     /// How many notifications have been raised in total.

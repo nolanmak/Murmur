@@ -228,6 +228,15 @@ impl ModelSetupControl for DashboardModels {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+    /// An absolute path that is never created: `/fixture` is not absolute on
+    /// Windows, where an absolute path needs a drive.
+    fn fixture_root() -> PathBuf {
+        PathBuf::from(if cfg!(windows) {
+            r"C:\fixture"
+        } else {
+            "/fixture"
+        })
+    }
     fn wait(c: &DashboardModels, phase: Phase) -> Status {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
@@ -258,7 +267,7 @@ mod tests {
                 total: 13,
             });
             if control.cancel() {
-                Ok(PathBuf::from("/fixture"))
+                Ok(fixture_root())
             } else {
                 Err("cancelled".into())
             }
@@ -396,7 +405,7 @@ mod tests {
         let job = c
             .start(Request::Import {
                 model: "small.en".into(),
-                path: "/fixture".into(),
+                path: fixture_root().to_string_lossy().into_owned(),
             })
             .unwrap()
             .job;
@@ -520,7 +529,7 @@ mod tests {
         c.run = Arc::new(|_, _, _, _, _| Err("fixture source unavailable".into()));
         c.start(Request::Import {
             model: "small.en".into(),
-            path: "/fixture".into(),
+            path: fixture_root().to_string_lossy().into_owned(),
         })
         .unwrap();
         assert!(!wait(&c, Phase::Failed).job.worker_running);

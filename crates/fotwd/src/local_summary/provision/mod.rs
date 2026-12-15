@@ -115,18 +115,12 @@ struct Receipt {
 }
 impl Receipt {
     fn expected(catalog: &Catalog, model_id: &str) -> Result<Self, String> {
-        use sha2::{Digest, Sha256};
-
-        let model_sha256 = catalog
+        let model = catalog
             .model(model_id)
-            .ok_or("Model is not in the pinned catalog")?
-            .package_sha256();
+            .ok_or("Model is not in the pinned catalog")?;
+        let model_sha256 = model.package_sha256();
         let runtime_sha256 = catalog.runtime().archive_sha256.clone();
-        let bundle = io::digest(
-            Sha256::new()
-                .chain_update(model_sha256.as_bytes())
-                .chain_update(runtime_sha256.as_bytes()),
-        );
+        let bundle = bundle_id(catalog, model);
         Ok(Self {
             version: 1,
             bundle,
@@ -184,6 +178,22 @@ fn receipt_read(path: &Path) -> Result<Option<Receipt>, String> {
         .map_err(|_| "Cannot read package receipt")?;
     Ok(serde_json::from_slice(&data).ok())
 }
+#[cfg(target_os = "macos")]
+pub(super) fn has_receipt(
+    path: &Path,
+    catalog: &Catalog,
+    model: &super::catalog::CatalogModel,
+) -> bool {
+    receipt_read(&path.join("installed.json")).is_ok_and(|receipt| {
+        receipt.is_some_and(|receipt| {
+            receipt.version == 1
+                && receipt.bundle == bundle_id(catalog, model)
+                && receipt.model_sha256 == model.package_sha256()
+                && receipt.runtime_sha256 == catalog.runtime().archive_sha256
+        })
+    })
+}
+
 fn installed(
     path: &Path,
     catalog: &Catalog,
@@ -243,6 +253,15 @@ impl Drop for PackageLease {
         let _ = self.0.unlock();
     }
 }
+pub(super) fn bundle_id(catalog: &Catalog, model: &super::catalog::CatalogModel) -> String {
+    use sha2::{Digest, Sha256};
+    io::digest(
+        Sha256::new()
+            .chain_update(model.package_sha256().as_bytes())
+            .chain_update(catalog.runtime().archive_sha256.as_bytes()),
+    )
+}
+
 fn install_with(
     catalog: &Catalog,
     model_id: &str,
