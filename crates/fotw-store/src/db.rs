@@ -9,7 +9,7 @@ use crate::error::{Result, StoreError};
 use crate::key::DbKey;
 use crate::migrations;
 
-/// An open, bootstrapped, migrated FlyOnTheWall library.
+/// An open, bootstrapped, migrated Murmur library.
 ///
 /// # Why this type exists at all
 ///

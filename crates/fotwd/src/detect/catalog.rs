@@ -43,6 +43,20 @@ pub struct ConferencingApp {
 }
 
 impl ConferencingApp {
+    /// Conference provider for a dedicated app.
+    pub(crate) fn conference_service(&self) -> Option<crate::calendar::conference::Service> {
+        use crate::calendar::conference::Service;
+
+        match self.key {
+            "us.zoom.xos" => Some(Service::Zoom),
+            "com.microsoft.teams2" => Some(Service::Teams),
+            "com.tinyspeck.slackmacgap" => Some(Service::Slack),
+            "Cisco-Systems.Spark" => Some(Service::Webex),
+            "com.hnc.Discord" => Some(Service::Discord),
+            _ => None,
+        }
+    }
+
     /// Whether a client's bundle id belongs to this app.
     #[must_use]
     pub fn matches(&self, bundle_id: &str) -> bool {

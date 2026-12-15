@@ -49,6 +49,7 @@ const el = {
   consent: document.getElementById("consent"),
   consentLabel: document.getElementById("consent-label"),
   record: document.getElementById("record"),
+  objection: document.getElementById("record-objection"),
   returnLive: document.getElementById("return-live"),
   noteDrafts: document.getElementById("note-drafts"),
   recording: document.getElementById("recording"),
@@ -76,6 +77,12 @@ const el = {
   captureReload: document.getElementById("capture-reload"),
   captureStatus: document.getElementById("capture-status"),
   captureDisclosure: document.getElementById("capture-disclosure"),
+  retentionSettings: document.getElementById("retention-settings"),
+  retentionSummary: document.getElementById("retention-summary"),
+  retentionDays: document.getElementById("retention-days"),
+  retentionSave: document.getElementById("retention-save"),
+  retentionStatus: document.getElementById("retention-status"),
+  retentionDisclosure: document.getElementById("retention-disclosure"),
   speechSettings: document.getElementById("speech-settings"),
   speechMode: document.getElementById("speech-mode"),
   speechModel: document.getElementById("speech-model"),
@@ -456,6 +463,7 @@ function renderDetail(detail) {
   clearDetail();
   el.detail.appendChild(renderTitleHeader(detail));
   el.detail.appendChild(text("p", when(detail.meeting.started_at_ms), "meta"));
+  mountCaptureReview(detail, el.detail);
 
   const actions = actionsRow(detail);
   if (actions) el.detail.appendChild(actions);
@@ -489,7 +497,7 @@ function renderDetail(detail) {
   // and the summary is a derived artifact. Search has always indexed notes, so
   // before this they could be matched but never read.
   if (typeof FOTWNotes !== "undefined") {
-    FOTWNotes.mount(detail.meeting.id, el.detail, api);
+    FOTWNotes.mount(detail.meeting.id, el.detail, api, {renderMarkdown});
   } else if (detail.note_md) {
     const notes = document.createElement("section");
     notes.className = "notes";
@@ -530,6 +538,17 @@ function renderDetail(detail) {
     }
   }
 
+  if (detail.capture_status === "degraded" && detail.capture_detail) {
+    const section = document.createElement("section");
+    section.appendChild(text("h3", "Capture diagnostics"));
+    const warnings = document.createElement("ul");
+    for (const warning of detail.capture_detail.split("\n")) {
+      warnings.appendChild(text("li", warning));
+    }
+    section.appendChild(warnings);
+    el.detail.appendChild(section);
+  }
+
   const transcript = document.createElement("section");
   transcript.className = "transcript";
   transcript.appendChild(text("h3", "Transcript"));
@@ -537,10 +556,132 @@ function renderDetail(detail) {
   transcript.appendChild(text("p", "Time since first speech", "meta"));
   const body = document.createElement("div");
   body.id = "segments";
-  mountSavedTranscript(transcript, body, detail.segments, detail.meeting.started_at_ms);
+  mountSavedTranscript(transcript, body, detail.segments, detail.meeting.started_at_ms, new Map(), savedProviderSwitches(detail.speech_provenance));
   transcript.appendChild(body);
   el.detail.appendChild(transcript);
   paintLiveNavigation();
+}
+
+async function mountCaptureReview(detail, parent) {
+  const id = detail.meeting.id;
+  const path = "/api/meetings/" + encodeURIComponent(id) + "/calendar";
+  const panel = text("section", "", "capture-review");
+  parent.appendChild(panel);
+  const post = (url, body) => api(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const apply = async (url, action) => {
+    try {
+      const response = await post(url, action);
+      if (response.error) return say(response.error);
+      refreshLibrary(id);
+    } catch (_) {
+      say("Could not save the meeting change.");
+    }
+  };
+  let review;
+  try { review = await api(path); } catch (_) { return; }
+  if (!panel.isConnected || !Array.isArray(review.events)) return;
+
+  if (review.events.length) {
+    const picker = text("details");
+    picker.appendChild(text("summary", "Change linked event"));
+    const options = document.createElement("select");
+    options.setAttribute("aria-label", "Linked event");
+    const none = text("option", "No linked event");
+    none.value = "";
+    options.appendChild(none);
+    review.events.forEach((event, index) => {
+      const option = text("option", event.title + " · " + when(event.start_ms));
+      option.value = String(index);
+      options.appendChild(option);
+    });
+    options.value = review.selected == null ? "" : String(review.selected);
+    const save = text("button", "Save linked event");
+    save.addEventListener("click", () => apply(path, {
+      action: "link", event: options.value === "" ? null : Number(options.value),
+    }));
+    picker.appendChild(options);
+    picker.appendChild(save);
+    panel.appendChild(picker);
+  }
+  if (review.selected == null && review.suggested_title && detail.meeting.title.startsWith("Untitled call — ")) {
+    const suggestion = text("p", "Suggested title — " + review.suggested_title + " ");
+    const accept = text("button", "Use suggested title");
+    accept.addEventListener("click", () => apply(
+      "/api/meetings/" + encodeURIComponent(id) + "/document",
+      { action: "rename", title: review.suggested_title },
+    ));
+    suggestion.appendChild(accept);
+    panel.appendChild(suggestion);
+  }
+  if (review.split_meetings) {
+    const parts = text("p", "Split meetings ");
+    review.split_meetings.forEach((meetingId, index) => {
+      const open = text("button", index === 0 ? "First meeting" : "Second meeting");
+      open.addEventListener("click", () => openMeeting(meetingId));
+      parts.appendChild(open);
+    });
+    panel.appendChild(parts);
+  } else if (review.split_ms != null) {
+    const row = text("p", "Calendar boundary at " + when(review.split_ms) + ". Your original recording is kept. ");
+    const split = text("button", "Split into two meetings");
+    split.addEventListener("click", async () => {
+      split.disabled = true;
+      await apply(path, { action: "split" });
+      split.disabled = false;
+    });
+    row.appendChild(split);
+    panel.appendChild(row);
+  }
+  const speakers = new Set(detail.segments.filter(seg => seg.channel === "system" && seg.speaker)
+    .map(seg => seg.speaker));
+  if (!speakers.size) return;
+  const rename = text("details");
+  rename.appendChild(text("summary", "Rename speakers"));
+  const suggestions = document.createElement("datalist");
+  suggestions.id = "attendee-names";
+  for (const name of review.speaker_candidates) {
+    const candidate = document.createElement("option");
+    candidate.value = name;
+    suggestions.appendChild(candidate);
+  }
+  rename.appendChild(suggestions);
+  const labels = new Map(Object.entries(review.speaker_labels));
+  for (const speaker of speakers) {
+    const row = text("p");
+    const label = text("label", speaker + " ");
+    const input = document.createElement("input");
+    input.setAttribute("list", suggestions.id);
+    input.value = labels.get(speaker) || "";
+    const utterances = detail.segments
+      .filter(seg => seg.channel === "system" && seg.speaker === speaker)
+      .map(seg => seg.text.toLowerCase());
+    const hints = review.speaker_candidates.filter(name => {
+      const introductions = ["i'm ", "i’m ", "i am ", "my name is "];
+      return utterances.some(utterance => introductions.some(prefix => {
+        const start = prefix + name.toLowerCase();
+        return utterance.startsWith(start) && /^[.,!?:;]?$/.test(utterance.slice(start.length).split(" ")[0]);
+      }));
+    });
+    if (hints.length === 1 && !input.value) input.placeholder = hints[0];
+    label.appendChild(input);
+    const save = text("button", "Save");
+    save.addEventListener("click", () => apply(path, { action: "label", speaker, name: input.value }));
+    row.appendChild(label);
+    row.appendChild(save);
+    rename.appendChild(row);
+  }
+  panel.appendChild(rename);
+  const body = parent.querySelector("#segments");
+  if (body && labels.size) {
+    const transcript = body.parentElement;
+    const pages = transcript.querySelector(".transcript-pages");
+    if (pages) pages.remove();
+    mountSavedTranscript(transcript, body, detail.segments, detail.meeting.started_at_ms, labels, savedProviderSwitches(detail.speech_provenance));
+  }
 }
 
 // Recorded engine history is independent of the next recording's settings.
@@ -554,7 +695,6 @@ function renderSavedSpeechProvenance(history) {
   const details = document.createElement("details");
   details.appendChild(text("summary", "Transcription sources"));
   details.appendChild(text("p", "Times use the original recording clock. Processed audio does not guarantee a complete or accurate transcript.", "meta"));
-  const reasons = {transport_budget: "network retry budget exhausted", terminal_provider: "provider refused the request", provider_configuration: "provider configuration failed", replay_gap: "cloud replay coverage unavailable", manual: "manual provider change"};
   for (const epoch of history) {
     const row = text("article", "", "speech-source");
     const label = epoch.source === "mic" ? "Microphone" : "System audio";
@@ -563,7 +703,7 @@ function renderSavedSpeechProvenance(history) {
     row.appendChild(text("p", typeof epoch.through_sample === "number"
       ? "Audio processed " + from + "–" + formatElapsed(Math.floor(epoch.through_sample / 16))
       : "Engine selected at " + from + "; no confirmed processed audio."));
-    if (epoch.reason) row.appendChild(text("p", reasons[epoch.reason] || "Provider changed"));
+    if (epoch.reason) row.appendChild(text("p", speechSwitchReasons[epoch.reason] || "Provider changed"));
     const caps = epoch.capabilities || {};
     if (caps.diarization === "none") row.appendChild(text("p", "Speaker labels unavailable"));
     if (caps.wordTimestamps === "none") row.appendChild(text("p", "Word timing unavailable"));
@@ -576,6 +716,47 @@ function renderSavedSpeechProvenance(history) {
 }
 function speechProviderName(provider) {
   return new Map([["deepgram", "Deepgram"], ["whispercpp", "Whisper"], ["local-whisper", "Whisper"], ["whisper.cpp", "Whisper"], ["fotw-speechd", "FluidAudio"]]).get(provider) || String(provider || "Unknown provider");
+}
+
+const speechSwitchReasons = {
+  auth: "credentials refused",
+  quota: "quota exhausted",
+  transport_budget: "network retry budget exhausted",
+  rate_limit_budget: "provider retry budget exhausted",
+  speech_stall: "no final during speech",
+  manual: "manual engine change",
+  resume_pending: "resumed saved audio",
+  finishing_tail: "finishing unconfirmed audio locally",
+  terminal_provider: "provider refused the request",
+  provider_configuration: "provider configuration failed",
+  replay_gap: "cloud replay coverage unavailable",
+};
+
+function providerSwitch(source, epoch, at, from, to, reason) {
+  const label = source === "mic" ? "Microphone" : "System audio";
+  const previous = from ? " from " + speechProviderName(from) : "";
+  const engine = speechProviderName(to.provider) + (to.model ? " / " + to.model : "");
+  const change = reason === "resume_pending" && from === to.provider ? " resumed with " : " switched" + previous + " to ";
+  return {
+    key: "switch:" + source + ":" + epoch,
+    start_ms: at,
+    text: label + change + engine + " (" + (speechSwitchReasons[reason] || "provider changed") + ")",
+  };
+}
+
+function savedProviderSwitches(history) {
+  if (!Array.isArray(history)) return [];
+  const providers = new Map(history.map(e => [e.source + ":" + e.epoch, e.provider]));
+  return history.filter(e => e.epoch > 0 && e.reason && Number.isFinite(e.from_sample)).map(e =>
+    providerSwitch(e.source, e.epoch, Math.floor(e.from_sample / 16), providers.get(e.source + ":" + (e.epoch - 1)), e, e.reason));
+}
+
+function transcriptTimeline(segments, switches) {
+  return [...switches, ...segments].sort((a, b) => a.start_ms - b.start_ms);
+}
+
+function switchRow(marker) {
+  return text("p", "Recording " + formatElapsed(marker.start_ms) + " · " + marker.text, "transcript-switch");
 }
 
 // Why this meeting has no summary, in words, or null to stay silent.
@@ -647,8 +828,9 @@ function segmentRow(channel, stamp, speaker, words, lastSpeaker) {
 // Page saved history rather than attaching a whole meeting to the layout tree.
 // The complete immutable detail still backs copy/export; each page uses the
 // same first-speech origin. Stable controls preserve keyboard focus on changes.
-function mountSavedTranscript(section, body, segments, captureStart) {
-  const ordered = orderedSegments(segments), origin = ordered[0]?.start_ms ?? 0;
+function mountSavedTranscript(section, body, segments, captureStart, labels, switches) {
+  const finals = orderedSegments(segments), origin = finals[0]?.start_ms ?? 0;
+  const ordered = transcriptTimeline(finals, switches);
   const pageSize = 200, pages = Math.ceil(ordered.length / pageSize);
   let page = 0, controls, field, previous, next, range;
   const paint = () => {
@@ -657,9 +839,14 @@ function mountSavedTranscript(section, body, segments, captureStart) {
     const start = page * pageSize, end = Math.min(start + pageSize, ordered.length);
     for (let index = start; index < end; index++) {
       const seg = ordered[index];
+      if (seg.key) {
+        body.appendChild(switchRow(seg));
+        continue;
+      }
       const stamp = transcriptTimestamp(seg.start_ms - origin, captureStart, seg.start_ms);
-      body.appendChild(segmentRow(seg.channel, stamp, seg.speaker, seg.text, lastSpeaker));
-      lastSpeaker = seg.speaker || lastSpeaker;
+      const speaker = seg.channel === "mic" ? "You" : labels.get(seg.speaker) || seg.speaker;
+      body.appendChild(segmentRow(seg.channel, stamp, speaker, seg.text, lastSpeaker));
+      lastSpeaker = speaker || lastSpeaker;
     }
     if (controls) {
       field.value = String(page + 1);
@@ -848,6 +1035,11 @@ function handleStreamFrame(frame) {
   if (frame.kind === "resync") {
     recoverLiveHistory();
     refreshLibrary();
+  } else if (frame.kind === "capture_discarded") {
+    if (discardLiveCapture(frame.session_id)) {
+      say("Recording stopped and deleted.");
+      pollRecording();
+    }
   } else if (frame.kind === "meeting_ready") {
     if (frame.reason === "persisted" && frame.session_id && typeof FOTWNotes !== "undefined") {
       FOTWNotes.finishSession(frame.session_id, frame.meeting_id);
@@ -904,6 +1096,7 @@ function speechOrigin(segments) {
 let liveSessionId = null;
 let liveCaptureStart = null;
 let liveFinals = new Map();
+const liveSwitches = new Map();
 let livePartials = new Map();
 // Per channel: the end of the latest final or clearing event. A live caption
 // starting before it is late text for speech the final already covers (#245).
@@ -916,6 +1109,7 @@ function selectLiveSession(id) {
   liveSessionId = id;
   liveCaptureStart = null;
   liveFinals = new Map();
+  liveSwitches.clear();
   livePartials = new Map();
   liveCovered = new Map();
   liveSegments = [];
@@ -1010,15 +1204,21 @@ function renderLiveTranscript(forceFollow = false) {
   if (paused) {
     for (const key of previous.keys()) {
       const partial = key.startsWith("partial:");
-      const d = partial ? livePartials.get(key.slice(8)) : liveFinals.get(Number(key.slice(6)));
+      const d = partial ? livePartials.get(key.slice(8))
+        : key.startsWith("switch:") ? liveSwitches.get(key) : liveFinals.get(Number(key.slice(6)));
       if (d) visible.push({key, d, partial});
     }
   } else {
-    visible.push(...liveSegments.slice(-(MAX_ROWS - livePartials.size))
-      .map(d => ({key: "final:" + d.idx, d, partial: false})));
+    visible.push(...transcriptTimeline(liveSegments.slice(-MAX_ROWS), liveSwitches.values())
+      .slice(-(MAX_ROWS - livePartials.size))
+      .map(d => ({key: d.key || "final:" + d.idx, d, partial: false})));
     for (const [key, d] of livePartials) visible.push({key: "partial:" + key, d, partial: true});
   }
   for (const {key, d, partial} of visible) {
+    if (d.key) {
+      next.set(key, previous.get(key) || {row: switchRow(d)});
+      continue;
+    }
     const at = origin !== null && d.start_ms >= origin ? d.start_ms - origin : null;
     const speaker = partial && d.channel === "mic" ? "me" : d.speaker;
     const signature = JSON.stringify([d.channel, at, liveCaptureStart, d.start_ms, speaker, d.text, partial]);
@@ -1080,6 +1280,7 @@ let recordingSince = null;
 let autoStopAt = null;
 let clockTimer = null;
 let finishingTimer = null;
+let recordingLeaveWarning = false;
 // How long the last meeting ran. Kept after the state falls back to idle: the
 // clock used to go from ticking to gone, so the one number a user wants at the
 // end — how long that was — was the one they never saw.
@@ -1164,6 +1365,23 @@ function showRecordingControls(visible) {
   }
 }
 
+function captureMayContinue() {
+  return recState === "preparing" || recState === "starting" || recState === "recording";
+}
+
+function warnBeforeLeavingRecording(event) {
+  event.preventDefault();
+  event.returnValue = true;
+}
+
+function syncRecordingLeaveWarning() {
+  const warn = captureMayContinue() || (recState === "idle" && captureStartPending);
+  if (warn === recordingLeaveWarning) return;
+  recordingLeaveWarning = warn;
+  if (warn) window.addEventListener("beforeunload", warnBeforeLeavingRecording);
+  else window.removeEventListener("beforeunload", warnBeforeLeavingRecording);
+}
+
 // The one place the button's label and enabled state are decided, so the
 // consent handler cannot contradict the poll.
 //
@@ -1171,7 +1389,12 @@ function showRecordingControls(visible) {
 // other two are what #77 got wrong — a box ticked *during* finishing used to
 // re-enable a button with nothing to do, and Stop must never be gated on the
 // box, because a user who cannot stop a recording is the worse failure.
+let objectionPending = false;
+let objectedSession = null;
 function paintRecordButton() {
+  syncRecordingLeaveWarning();
+  el.objection.hidden = recState !== "recording" || !liveSessionId;
+  el.objection.disabled = captureStopPending;
   if (captureStopPending) { el.record.disabled = true; return; }
   el.record.textContent = recState === "starting" ? (preparationCancelRequested ? "Stopping…" : "Stop")
     : recState === "preparing" ? (preparationCancelRequested ? "Cancelling…" : "Cancel")
@@ -1188,12 +1411,21 @@ let autoOpenedSession = null;
 
 function renderRecording(body) {
   noteClock?.update(body);
-  if (body.session_id) {
+  if (body.session_id && body.session_id !== objectedSession) {
     selectLiveSession(body.session_id);
+    let addedSwitch = false;
+    for (const source of Array.isArray(body.speech_status) ? body.speech_status : []) {
+      if (!["system", "mic"].includes(source.source) || !(source.epoch > 0)
+          || !source.switch_reason || !Number.isFinite(source.from_ms)) continue;
+      const marker = providerSwitch(source.source, source.epoch, source.from_ms, source.from_provider, source, source.switch_reason);
+      if (liveSwitches.has(marker.key)) continue;
+      liveSwitches.set(marker.key, marker);
+      addedSwitch = true;
+    }
     if (Number.isFinite(body.started_at_ms) && liveCaptureStart !== body.started_at_ms) {
       liveCaptureStart = body.started_at_ms;
       renderLiveTranscript();
-    }
+    } else if (addedSwitch) renderLiveTranscript();
   }
   const was = recState;
   // Anything the daemon does not name is treated as idle. An unrecognised
@@ -1259,11 +1491,12 @@ function renderRecording(body) {
   // The tick box is the control CON-01 asks for, so it is only meaningful
   // before a recording exists.
   el.consentLabel.hidden = recState !== "idle";
+  if (recState !== "idle") el.consent.checked = false;
   paintRecordButton();
 
   // finishing → idle is the moment the meeting reached the library, and the
   // moment to say so.
-  if (was === "finishing" && recState === "idle") {
+  if (was === "finishing" && recState === "idle" && !objectionPending && (!objectedSession || liveSessionId !== null)) {
     say(lastFinalMs === null ? "Saved to your library." : "Saved — " + formatElapsed(lastFinalMs) + ".");
   }
   // Belt and braces for #78. The `meeting_ready` frame is what normally
@@ -1312,7 +1545,6 @@ function renderSpeechHealth(body) {
     clear(el.speechHealth); speechRows.clear(); speechSession = body.session_id || null;
   }
   const states = {cloud: "Cloud stream selected", local: "Local transcription", connecting: "Connecting", open: "Stream open", reconnecting: "Reconnecting", closed: "Stream closed", complete: "Transcription complete", incomplete: "Transcription incomplete — audio retained"};
-  const reasons = {auth: "credentials refused", quota: "quota exhausted", transport_budget: "network retry budget exhausted", rate_limit_budget: "provider retry budget exhausted", speech_stall: "no final during speech", manual: "manual engine change", resume_pending: "resumed saved audio", finishing_tail: "finishing unconfirmed audio locally"};
   const seen = new Set();
   for (const source of sources) {
     if (!["system", "mic"].includes(source.source) || seen.has(source.source)) continue;
@@ -1354,7 +1586,7 @@ function renderSpeechHealth(body) {
     const summary = parts.join(" · ");
     if (entry.summary.textContent !== summary) entry.summary.textContent = summary;
     const from = typeof source.from_ms === "number" ? "Coverage from audio " + formatElapsed(source.from_ms) + ": " : "Provider change: ";
-    const reason = source.switch_reason ? from + (reasons[source.switch_reason] || "provider changed") : "";
+    const reason = source.switch_reason ? from + (speechSwitchReasons[source.switch_reason] || "provider changed") : "";
     if (entry.reason.textContent !== reason) entry.reason.textContent = reason;
     entry.reason.hidden = !reason;
     const cleanup = source.worker_running === true && ["complete", "incomplete", "closed"].includes(source.state)
@@ -1401,7 +1633,7 @@ function renderCaptureHealth(body) {
     quiet: "Silence detected",
     recovering: "Recovering audio",
     exhausted: "Automatic recovery stopped",
-    cleanup_blocked: "Audio cleanup incomplete; reopen FlyOnTheWall",
+    cleanup_blocked: "Audio cleanup incomplete; reopen Murmur",
     stopped: "Stopped",
     unavailable: "Unavailable",
   };
@@ -1606,7 +1838,7 @@ function mountLiveNotes() {
   FOTWNotes.flushAll();
   clear(parent);
   const id = liveSessionId;parent.dataset.sessionId = id;
-  FOTWNotes.mount(id, parent, api, {session:true, clock:()=>noteClock?.offset(id) ?? null});
+  FOTWNotes.mount(id, parent, api, {session:true, clock:()=>noteClock?.offset(id) ?? null, renderMarkdown});
 }
 
 // Is the live view the thing on screen?
@@ -1618,9 +1850,49 @@ function liveIsShowing() {
   return document.getElementById("live-pane") !== null;
 }
 
+function discardLiveCapture(id) {
+  objectedSession = id;
+  if (typeof FOTWNotes !== "undefined") FOTWNotes.discardSession(id);
+  if (liveSessionId !== id) return false;
+  liveSessionId = null;
+  liveSegments = [];
+  liveFinals.clear();
+  liveSwitches.clear();
+  livePartials.clear();
+  liveCovered.clear();
+  if (liveIsShowing()) clearDetail();
+  paintLiveNavigation();
+  return true;
+}
+
+async function onObjection() {
+  const id = liveSessionId;
+  if (!id || recState !== "recording" || captureStopPending) return;
+  const action = ++recordingAction;
+  captureStopPending = true;
+  objectionPending = true;
+  paintRecordButton();
+  try {
+    const body = await api("/api/recording/object?session_id=" + encodeURIComponent(id), {method: "POST"});
+    if (!body.error) discardLiveCapture(id);
+    if (action === recordingAction) renderRecording(body);
+    say(body.error || "Recording stopped and deleted.");
+  } catch {
+    say("Could not confirm deletion. Check the recording status.");
+    pollRecording();
+  } finally {
+    objectionPending = false;
+    captureStopPending = false;
+    paintRecordButton();
+  }
+}
+
 async function onRecord() {
   if (recState === "finishing" || captureStopPending || ((recState === "preparing" || recState === "starting") && preparationCancelRequested)) return;
-  const stopping = recState === "recording" || recState === "preparing" || recState === "starting";
+  const stopping = captureMayContinue();
+  if (!stopping && !el.consent.checked) return;
+  if (!stopping) el.consent.checked = false;
+  const unconfirmedStop = "Could not confirm Stop. Audio may still be recording.";
   const path = stopping ? "/api/recording/stop" : "/api/recording/start?ack=all-party";
   const action = ++recordingAction;
   el.record.disabled = true;
@@ -1641,12 +1913,16 @@ async function onRecord() {
     // A delayed Start answer must never undo Cancel or restore its clock.
     if (action !== recordingAction) return;
     renderRecording(body);
-    if (body.error === "consent_required") {
+    if (stopping && captureMayContinue() && !preparationCancelRequested) {
+      say(unconfirmedStop + (body.error ? " The recorder said: " + body.error : ""));
+    } else if (body.error === "consent_required") {
       say("Tick the box first: everyone on the call has to have consented.");
+    } else if (body.error && revealRetentionIfNeeded(body.error)) {
+      say("Set Meeting retention in Settings (opened below), save, then press Start again.");
     } else if (body.error) {
       say("The recorder said: " + body.error);
     } else if (body.state === "recording") {
-      say("Recording. Tell the other participants.");
+      say("Recording.");
       showLive();
     } else if (body.state === "starting") {
       say(body.preparation_cancel_requested ? "Stopping capture. Any buffered audio is being saved." : "Starting capture. Audio may already be buffered; Stop to end it.");
@@ -1662,7 +1938,7 @@ async function onRecord() {
     if (action !== recordingAction) return;
     noteClock?.retry();
     pollRecording();
-    say("Could not reach the recorder.");
+    say(stopping && captureMayContinue() ? unconfirmedStop : "Could not reach the recorder.");
     paintRecordButton();
   } finally {
     if (action === recordingAction) {
@@ -1670,7 +1946,7 @@ async function onRecord() {
       captureStopPending = false;
       captureStartPending = false;
       paintRecordButton();
-      if (stopped && (recState === "recording" || recState === "preparing" || recState === "starting")) pollRecording();
+      if (stopped && captureMayContinue()) pollRecording();
     }
   }
 }
@@ -1814,7 +2090,10 @@ function renderCaptureSettings(body) {
   captureSupported = body.supported === true;
   captureDraftKnown = !!body.settings;
   const excluded = body.settings ? [body.settings.ignore_spotify && "Spotify", body.settings.ignore_brave && "Brave"].filter(Boolean) : null;
-  el.captureSummary.textContent = excluded ? "Audio exclusions for next recording: " + (excluded.join(", ") || "none") + (excluded.length && !captureSupported ? " (unsupported)" : "") : "Audio exclusions: saved choice unavailable";
+  const availability = !captureSupported ? " (unsupported)" : body.unavailable ? " (unavailable)" : "";
+  el.captureSummary.textContent = excluded
+    ? "Audio exclusions for next recording: " + (excluded.join(", ") || "none") + (excluded.length ? availability : "")
+    : "Audio exclusions: saved choice unavailable";
   if (body.settings) {
     el.captureSpotify.checked = body.settings.ignore_spotify === true;
     el.captureBrave.checked = body.settings.ignore_brave === true;
@@ -1822,7 +2101,9 @@ function renderCaptureSettings(body) {
   el.captureDisclosure.textContent = "Exclude Spotify or all Brave audio from the system-audio track, including meetings in Brave. Chrome and other meeting apps remain included. Your microphone remains recorded; speaker music can still reach it. Use headphones to avoid that.";
   el.captureStatus.textContent = body.error || (!captureSupported
     ? "Audio exclusions require macOS 26 or newer. If a saved exclusion is enabled, filtered Start is refused. Turn both off explicitly to record the full mix."
-    : "Saved for the next recording. The active meeting keeps its existing audio policy.");
+    : body.unavailable
+      ? body.unavailable + " Start will refuse recording until the saved exclusions can be applied."
+      : "Saved for the next recording. The active meeting keeps its existing audio policy.");
   el.captureSettings.hidden = false;
   paintCapturePolicy();
 }
@@ -1856,6 +2137,58 @@ async function onCaptureSave() {
     controls.forEach(control => { control.disabled = false; });
     paintCapturePolicy();
   }
+}
+
+let retentionSaving = false;
+function renderRetentionSettings(body) {
+  const days = Number.isInteger(body.meeting_days) && body.meeting_days > 0 ? body.meeting_days : null;
+  el.retentionSummary.textContent = days ? "Meeting retention: " + days + " days" : "Meeting retention: not set";
+  el.retentionDays.value = days ? String(days) : "";
+  el.retentionDisclosure.textContent = "How long to keep each new meeting. When it expires, the whole meeting is deleted: transcript, summary, notes, audio and its disclosure record.";
+  el.retentionStatus.textContent = body.error || (days
+    ? "Saved. Applies to meetings recorded from now on."
+    : "Set how many days to keep meetings before you can record.");
+  el.retentionSettings.hidden = false;
+}
+async function loadRetention() {
+  if (!el.retentionSettings || retentionSaving) return;
+  try { renderRetentionSettings(await api("/api/settings/retention")); }
+  catch (e) {
+    el.retentionSettings.hidden = e.status === 404;
+    if (e.status !== 404) {
+      el.retentionSummary.textContent = "Meeting retention: saved choice unavailable";
+      el.retentionStatus.textContent = "Could not load meeting retention. Reload the page to retry.";
+    }
+  }
+}
+async function onRetentionSave() {
+  if (retentionSaving) return;
+  const raw = String(el.retentionDays.value).trim();
+  const days = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(days) || days < 1 || days > 4294967295) {
+    el.retentionStatus.textContent = "Enter a whole number of days, 1 or more.";
+    return;
+  }
+  retentionSaving = true;
+  el.retentionSave.disabled = true;
+  try {
+    const body = await api("/api/settings/retention", {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({meeting_days:days})});
+    if (body.error) el.retentionStatus.textContent = "Not saved. " + body.error;
+    else renderRetentionSettings(body);
+  } catch (_) {
+    el.retentionStatus.textContent = "Save could not be confirmed. Reload the page to check; your draft is still here.";
+  } finally {
+    retentionSaving = false;
+    el.retentionSave.disabled = false;
+  }
+}
+// A Start refused because no lifetime is set opens the setting that fixes it.
+function revealRetentionIfNeeded(error) {
+  if (typeof error !== "string" || !/Meeting retention|--meeting-days/.test(error)) return false;
+  if (el.settingsPanel) el.settingsPanel.open = true;
+  if (el.retentionSettings) { el.retentionSettings.hidden = false; el.retentionSettings.open = true; }
+  el.retentionDays?.focus?.();
+  return true;
 }
 
 function renderSpeechSettings(body) {
@@ -1974,8 +2307,12 @@ function summarizeStatusLine(status) {
   if (status.engine === "off") {
     return "Summaries are off. Stored hosted keys are not used.";
   }
+  if (status.engine === "local-installed") {
+    return "Summary: On this Mac. " + status.local_model + " is installed.";
+  }
   if (status.engine === "local-setup-required") {
-    return "Summary destination: On this Mac. Local model setup required; no cloud fallback.";
+    const model = status.local_model ? " Selected model: " + status.local_model + "." : "";
+    return "Summary destination: On this Mac. Local model setup required; no cloud fallback." + model;
   }
   if (status.engine === "none") {
     if (status.configured_binary && !status.binary_resolves) {
@@ -2040,8 +2377,8 @@ async function onSummarizeSave() {
     renderSummarizeForm(body);
     // The open meeting's "no summary" line depends on the engine, so redraw.
     if (currentDetail) renderDetail(currentDetail);
-    if (body.status.engine === "local-setup-required") {
-      say("Saved. On-device summaries: local model setup required; no cloud fallback.");
+    if (body.settings.policy === "off" || body.settings.policy === "local_only") {
+      say(summarizeStatusLine(body.status) + " Hosted requests already sent cannot be recalled.");
     } else if (body.status.engine === "anthropic") {
       say("Saved. Summaries use the hosted Anthropic API.");
     } else if (body.settings.cli_enabled && body.status.binary_resolves) {
@@ -2178,10 +2515,16 @@ function serialize(root) {
 
 // Fills `root` with one paragraph per utterance and returns the matching plain
 // text, so both flavors come out of one loop and cannot drift apart.
-function transcriptBody(root, segments, captureStart, origin = speechOrigin(segments)) {
+function transcriptBody(root, segments, captureStart, origin = speechOrigin(segments), switches = []) {
   root.appendChild(text("p", "Time since first speech"));
   let plain = "Time since first speech\n\n";
-  for (const seg of orderedSegments(segments)) {
+  for (const seg of transcriptTimeline(orderedSegments(segments), switches)) {
+    if (seg.key) {
+      const marker = switchRow(seg);
+      root.appendChild(marker);
+      plain += marker.textContent + "\n";
+      continue;
+    }
     const head =
       "[" + transcriptTimestamp(seg.start_ms - origin, captureStart, seg.start_ms) + "] " + speakerFor(seg.speaker, seg.channel) + ":";
     // One line in, one line out. Providers emit newlines inside a segment: in
@@ -2227,7 +2570,7 @@ function summaryPayload(detail) {
 function storedTranscriptPayload(detail) {
   const title = detail.meeting.title || "Untitled meeting";
   const root = copyDoc(title, detail.meeting.started_at_ms);
-  const plain = transcriptBody(root, detail.segments, detail.meeting.started_at_ms);
+  const plain = transcriptBody(root, detail.segments, detail.meeting.started_at_ms, undefined, savedProviderSwitches(detail.speech_provenance));
   return {
     text: plainHead(title, when(detail.meeting.started_at_ms)) + plain,
     html: serialize(root),
@@ -2244,7 +2587,7 @@ function storedTranscriptPayload(detail) {
 function livePayload() {
   const root = document.createElement("div");
   if (liveHistoryMissing) root.appendChild(text("p", "Some live history is unavailable; this copy may be incomplete."));
-  const plain = transcriptBody(root, liveSegments, liveCaptureStart, liveOrigin());
+  const plain = transcriptBody(root, liveSegments, liveCaptureStart, liveOrigin(), liveSwitches.values());
   return {
     text: (liveHistoryMissing ? "Some live history is unavailable; this copy may be incomplete.\n\n" : "") + plain,
     html: serialize(root),
@@ -2363,9 +2706,9 @@ function actionsRow(detail) {
 const TALK_MESSAGES = {
   bad_request: "That meeting can't be opened in a session.",
   not_found: "That meeting no longer exists.",
-  not_bundled: "Talk works only from the installed FlyOnTheWall app.",
+  not_bundled: "Talk works only from the installed Murmur app.",
   unsupported_path: "Talk can't run from a folder whose path has quotes or backslashes in it.",
-  automation_denied: "Allow FlyOnTheWall to control Terminal in System Settings → Privacy & Security → Automation, then try again.",
+  automation_denied: "Allow Murmur to control Terminal in System Settings → Privacy & Security → Automation, then try again.",
   launch_failed: "Couldn't open Terminal for the session.",
 };
 
@@ -2423,11 +2766,12 @@ function talkButton(meetingId, client, label) {
 async function main() {
   await redeemHandoff();
   if (!token()) {
-    say("This tab is not authorised. Click the FlyOnTheWall app icon to open a fresh one.");
+    say("This tab is not authorised. Click the Murmur app icon to open a fresh one.");
     return;
   }
   el.search.addEventListener("input", onSearch);
   el.record.addEventListener("click", onRecord);
+  el.objection.addEventListener("click", onObjection);
   el.returnLive.addEventListener("click", showLive);
   el.noteDrafts?.addEventListener("click", showNoteDrafts);
   // Re-evaluates the disabled state; the box gates Start and nothing else.
@@ -2448,6 +2792,7 @@ async function main() {
   el.captureBrave?.addEventListener("change", onCaptureChange);
   el.captureSave?.addEventListener("click", onCaptureSave);
   el.captureReload?.addEventListener("click", loadCapture);
+  el.retentionSave?.addEventListener("click", onRetentionSave);
   el.speechReload?.addEventListener("click", loadSpeech);
   el.speechMode?.addEventListener("change", paintSpeechPolicy);
   el.sumSave.addEventListener("click", onSummarizeSave);
@@ -2459,10 +2804,13 @@ async function main() {
     if (el.ghSettings.open) loadGithubRepos();
   });
   await loadCapture();
+  await loadRetention();
   await loadSpeech();
   const modelSetup = document.getElementById("model-setup-mount");
   if (modelSetup && typeof FOTWCleanup !== "undefined") FOTWCleanup.settings(modelSetup.parentNode, api);
   if (modelSetup && typeof FOTWModels !== "undefined") FOTWModels.mount(modelSetup, api);
+  const summaryModelSetup = document.getElementById("summary-model-setup-mount");
+  if (summaryModelSetup && typeof FOTWModels !== "undefined") FOTWModels.mount(summaryModelSetup, api, true);
   const settingsPanel = document.getElementById("settings-panel");
   if (settingsPanel && typeof FOTWCalendar !== "undefined") FOTWCalendar.settings(settingsPanel, api);
   if (settingsPanel && typeof FOTWRelease !== "undefined") FOTWRelease.settings(settingsPanel, api);

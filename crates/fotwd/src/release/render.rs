@@ -52,11 +52,11 @@ pub fn render(
 
 /// The meeting start in its zone. An unknown zone falls back to UTC, which the
 /// date line names, rather than failing the release.
-pub(crate) fn zoned(started_at_ms: i64, tz: &str) -> jiff::Zoned {
+pub(crate) fn zoned(started_at_ms: i64, tz: &str) -> jiff::ZonedDateTime {
     let at =
         jiff::Timestamp::from_millisecond(started_at_ms).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
     let zone = jiff::tz::TimeZone::get(tz).unwrap_or(jiff::tz::TimeZone::UTC);
-    at.to_zoned(zone)
+    at.to_zoned_datetime(zone)
 }
 
 /// The calendar title on one line: control characters, newlines and line
@@ -155,7 +155,7 @@ pub(crate) fn full_transcript(input: &PrepareInput) -> (String, String) {
 fn attachment(
     input: &PrepareInput,
     retained: &[usize],
-    zoned: &jiff::Zoned,
+    zoned: &jiff::ZonedDateTime,
 ) -> (String, Vec<(usize, usize, usize)>) {
     let len = input.segments.len();
     let mut kept: Vec<usize> = retained

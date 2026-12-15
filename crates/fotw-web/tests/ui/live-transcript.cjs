@@ -17,13 +17,21 @@ function harness(notes) {
     addEventListener(k,f){this.listeners[k]=f;} setAttribute(k,v){this[k]=v;}
   }
   const root=new Element('body');
-  const nodes=new Map(['list','detail','status','record','live','elapsed','consent','consent-label','recording','recording-limit','return-live','capture-health','speech-health'].map(id=>{let n=root.appendChild(new Element('div'));n.id=id;return [id,n];}));
+  const nodes=new Map(['list','detail','status','record','record-objection','live','elapsed','consent','consent-label','recording','recording-limit','return-live','capture-health','speech-health'].map(id=>{let n=root.appendChild(new Element('div'));n.id=id;return [id,n];}));
   const all=(n=root)=>[n,...n.children.flatMap(all)];
   const document={createElement:t=>new Element(t),getElementById:id=>all().find(n=>n.id===id)||null};
-  const ctx=vm.createContext({FOTWNotes:notes,document,Date,Intl,Set,Map,URLSearchParams,window:{location:{search:''}},localStorage:{getItem:()=>null},setInterval:()=>1,clearInterval(){},setTimeout(){},XMLSerializer:class {serializeToString(n){return n.textContent;}}});
+  const windowEvents = new Map();
+  const window = {
+    location: {search:''},
+    addEventListener(name, listener) { windowEvents.set(name, listener); },
+    removeEventListener(name, listener) {
+      if (windowEvents.get(name) === listener) windowEvents.delete(name);
+    },
+  };
+  const ctx=vm.createContext({FOTWNotes:notes,document,Date,Intl,Set,Map,URLSearchParams,window,localStorage:{getItem:()=>null},setInterval:()=>1,clearInterval(){},setTimeout(){},XMLSerializer:class {serializeToString(n){return n.textContent;}}});
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../../ui/app.js'),'utf8'),ctx);
   const run=s=>vm.runInContext(s,ctx);
-  return {ctx,run,document,nodes,all,old(n=2){let detail=nodes.get('detail');while(detail.firstChild)detail.removeChild(detail.firstChild);let body=detail.appendChild(new Element('div'));body.id='segments';for(let i=0;i<n;i++){let row=body.appendChild(new Element('p'));row.textContent='old '+i;}return body;}};
+  return {ctx,run,document,nodes,all,windowEvents,old(n=2){let detail=nodes.get('detail');while(detail.firstChild)detail.removeChild(detail.firstChild);let body=detail.appendChild(new Element('div'));body.id='segments';for(let i=0;i<n;i++){let row=body.appendChild(new Element('p'));row.textContent='old '+i;}return body;}};
 }
 const d=(idx,start_ms,text='words',channel='system',meeting_id='B')=>({idx,start_ms,end_ms:start_ms+1000,text,channel,meeting_id,is_final:true});
 function start(h,id='B'){h.ctx.renderRecording({state:'recording',session_id:id,started_at_ms:1000});h.ctx.showLive();}
@@ -281,7 +289,7 @@ test('incomplete native cleanup explains restart and offers no retry',()=>{
  capture_health:{system:{state:'healthy'},mic:{state:'cleanup_blocked'}}});
  const panel=h.nodes.get('capture-health');
  assert.match(panel.textContent,/System audio: Healthy/);
- assert.match(panel.textContent,/Microphone: Audio cleanup incomplete; reopen FlyOnTheWall/);
+ assert.match(panel.textContent,/Microphone: Audio cleanup incomplete; reopen Murmur/);
  assert.equal(h.all(panel).some(n=>n.tagName==='button'&&!n.hidden),false);
 });
 
@@ -578,4 +586,155 @@ test('showing live while already live still cancels a pending saved-meeting load
   finish({ meeting: { id: 'saved-1' }, segments: [] });
   await loading;
   assert.equal(h.ctx.liveIsShowing(), true);
+});
+
+test('saved capture diagnostics name the affected leg and render as text',()=>{
+ const h=harness();h.ctx.actionsRow=()=>null;h.ctx.mountGithubSync=()=>{};h.ctx.mountSharingDocument=()=>{};
+ const detail={meeting:{id:'old',title:'Synthetic',started_at_ms:1000},segments:[]};
+ h.ctx.renderDetail(detail);
+ assert.doesNotMatch(h.nodes.get('detail').textContent,/Capture diagnostics/);
+ h.ctx.renderDetail({...detail,capture_status:'degraded',capture_detail:'capture (mic): the device stalled\ncapture (system): 42 samples dropped <img src=x>'});
+ const pane=h.nodes.get('detail');
+ assert.match(pane.textContent,/Capture diagnostics/);
+ assert.match(pane.textContent,/capture \(mic\): the device stalled/);
+ assert.match(pane.textContent,/capture \(system\): 42 samples dropped <img src=x>/);
+ assert.equal(h.all(pane).some(n=>n.tagName==='img'),false);
+});
+
+test('leaving warns while capture is active, including while awaiting Stop confirmation', async () => {
+  const h = harness();
+  assert.equal(h.windowEvents.has('beforeunload'), false);
+  start(h);
+  let confirmStop;
+  const requests = [];
+  h.ctx.api = path => {
+    requests.push(path);
+    return new Promise(resolve => { confirmStop = resolve; });
+  };
+  const pending = h.ctx.onRecord();
+  const event = new Event('beforeunload', {cancelable:true});
+  h.windowEvents.get('beforeunload')?.(event);
+  assert.equal(event.defaultPrevented, true);
+  assert.deepEqual(requests, ['/api/recording/stop']);
+  confirmStop({state:'finishing', session_id:'B'});
+  await pending;
+  assert.equal(h.windowEvents.has('beforeunload'), false);
+});
+
+test('a failed Stop leaves an explicit warning and keeps Stop available', async () => {
+  const h = harness();
+  start(h);
+  h.ctx.api = async () => { throw new Error('connection lost'); };
+  await h.ctx.onRecord();
+  assert.match(h.nodes.get('status').textContent, /Could not confirm.*still be recording/);
+  assert.equal(h.nodes.get('record').disabled, false);
+  assert.equal(h.windowEvents.has('beforeunload'), true);
+  h.ctx.refreshLibrary = () => {};
+  h.ctx.renderRecording({state:'idle'});
+  assert.equal(h.windowEvents.has('beforeunload'), false);
+});
+
+test('a Stop response that still reports recording keeps the leave warning armed', async () => {
+  const h = harness();
+  start(h);
+  h.ctx.api = async () => ({state:'recording', session_id:'B', started_at_ms:1000});
+  await h.ctx.onRecord();
+  assert.match(h.nodes.get('status').textContent, /Could not confirm.*still be recording/);
+  assert.equal(h.nodes.get('record').disabled, false);
+  assert.equal(h.windowEvents.has('beforeunload'), true);
+});
+
+test('leaving warns during pending Start and clears when Start is refused', async () => {
+  const h = harness();
+  h.nodes.get('consent').checked = true;
+  let reply;
+  h.ctx.api = () => new Promise(resolve => { reply = resolve; });
+  const pending = h.ctx.onRecord();
+  assert.equal(h.windowEvents.has('beforeunload'), true);
+  h.ctx.renderRecording({state:'starting'});
+  assert.equal(h.windowEvents.has('beforeunload'), true);
+  reply({state:'idle', error:'consent_required'});
+  await pending;
+  assert.equal(h.windowEvents.has('beforeunload'), false);
+});
+
+test('objection stops and discards the named capture in one request', async () => {
+  const h = harness();
+  h.ctx.refreshLibrary = () => {};
+  start(h);
+  h.ctx.appendDeltas([d(0, 1000, 'discarded text')]);
+  const requests = [];
+  h.ctx.api = async (url, options) => {
+    requests.push([url, options.method]);
+    return {state: 'idle'};
+  };
+  assert.equal(h.nodes.get('record-objection').hidden, false);
+  await h.ctx.onObjection();
+  assert.deepEqual(requests, [['/api/recording/object?session_id=B', 'POST']]);
+  assert.equal(h.nodes.get('record-objection').hidden, true);
+  assert.equal(h.document.getElementById('live-pane'), null);
+  assert.doesNotMatch(h.ctx.livePayload().text, /discarded text/);
+  assert.match(h.nodes.get('status').textContent, /stopped and deleted/);
+});
+
+test('a failed Start consumes its acknowledgement', async () => {
+  const h = harness();
+  const consent = h.nodes.get('consent');
+  consent.checked = true;
+  let calls = 0;
+  h.ctx.api = async () => { calls++; return {state: 'idle', error: 'cannot start'}; };
+  await h.ctx.onRecord();
+  assert.equal(consent.checked, false);
+  await h.ctx.onRecord();
+  assert.equal(calls, 1);
+});
+
+test('a mid-meeting auth handoff marks both tracks independently and preserves first speech', () => {
+  const h = harness();
+  start(h);
+  h.ctx.appendDeltas([d(0, 17000, 'cloud words'), d(1, 600000, 'local words'), d(2, 601000, 'mic words', 'mic')]);
+  const update = {state: 'recording', session_id: 'B', speech_status: [
+    {source: 'system', provider: 'whispercpp', model: 'small.en', state: 'local', epoch: 1,
+      from_ms: 600000, from_provider: 'deepgram', switch_reason: 'auth'},
+    {source: 'mic', provider: 'deepgram', model: 'nova', state: 'cloud', epoch: 0},
+  ]};
+  h.nodes.get('detail').scrollTop = 900;
+  h.ctx.renderRecording(update);
+  h.ctx.renderRecording(update);
+  const rows = h.document.getElementById('segments').textContent;
+  const marker = /System audio switched from Deepgram to Whisper \/ small\.en/;
+  assert.match(rows, marker);
+  assert.ok(rows.indexOf('cloud words') < rows.search(marker));
+  assert.ok(rows.search(marker) < rows.indexOf('local words'));
+  assert.doesNotMatch(rows, /Microphone switched/);
+  const copy = h.ctx.livePayload();
+  assert.match(copy.text, /00:00:00.*cloud words/);
+  assert.match(copy.text, /00:09:43.*local words/);
+  assert.equal(copy.text.match(/System audio switched/g)?.length, 1);
+  assert.match(copy.html, marker);
+  h.ctx.refreshLibrary = () => {};
+  h.ctx.renderRecording({state: 'idle'});
+  assert.match(h.ctx.livePayload().text, marker);
+  start(h, 'C');
+  assert.doesNotMatch(h.ctx.livePayload().text, marker);
+});
+
+test('saved transcript and copy include the switch in capture order without changing speaker times', () => {
+  const h = harness();
+  const detail = {
+    meeting: {id: 'saved-B', title: 'Saved', started_at_ms: 1000},
+    segments: [d(0, 17000, 'cloud words'), d(1, 600000, 'local words')],
+    speech_provenance: [
+      {source: 'system', epoch: 0, provider: 'deepgram', from_sample: 0},
+      {source: 'system', epoch: 1, provider: 'whispercpp', model: 'small.en', from_sample: 9600000, reason: 'auth'},
+    ],
+  };
+  h.ctx.actionsRow = () => null;
+  h.ctx.mountGithubSync = () => {};
+  h.ctx.mountSharingDocument = () => {};
+  h.ctx.renderDetail(detail);
+  assert.match(h.document.getElementById('segments').textContent, /cloud wordsRecording 10:00.*System audio switched.*local words/);
+  const payload = h.ctx.storedTranscriptPayload(detail);
+  assert.match(payload.text, /cloud words\n.*System audio switched from Deepgram to Whisper \/ small\.en.*\n.*00:09:43.*local words/);
+  assert.match(payload.html, /credentials refused/);
 });

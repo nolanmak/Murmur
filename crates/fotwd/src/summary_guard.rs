@@ -74,17 +74,7 @@ fn permitted(settings: &SummarizeSettings, engine: &Engine) -> bool {
 /// for an injected engine.
 fn settings_version(db: &Db, engine: &Engine) -> Result<SettingVersion, PolicyError> {
     match engine.settings_version() {
-        Some(version) => {
-            if engine.is_local()
-                && db
-                    .setting_version(SETTINGS_KEY)
-                    .map_err(|_| PolicyError::SettingsChanged)?
-                    != *version
-            {
-                return Err(PolicyError::SettingsChanged);
-            }
-            Ok(version.clone())
-        }
+        Some(version) => Ok(version.clone()),
         None => db
             .setting_version(SETTINGS_KEY)
             .map_err(|_| PolicyError::SettingsChanged),

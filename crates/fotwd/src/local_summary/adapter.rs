@@ -4,26 +4,39 @@ use fotw_summarize::{
     AnnotatedBlock, Capabilities, LlmAdapter, LlmRequest, LlmResponse, SummarizeError, Usage,
 };
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
+use tokio::{
+    sync::{Mutex, MutexGuard, Semaphore},
+    time::Instant,
+};
 
 use super::{
     ipc::{self, Endpoint},
     process::{self, LoadCancellation, Process, RuntimeConfig},
 };
 
-/// One owned model process. This low-level adapter is not registered as a
-/// product engine until catalog admission, setup and capture scheduling exist.
+/// One owned model process.
 /// Dropping an in-flight call terminates this runtime; callers must await
 /// `shutdown` before releasing its service lease or replacing the model.
 pub struct LocalAdapter {
     process: Process,
     config: RuntimeConfig,
     queue: Semaphore,
-    serial: Semaphore,
+    serial: Mutex<Instant>,
+    _idle: IdleTask,
+}
+
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+struct IdleTask(tokio::task::JoinHandle<()>);
+impl Drop for IdleTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 struct ActiveCall<'a> {
     process: &'a Process,
+    last_activity: MutexGuard<'a, Instant>,
     finished: bool,
 }
 impl Drop for ActiveCall<'_> {
@@ -31,6 +44,7 @@ impl Drop for ActiveCall<'_> {
         if !self.finished {
             self.process.stop();
         }
+        *self.last_activity = Instant::now();
     }
 }
 
@@ -55,12 +69,46 @@ impl LocalAdapter {
         cancellation: LoadCancellation,
     ) -> Result<Arc<Self>, String> {
         let process = process::launch(&config, &cancellation).await?;
-        Ok(Arc::new(Self {
-            process,
-            config,
-            queue: Semaphore::new(5),
-            serial: Semaphore::new(1),
-        }))
+        Ok(Self::owned(process, config))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn config(&self) -> &RuntimeConfig {
+        &self.config
+    }
+
+    fn owned(process: Process, config: RuntimeConfig) -> Arc<Self> {
+        let loaded_at = Instant::now();
+        Arc::new_cyclic(|owner: &std::sync::Weak<Self>| {
+            let owner = owner.clone();
+            let idle = tokio::spawn(async move {
+                let mut deadline = loaded_at + IDLE_TIMEOUT;
+                loop {
+                    tokio::time::sleep_until(deadline).await;
+                    let Some(adapter) = owner.upgrade() else {
+                        return;
+                    };
+                    // The same lock serializes generation and the idle
+                    // decision. A call that ran while this timer waited gets
+                    // a full idle interval from its completion.
+                    let last_activity = adapter.serial.lock().await;
+                    deadline = *last_activity + IDLE_TIMEOUT;
+                    if Instant::now() >= deadline {
+                        // A failed exit check leaves the process ownership
+                        // held. Explicit shutdown can confirm release later.
+                        let _ = adapter.shutdown().await;
+                        return;
+                    }
+                }
+            });
+            Self {
+                process,
+                config,
+                queue: Semaphore::new(5),
+                serial: Mutex::new(loaded_at),
+                _idle: IdleTask(idle),
+            }
+        })
     }
 
     /// Stable provenance for the verified weights, runtime bytes and budgets.
@@ -157,14 +205,11 @@ impl LocalAdapter {
             .queue
             .try_acquire()
             .map_err(|_| SummarizeError::Transport("local summary queue is full".into()))?;
-        let _serial = self
-            .serial
-            .acquire()
-            .await
-            .map_err(|_| SummarizeError::Transport("local summary queue is closed".into()))?;
+        let last_activity = self.serial.lock().await;
         let pid = self.process.pid().map_err(SummarizeError::Transport)?;
         let mut active = ActiveCall {
             process: &self.process,
+            last_activity,
             finished: false,
         };
         let deadline = Duration::from_secs(self.config.call_timeout_seconds);
@@ -232,7 +277,7 @@ impl LlmAdapter for LocalAdapter {
             self.validate_request(request)?;
             let _serial = self
                 .serial
-                .try_acquire()
+                .try_lock()
                 .map_err(|_| SummarizeError::Transport("local summary runtime is busy".into()))?;
             let pid = self.process.pid().map_err(SummarizeError::Transport)?;
             self.prompt_tokens(request, pid).await.map(|_| ())
@@ -243,6 +288,38 @@ impl LlmAdapter for LocalAdapter {
         request: &'a LlmRequest,
     ) -> fotw_summarize::transport::BoxFuture<'a, Result<LlmResponse, SummarizeError>> {
         Box::pin(self.generate(request))
+    }
+}
+
+pub(crate) struct SharedAdapter(pub Arc<LocalAdapter>);
+
+impl LlmAdapter for SharedAdapter {
+    fn capabilities(&self) -> Capabilities {
+        self.0.as_ref().capabilities()
+    }
+
+    fn model_id(&self) -> &str {
+        self.0.as_ref().model_id()
+    }
+
+    fn check_context<'a>(
+        &'a self,
+        request: &'a LlmRequest,
+    ) -> fotw_summarize::transport::BoxFuture<'a, Result<(), SummarizeError>> {
+        self.0.as_ref().check_context(request)
+    }
+
+    fn complete<'a>(
+        &'a self,
+        request: &'a LlmRequest,
+    ) -> fotw_summarize::transport::BoxFuture<'a, Result<LlmResponse, SummarizeError>> {
+        Box::pin(async move {
+            use fotw_summarize::local_model::memory_budget;
+            let profile = super::probe::probe(&self.0.config.ownership_directory);
+            memory_budget(profile.memory, None)
+                .map_err(|error| SummarizeError::Transport(error.to_string()))?;
+            self.0.as_ref().complete(request).await
+        })
     }
 }
 
@@ -374,9 +451,8 @@ mod tests {
         json!({"action_items":[],"decisions":[],"open_questions":[],"follow_ups":[],"topics":[]})
     }
 
-    async fn protocol_adapter(content: &str) -> (Arc<LocalAdapter>, std::path::PathBuf) {
-        let (process, listening, received) = process::protocol_fixture(content);
-        let config = RuntimeConfig {
+    fn fixture_config() -> RuntimeConfig {
+        RuntimeConfig {
             ownership_directory: "/unused".into(),
             model_id: "fixture".into(),
             runtime_files: vec![],
@@ -391,13 +467,12 @@ mod tests {
             threads: 1,
             load_timeout_seconds: 1,
             call_timeout_seconds: 5,
-        };
-        let adapter = Arc::new(LocalAdapter {
-            process,
-            config,
-            queue: Semaphore::new(5),
-            serial: Semaphore::new(1),
-        });
+        }
+    }
+
+    async fn protocol_adapter(content: &str) -> (Arc<LocalAdapter>, std::path::PathBuf) {
+        let (process, listening, received) = process::protocol_fixture(content);
+        let adapter = LocalAdapter::owned(process, fixture_config());
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while !listening.exists() {
             adapter
@@ -525,10 +600,10 @@ mod tests {
                 &[NewSegment::new(0, 0, 1000, quote)],
             )
             .unwrap();
-        let engine = crate::engine::Engine::Local {
-            adapter: Arc::clone(&adapter),
-            settings_version: db.setting_version(crate::engine::SETTINGS_KEY).unwrap(),
-        };
+        let engine = crate::engine::LocalEngine::fixture(
+            Arc::clone(&adapter),
+            db.setting_version(crate::engine::SETTINGS_KEY).unwrap(),
+        );
         let templates = TemplateSet::builtin();
         let template = templates.get("general").unwrap();
         let transport = Arc::new(MockTransport::new());
@@ -719,10 +794,55 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn owned_runtime_unloads_after_sixty_seconds_without_work() {
+        tokio::time::pause();
+        let adapter = LocalAdapter::owned(process::idle_fixture(), fixture_config());
+        tokio::time::advance(Duration::from_secs(59)).await;
+        assert!(adapter.process.pid().is_ok());
+        tokio::time::advance(Duration::from_millis(1001)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            adapter.process.pid().is_err(),
+            "idle runtime must be stopped"
+        );
+        tokio::time::resume();
+        adapter.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn idle_expiry_waits_for_owned_work_and_restarts_the_idle_window() {
+        tokio::time::pause();
+        let adapter = LocalAdapter::owned(process::idle_fixture(), fixture_config());
+        let work = ActiveCall {
+            process: &adapter.process,
+            last_activity: adapter.serial.lock().await,
+            finished: true,
+        };
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            adapter.process.pid().is_ok(),
+            "owned work blocks idle unload"
+        );
+        drop(work);
+        tokio::time::advance(Duration::from_secs(59)).await;
+        assert!(
+            adapter.process.pid().is_ok(),
+            "completion resets the window"
+        );
+        tokio::time::advance(Duration::from_millis(1001)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            adapter.process.pid().is_err(),
+            "unload after the new idle window"
+        );
+        tokio::time::resume();
+        adapter.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn cancelled_generation_stops_its_owned_runtime_and_cannot_be_reused() {
-        // Deliberately slower than the former shared two-second deadline:
-        // fixture boot under CI load must not consume the cancellation budget.
-        let (process, listening, marker) = process::stalled_fixture(Duration::from_secs(3));
+        let (process, allow_listen, listening, marker) = process::stalled_fixture();
         let config = RuntimeConfig {
             ownership_directory: "/unused".into(),
             model_id: "fixture".into(),
@@ -739,13 +859,9 @@ mod tests {
             load_timeout_seconds: 1,
             call_timeout_seconds: 30,
         };
-        let adapter = Arc::new(LocalAdapter {
-            process,
-            config,
-            queue: Semaphore::new(5),
-            serial: Semaphore::new(1),
-        });
-        let startup_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let adapter = LocalAdapter::owned(process, config);
+        // Allow for sandbox and interpreter startup under parallel CI load.
+        let startup_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         while !adapter.process.socket.exists() {
             adapter
                 .process
@@ -757,8 +873,10 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        // bind() creates the path before listen(). The fixture deliberately
-        // pauses between them, so path existence cannot serve as readiness.
+        // The fixture waits here so the bound-but-not-listening state is
+        // exercised even if the test runner is delayed.
+        assert!(!listening.exists());
+        std::fs::write(allow_listen, b"").unwrap();
         while !listening.exists() {
             adapter
                 .process

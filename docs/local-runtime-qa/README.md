@@ -1,6 +1,6 @@
 # Local-engine contention on the target Mac
 
-This opt-in suite compares the actual FlyOnTheWall `WhisperEngine` (two
+This opt-in suite compares the actual Murmur `WhisperEngine` (two
 recognizers sharing one model context) with Murmur's actual local HTTP adapter
 and its independently managed whisper.cpp server. It uses the existing pinned
 small.en model and public JFK clip. No capture, library, provider credentials,
@@ -39,7 +39,7 @@ cannot establish binary correspondence.
 ## Reproduce
 
 Build the FOTW example from this revision and Murmur's example from merged
-[Murmur #86](https://github.com/nolanmak/Murmur/pull/86), using separate worktrees.
+[Murmur #86](https://github.com/nolanmak/murmur-deprecated/pull/86), using separate worktrees.
 The measurement used FOTW release mode (`whisper-rs` 0.16.0 / `whisper-rs-sys`
 0.15.0 with Metal), Murmur debug mode, and the installed whisper.cpp 1.9.1 server.
 Use the existing small.en model and JFK WAV from whisper.cpp v1.9.1; the runner

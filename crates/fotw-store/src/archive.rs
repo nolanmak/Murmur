@@ -83,6 +83,9 @@ use crate::export::{
 };
 use crate::migrations::LATEST_SCHEMA_VERSION;
 
+/// Local setting that records completion of the legacy-title sweep.
+pub const LEGACY_SWEEP_KEY: &str = "legacy_title_sweep";
+
 /// `app_meta` keys owned by attendee release (#326 D17). Device-local: never
 /// exported, never imported. The release tables are never archived at all.
 const RELEASE_PREFIX: &str = "release_";
@@ -97,7 +100,7 @@ const README_TMP_FILE: &str = ".flyonthewall-archive-readme.tmp";
 pub const PLAINTEXT_WARNING: &str = "\
 This archive is NOT ENCRYPTED.
 
-Your FlyOnTheWall library database is encrypted; the audio files beside it are
+Your Murmur library database is encrypted; the audio files beside it are
 not. This directory is plain text: every transcript, every note and every
 summary in it can be read by anyone — or any program — that can read these
 files. That is deliberate, because an export another tool cannot open is not an
@@ -106,9 +109,9 @@ shared drive, a synced folder or a backup service.
 
 Two consequences worth stating outright:
 
-  * Deleting a meeting inside FlyOnTheWall does not reach into this directory.
+  * Deleting a meeting inside Murmur does not reach into this directory.
   * If you asked for audio, the recordings here are unchanged copies of the
-    audio files FlyOnTheWall keeps on disk, which are not encrypted either.
+    audio files Murmur keeps on disk, which are not encrypted either.
 
 library.json         the manifest, and the tables shared across meetings
 meetings/<id>.json   one meeting each, complete: segments, word timings,
@@ -461,7 +464,7 @@ impl Db {
         }
         if manifest.schema_version > LATEST_SCHEMA_VERSION {
             return Err(StoreError::InvalidArgument(format!(
-                "this archive was written by a newer version of FlyOnTheWall \
+                "this archive was written by a newer version of Murmur \
                  (schema v{}, this build understands up to v{LATEST_SCHEMA_VERSION}); \
                  upgrade the app to import it",
                 manifest.schema_version
@@ -482,6 +485,9 @@ impl Db {
                 // What 0013 repaired in *that* library is not a fact about this one.
                 && !row.key.starts_with(crate::migrations::OWNERSHIP_REPAIR_PREFIX)
         });
+
+        // Another library's sweep does not establish completion here.
+        manifest.settings.retain(|row| row.key != LEGACY_SWEEP_KEY);
 
         // Read and parse every meeting document before opening the write
         // transaction, so a corrupt file fails before anything is touched.
@@ -533,8 +539,10 @@ impl Db {
         insert_rows(&tx, &manifest.tags, &mut report)?;
         insert_rows(&tx, &manifest.tombstones, &mut report)?;
 
+        let library_rows_inserted = report.rows_inserted;
         for doc in &docs {
             insert_rows(&tx, std::slice::from_ref(&doc.meeting), &mut report)?;
+            insert_rows(&tx, &doc.disclosures, &mut report)?;
             insert_rows(&tx, &doc.participants, &mut report)?;
             insert_rows(&tx, &doc.meeting_tags, &mut report)?;
             insert_rows(&tx, &doc.transcripts, &mut report)?;
@@ -551,6 +559,10 @@ impl Db {
             insert_rows(&tx, &doc.recordings, &mut report)?;
         }
 
+        // Imported meeting data can contain legacy titles the local sweep never saw.
+        if report.rows_inserted > library_rows_inserted {
+            tx.execute("DELETE FROM settings WHERE key = ?1", [LEGACY_SWEEP_KEY])?;
+        }
         tx.commit()?;
 
         if let Some(dir) = templates_dir {
@@ -681,6 +693,9 @@ fn check_ownership(doc: &MeetingDoc) -> std::result::Result<(), String> {
     }
     for w in &doc.post_pass_windows {
         own("post_pass_windows", &w.id, &w.meeting_id)?;
+    }
+    for d in &doc.disclosures {
+        own("meeting_disclosures", &d.id, &d.meeting_id)?;
     }
     for p in &doc.participants {
         own("meeting_participants", &p.id, &p.meeting_id)?;
@@ -850,7 +865,7 @@ fn prepare_destination(dest: &Path, resume: bool) -> Result<()> {
         return Ok(());
     }
     Err(StoreError::InvalidArgument(format!(
-        "{} is not empty and does not look like a FlyOnTheWall archive; \
+        "{} is not empty and does not look like a Murmur archive; \
          refusing to write into it",
         dest.display()
     )))

@@ -166,7 +166,11 @@ mod tests {
     /// One embedded asset, as text.
     fn asset_text(name: &str) -> String {
         let file = Ui::get(name).expect("the asset is embedded");
-        String::from_utf8(file.data.into_owned()).expect("the bundle is UTF-8")
+        // A Windows checkout with core.autocrlf embeds CRLF; the pins below
+        // are about the code, not the line endings it was checked out with.
+        String::from_utf8(file.data.into_owned())
+            .expect("the bundle is UTF-8")
+            .replace("\r\n", "\n")
     }
 
     /// The body of one CSS rule, so a pin can assert what a class is *styled*
@@ -199,6 +203,23 @@ mod tests {
         ] {
             assert!(Ui::get(name).is_some(), "{name} must be in the binary");
         }
+    }
+
+    #[test]
+    fn the_header_shows_the_bundled_murmur_logo_beside_its_name() {
+        let html = Ui::get("index.html").unwrap();
+        let html = std::str::from_utf8(&html.data).unwrap();
+        let (_, header) = html.split_once("<header>").unwrap();
+        let (header, _) = header.split_once("</header>").unwrap();
+        let heading = header.trim_start().strip_prefix("<h1").unwrap();
+        let (heading, _) = heading.split_once("</h1>").unwrap();
+        let (logo, name) = heading.split_once("/>").unwrap();
+
+        assert_eq!(name.trim(), "Murmur");
+        assert!(logo.contains("<img "));
+        assert!(heading.contains("src=\"/assets/favicon.svg\""));
+        assert!(heading.contains("alt=\"\""));
+        assert!(Ui::get("favicon.svg").is_some());
     }
 
     #[test]

@@ -1,5 +1,5 @@
 name: Bug report
-description: Something in FlyOnTheWall does not work the way it is documented to.
+description: Something in Murmur does not work the way it is documented to.
 title: "[Bug]: "
 labels: ["bug"]
 body:
@@ -10,7 +10,7 @@ body:
 
         **Never paste transcripts, recordings, meeting titles, attendee names, API keys, Recovery Keys, or unredacted `fotwd.log` / `audit.jsonl` content.** The people in your meetings did not agree to be published. Describe the problem with made-up examples instead, and redact any log line before pasting it.
 
-        **Security vulnerabilities do not belong here.** Report them privately as described in [SECURITY.md](https://github.com/nolanmak/FlyOnTheWall/blob/main/SECURITY.md).
+        **Security vulnerabilities do not belong here.** Report them privately as described in [SECURITY.md](https://github.com/nolanmak/Murmur/blob/main/SECURITY.md).
 
   - type: checkboxes
     id: data-check
@@ -77,7 +77,7 @@ body:
         behave differently depending on how it was started (see CONTRIBUTING.md).
       options:
         - just run
-        - Double-clicked FlyOnTheWall.app
+        - Double-clicked Murmur.app
         - fotwd serve, run from a terminal
         - fotwd record, run from a terminal
         - fotw doctor or fotw record

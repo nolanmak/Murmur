@@ -72,6 +72,12 @@ block's original anchor; a merge keeps the leading surviving anchor. Deleting a
 block removes its anchor; retyping or pasting a new block into a saved meeting
 does not invent a historical time.
 
+During recording, all new blocks created by one paste share that input event's
+recording offset and receive distinct IDs in document order. For a paste into
+an existing block, the surviving text keeps its anchor even if the paste
+includes a copy of the old snapshot. Native selection offsets are interpreted
+against LF line endings when the textarea normalizes imported CRLF notes.
+
 “Move block up/down” moves the block containing the cursor, including its ID,
 even when neighboring blocks have identical text. Movement separates blocks with
 blank lines while preserving their internal text, and restores focus/selection.

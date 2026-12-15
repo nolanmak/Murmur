@@ -235,3 +235,26 @@ fn recovery_index_survives_reopen_pages_deterministically_and_excludes_finalized
     }
     assert_eq!(db.session_note_drafts(u32::MAX, 0).unwrap().len(), 100);
 }
+
+#[test]
+fn objection_purges_notes_and_fences_late_writes_and_recovery() {
+    let mut db = Db::open_in_memory(&common::test_key()).unwrap();
+    let draft = fixture("objected-capture");
+    db.save_session_note(&draft, 300).unwrap();
+    db.discard_capture_notes(&draft.session_id).unwrap();
+    assert!(db.session_note(&draft.session_id).is_err());
+    assert!(db.session_note_drafts(100, 0).unwrap().is_empty());
+    assert!(db.capture_session_was_deleted(&draft.session_id).unwrap());
+    assert!(db.capture_was_objected_to(&draft.session_id).unwrap());
+    assert!(db.save_session_note(&draft, 300).is_err());
+    assert!(
+        db.finalize_capture(
+            &draft.session_id,
+            fotw_store::NewMeeting::new("fixture", "UTC"),
+            1_300,
+            None,
+        )
+        .is_err()
+    );
+    db.discard_capture_notes(&draft.session_id).unwrap();
+}
