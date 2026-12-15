@@ -1,4 +1,4 @@
-//! `fotw-audio` — the platform seam for FlyOnTheWall's capture layer.
+//! `fotw-audio` — the platform seam for Murmur's capture layer.
 //!
 //! This crate is the *only* place that is allowed to know how a given
 //! operating system produces audio. Everything above it (rings, resampler,
@@ -94,3 +94,6 @@ pub mod conformance;
 
 #[cfg(any(target_os = "macos", test))]
 mod system_exclusions;
+
+#[cfg(any(target_os = "macos", test))]
+pub mod tap_level;

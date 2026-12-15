@@ -2,6 +2,12 @@
 
 ## Thread ownership and bounded publication
 
+The opt-in recording coordinator reblocks canonical 16 kHz microphone PCM into
+160-sample windows before aligning the render reference and submitting work. It
+carries incomplete windows across pump reads and retains the original tail on
+stop, timeout or route reset. The capture pump archives the original PCM before
+submitting derived work.
+
 `aec_worker::Worker` moves a preloaded `Backend + Send` and the existing adapter
 onto one exclusive OS thread. Pump/control calls use bounded `try_send` admission
 and non-waiting result polling; they never await a native call. This is not a
@@ -37,13 +43,11 @@ partial tails and sample conservation. The native evaluation test also moves the
 actual pinned WebRTC backend through this worker and checks its 128-sample delay
 compensation and partial Stop tail with generated near-only audio.
 
-This worker accepts already aligned mono 16 kHz reference/mic inputs. It does not
-yet connect the recording pump, map native/canonical conversion phases, archive
-audio, or persist processed replay provenance. Production integration must write
-originals before submission, bind timing/route ownership, preserve every emitted
-interval's processing provenance and retain the resource status until teardown.
-The raw reconstruction recipe must not be reused for cleaned audio. No acoustic
-quality threshold or backend-selection decision changes here.
+This worker accepts already aligned mono 16 kHz reference/mic inputs. Its caller
+owns conversion phase mapping, raw archival, timing and route ownership, and
+replay provenance. The caller preserves every emitted interval's processing
+provenance and retains the resource status until teardown. Cleaned audio uses
+processed replay provenance.
 
 `fotw-pipeline::aec::Adapter` provides one backend-neutral framing/reference
 boundary for #72. It does not choose a canceller or enable one in the capture

@@ -63,13 +63,19 @@ pub struct Meeting {
     /// and that child was just fed an untrusted transcript — so it reaches the
     /// DOM through `textContent` and never `innerHTML` (ING-11).
     pub enrich_detail: Option<String>,
+    /// Final capture health: `ok`, `degraded`, or `None` when no report was recorded.
+    #[serde(default)]
+    pub capture_status: Option<String>,
+    /// Capture warnings, one per line, with affected legs named where applicable.
+    #[serde(default)]
+    pub capture_detail: Option<String>,
 }
 
 impl Meeting {
     pub(crate) const COLUMNS: &'static str = "id, title, started_at_ms, ended_at_ms, duration_ms, \
          tz, folder_id, template_id, state, language, disclosed, retain_audio, \
          retain_audio_days, created_at, updated_at, lamport, origin_device_id, \
-         enrich_status, enrich_detail";
+         enrich_status, enrich_detail, capture_status, capture_detail";
 
     pub(crate) fn from_row(row: &Row<'_>) -> Result<Self> {
         Ok(Self {
@@ -92,6 +98,8 @@ impl Meeting {
             origin_device_id: row.get(16)?,
             enrich_status: row.get(17)?,
             enrich_detail: row.get(18)?,
+            capture_status: row.get(19)?,
+            capture_detail: row.get(20)?,
         })
     }
 }
@@ -129,6 +137,14 @@ pub struct NewMeeting {
     pub language: Option<String>,
     /// Whether participants were told (§11).
     pub disclosed: bool,
+    /// Pre-flight consent acknowledgement time.
+    pub disclosure_acknowledged_at_ms: Option<i64>,
+    /// Deadline for deletion of the local meeting.
+    pub delete_after_ms: Option<i64>,
+    /// Capture status when the recording supplied a final report.
+    pub capture_status: Option<String>,
+    /// Capture warnings from that report.
+    pub capture_detail: Option<String>,
 }
 
 impl NewMeeting {
@@ -148,6 +164,10 @@ impl NewMeeting {
             app_hint: None,
             language: None,
             disclosed: false,
+            disclosure_acknowledged_at_ms: None,
+            delete_after_ms: None,
+            capture_status: None,
+            capture_detail: None,
         }
     }
 
@@ -305,6 +325,8 @@ pub struct NewSummary {
     pub model: String,
     /// sha256 of the fully rendered prompt, for reproducibility (§8.3).
     pub prompt_hash: String,
+    /// Whether generation used map-reduce, if recorded.
+    pub map_reduced: Option<bool>,
     /// The summary body.
     pub body_md: String,
     /// The identifier of the template used, if known.
@@ -335,6 +357,7 @@ impl NewSummary {
             provider: provider.into(),
             model: model.into(),
             prompt_hash: prompt_hash.into(),
+            map_reduced: None,
             body_md: body_md.into(),
             template_id: None,
             transcript_id: None,
@@ -379,6 +402,8 @@ pub struct Summary {
     pub model: String,
     /// sha256 of the rendered prompt.
     pub prompt_hash: String,
+    /// Whether generation used map-reduce, if recorded.
+    pub map_reduced: Option<bool>,
     /// The summary body.
     pub body_md: String,
     /// Citation coverage from §8.6.
@@ -393,7 +418,7 @@ pub struct Summary {
 
 impl Summary {
     pub(crate) const COLUMNS: &'static str = "id, meeting_id, version, template_id, transcript_id, provider, model, \
-         prompt_hash, body_md, coverage, is_current, created_at, origin_device_id";
+         prompt_hash, body_md, coverage, is_current, created_at, origin_device_id, map_reduced";
 
     pub(crate) fn from_row(row: &Row<'_>) -> Result<Self> {
         Ok(Self {
@@ -405,6 +430,7 @@ impl Summary {
             provider: row.get(5)?,
             model: row.get(6)?,
             prompt_hash: row.get(7)?,
+            map_reduced: row.get(13)?,
             body_md: row.get(8)?,
             coverage: row.get(9)?,
             is_current: row.get::<_, i64>(10)? != 0,

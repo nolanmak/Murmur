@@ -323,3 +323,15 @@ fn mailto_percent_encodes_rather_than_breaking_on_punctuation() {
     assert!(!m.contains("& budget"), "unencoded & truncates the mailto");
     assert!(m.contains("%26") || m.contains("%20budget"));
 }
+
+#[test]
+fn configured_lifetime_is_in_each_disclosure_notice() {
+    let kit = DisclosureKit::default().with_meeting_days(30);
+    assert!(kit.chat_notice().contains("30 days"));
+    assert!(kit.calendar_blurb().contains("30 days"));
+    assert!(kit.verbal_script().contains("30 days"));
+    assert!(
+        kit.consent_mailto(&["test@example.com"], "Call")
+            .contains("30%20days")
+    );
+}

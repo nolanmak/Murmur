@@ -39,6 +39,7 @@ fn event(
         participation: Participation::Accepted,
         source,
         invitees: Vec::new(),
+        join_url: None,
         ical_uid: ical.map(str::to_owned),
         attendees: Vec::new(),
     }

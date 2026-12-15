@@ -18,11 +18,10 @@ meeting document. Corrections are not yet shared across meetings or accounts.
 
 ## Next: calendar/email evidence
 
-The shipped meeting detector still uses `NoCalendar`. Calendars are now read to
-name recordings (Apple Calendar through EventKit, and Google accounts connected
-through Composio), but email is not connected, and calendar data is not yet used
-for name repair. Connecting an account alone will not make transcription
-context-aware; the following flow is needed:
+The native meeting detector can use a current EventKit invite when its join link
+matches a dedicated app playing audio. Calendar events can also name recordings
+through EventKit or the opt-in Composio integration. The following flow describes
+future attendee and email context for name repair:
 
 1. Link a recording to a calendar event using its actual start/end, conferencing
    URL, organizer, and event ID. Ask when concurrent events make the match ambiguous.
@@ -46,15 +45,17 @@ context-aware; the following flow is needed:
    respect unsaved edits and document revisions. Propagate saved changes through
    the existing GitHub sync and provide an updated download.
 
-Google Calendar can now be connected through Composio from Settings › Calendars
-(opt-in, `crates/fotwd/src/calendar/composio.rs`). It is used only to name
-recordings, and its invitees' names to fix misheard names
-(`crates/fotwd/src/invitees.rs`): capitalised near-misses of an invitee's first
-name in the transcript become name corrections (summary, sharing document and
-shared copies; the stored transcript is unchanged), and the names are given to
-the summary engine as spellings unless turned off in Settings › Calendars.
-Addresses are used only to derive a name and are never stored or sent.
-Descriptions and email are not read.
+Settings › Calendars connects Google Calendar through Composio. Apple Calendar
+and connected Google accounts supply recording match candidates. The saved
+meeting's **Change linked event** picker can override the match. A shared audio
+gap at a calendar boundary can create two local meetings while keeping the
+original recording.
+
+Accepted and tentative attendees seed local speaker-name suggestions and name
+corrections. The microphone speaker is shown as **You**. The setting to send
+attendee spellings to the summary engine is off by default. A cloud engine
+receives those spellings only after the user enables it. Transcription engines
+receive no attendee hints.
 
 Primary references:
 - https://docs.composio.dev/toolkits/googlecalendar

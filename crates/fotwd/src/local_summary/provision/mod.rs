@@ -129,6 +129,22 @@ fn receipt_read(path: &Path) -> Result<Option<Receipt>, String> {
         .map_err(|_| "Cannot read package receipt")?;
     Ok(serde_json::from_slice(&data).ok())
 }
+#[cfg(target_os = "macos")]
+pub(super) fn has_receipt(
+    path: &Path,
+    catalog: &Catalog,
+    model: &super::catalog::CatalogModel,
+) -> bool {
+    receipt_read(&path.join("installed.json")).is_ok_and(|receipt| {
+        receipt.is_some_and(|receipt| {
+            receipt.version == 1
+                && receipt.bundle == bundle_id(catalog, model)
+                && receipt.model_sha256 == model.package_sha256()
+                && receipt.runtime_sha256 == catalog.runtime().archive_sha256
+        })
+    })
+}
+
 fn installed(
     path: &Path,
     catalog: &Catalog,
@@ -188,6 +204,15 @@ impl Drop for PackageLease {
         let _ = self.0.unlock();
     }
 }
+pub(super) fn bundle_id(catalog: &Catalog, model: &super::catalog::CatalogModel) -> String {
+    use sha2::{Digest, Sha256};
+    io::digest(
+        Sha256::new()
+            .chain_update(model.package_sha256().as_bytes())
+            .chain_update(catalog.runtime().archive_sha256.as_bytes()),
+    )
+}
+
 fn install_with(
     catalog: &Catalog,
     model_id: &str,
@@ -214,11 +239,7 @@ fn install_with(
         .try_fold(0_u64, |n, s| n.checked_add(s.bytes()))
         .ok_or("Package size overflow")?;
     let model_sha = model.package_sha256();
-    let bundle = io::digest(
-        Sha256::new()
-            .chain_update(model_sha.as_bytes())
-            .chain_update(catalog.runtime().archive_sha256.as_bytes()),
-    );
+    let bundle = bundle_id(catalog, model);
     let receipt = Receipt {
         version: 1,
         bundle: bundle.clone(),

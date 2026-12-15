@@ -24,6 +24,7 @@ fn event(uid: &str, title: &str, start: i64, end: i64) -> ScheduledEvent {
         participation: Participation::Unknown,
         source: "",
         invitees: Vec::new(),
+        join_url: None,
         ical_uid: None,
         attendees: Vec::new(),
     }
@@ -165,15 +166,15 @@ fn a_recording_with_no_events_matches_nothing() {
 }
 
 #[test]
-fn on_a_tie_the_copy_with_invitees_wins() {
+fn invitees_do_not_break_an_otherwise_equal_tie() {
     let apple = event("a-apple", "Weekly review", at(0), at(30));
     let mut google = event("z-google", "Weekly sync call", at(0), at(30));
     google.invitees = vec!["Rafiya".into()];
     assert_eq!(
         matched(&[apple.clone(), google.clone()], at(0), at(40)),
-        Some("z-google")
+        Some("a-apple")
     );
-    assert_eq!(matched(&[google, apple], at(0), at(40)), Some("z-google"));
+    assert_eq!(matched(&[google, apple], at(0), at(40)), Some("a-apple"));
 }
 
 #[test]
@@ -205,4 +206,56 @@ fn a_long_meeting_recorded_in_full_still_matches() {
 fn a_one_hour_event_still_names_a_short_recording_inside_it() {
     let hour = event("hour", "Office hours", at(0), at(60));
     assert_eq!(matched(&[hour], at(10), at(25)), Some("hour"));
+}
+
+#[test]
+fn greater_overlap_wins_even_when_a_shorter_event_fits_better() {
+    let events = [
+        event("short", "Short", at(0), at(20)),
+        event("long", "Long", at(-45), at(35)),
+    ];
+    assert_eq!(matched(&events, at(0), at(30)), Some("long"));
+}
+
+#[test]
+fn conference_match_breaks_an_overlap_tie_before_start_delta() {
+    let mut remote = event("remote", "Remote", at(-5), at(30));
+    remote.join_url = Some("https://meet.google.com/abc-defg-hij".into());
+    let events = [event("near", "Nearby", at(0), at(30)), remote];
+    let matched = fotwd::calendar::match_event_with_url(
+        &events,
+        at(0),
+        at(30),
+        Some("https://meet.google.com/abc-defg-hij"),
+    );
+    assert_eq!(matched.map(|e| e.uid.as_str()), Some("remote"));
+}
+
+#[test]
+fn split_requires_a_shared_gap_longer_than_ninety_seconds() {
+    use fotwd::calendar::split_at_event;
+    let events = [
+        event("first", "Planning", at(0), at(30)),
+        event("second", "Review", at(30), at(60)),
+    ];
+    let mic = [(at(28), at(32))];
+    assert_eq!(
+        split_at_event(&events, at(0), at(60), &mic, &[(at(29), at(31))]),
+        Some(at(30))
+    );
+    assert_eq!(
+        split_at_event(
+            &events,
+            at(0),
+            at(60),
+            &mic,
+            &[(at(30) - 45_000, at(30) + 45_000)]
+        ),
+        None
+    );
+    assert_eq!(split_at_event(&events, at(0), at(60), &mic, &[]), None);
+    assert_eq!(
+        split_at_event(&events, at(0), at(60), &mic, &[(at(31), at(33))]),
+        None
+    );
 }

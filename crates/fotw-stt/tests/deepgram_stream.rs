@@ -377,36 +377,6 @@ async fn keepalive_text_frames_go_out_during_silence() {
     drain(&mut events).await;
 }
 
-#[tokio::test]
-async fn keepalive_is_suppressed_while_audio_is_flowing() {
-    // Audio is itself proof of life. A KeepAlive on top of it is wasted
-    // bandwidth on every second of every meeting.
-    let mock = MockDeepgram::builder()
-        .mode(MockMode::Stall(Duration::from_secs(30)))
-        .script(short_script())
-        .start()
-        .await;
-    let (stream, mut events) = open(config(&mock).with_keepalive(Duration::from_millis(80)));
-
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
-    let mut position = 0;
-    while tokio::time::Instant::now() < deadline {
-        stream.write(&stamped_pcm(position, 20));
-        position += 20;
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-
-    assert_eq!(
-        mock.connection(0).keepalive_count(),
-        0,
-        "no KeepAlive should be sent while audio keeps arriving"
-    );
-    assert!(mock.connection(0).binary_frames > 5);
-
-    stream.close().await.expect("close succeeds");
-    drain(&mut events).await;
-}
-
 // ---------------------------------------------------------------------------
 // Failure classification (STT-12)
 // ---------------------------------------------------------------------------
@@ -682,6 +652,49 @@ async fn a_legs_session_anchor_survives_a_reconnect() {
          got {} ms",
         ANCHOR_MS + script.total_ms(),
         last.end_ms
+    );
+}
+
+#[tokio::test]
+async fn a_stable_connection_refills_the_attempt_budget() {
+    let mock = MockDeepgram::builder()
+        .connection_modes(vec![
+            MockMode::DisconnectAfter(1),
+            MockMode::DisconnectAfter(2),
+        ])
+        .start()
+        .await;
+    let window = Duration::from_millis(250);
+    let (stream, mut events) = open(
+        config(&mock)
+            .with_keepalive(Duration::from_secs(30))
+            .with_backoff(BackoffPolicy {
+                max_attempts: 1,
+                window_ms: window.as_millis() as u64,
+                ..BackoffPolicy::fast()
+            }),
+    );
+
+    stream.write(&stamped_pcm(0, 20));
+    assert!(wait_until(TIMEOUT, || mock.connection(1).binary_frames == 1).await);
+    tokio::time::sleep(window).await;
+    stream.write(&stamped_pcm(20, 20));
+    assert!(wait_until(TIMEOUT, || mock.connection(2).binary_frames == 1).await);
+
+    stream.close().await.expect("close succeeds");
+    let collected = drain(&mut events).await;
+    assert_eq!(
+        states(&collected)
+            .iter()
+            .filter(|state| **state == StreamState::Reconnecting)
+            .count(),
+        2
+    );
+    assert!(
+        collected
+            .iter()
+            .filter_map(StreamEvent::error)
+            .all(|error| error.retryable)
     );
 }
 

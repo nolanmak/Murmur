@@ -32,7 +32,7 @@
 //!
 //! See `docs/REQUIREMENTS.md` §7.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod backoff;
@@ -48,6 +48,9 @@ pub mod deepgram_wire;
 pub mod error;
 mod latin_base;
 pub mod local;
+#[cfg(all(target_os = "macos", feature = "local-whisper"))]
+#[allow(unsafe_code)]
+pub mod music;
 pub mod replay;
 pub mod speaker;
 pub mod speechd;
