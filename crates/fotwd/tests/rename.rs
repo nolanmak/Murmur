@@ -160,7 +160,17 @@ fn the_bundle_is_named_murmur_and_keeps_its_identity() {
 fn the_web_ui_is_titled_murmur_and_lists_meetings() {
     let page = std::fs::read_to_string(root().join("crates/fotw-web/ui/index.html")).unwrap();
     assert!(page.contains("<title>Murmur</title>"));
-    assert!(page.contains("<h1>Murmur</h1>"));
+    // The header heading carries the logo beside the product name.
+    let heading = page
+        .split_once("<h1")
+        .and_then(|(_, rest)| rest.split_once("</h1>"))
+        .map(|(inner, _)| inner)
+        .expect("the page has a header heading");
+    assert!(heading.contains("Murmur"), "the heading names Murmur: {heading}");
+    assert!(
+        heading.contains(r#"src="/assets/favicon.svg""#),
+        "the heading shows the Murmur logo: {heading}"
+    );
     // The list has no visible heading; "Meetings" is its accessible name.
     assert!(
         page.contains(r#"<nav id="list" aria-label="Meetings">"#),
