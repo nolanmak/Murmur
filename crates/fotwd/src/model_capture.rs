@@ -40,10 +40,21 @@ impl AudioTap for LeasedTap {
         self.tap.as_ref().unwrap().format_is_authoritative()
     }
     fn start(&mut self, sink: Box<dyn FrameSink>) -> Result<StreamFormat, TapError> {
+        self.start_cancellable(sink, &|| false)
+    }
+    fn start_cancellable(
+        &mut self,
+        sink: Box<dyn FrameSink>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<StreamFormat, TapError> {
         self.started = true;
         self.stopped = false;
         self.stop_attempted = false;
-        let result = self.tap.as_mut().unwrap().start(sink);
+        let result = self
+            .tap
+            .as_mut()
+            .unwrap()
+            .start_cancellable(sink, cancelled);
         if let Err(error) = &result {
             self.stopped = error.cleanup_state().is_some_and(|s| s.capture_stopped());
         }

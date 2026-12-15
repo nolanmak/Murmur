@@ -257,6 +257,7 @@ async fn a_timed_out_start_with_no_audio_leaves_the_library_and_push_queue_empty
         system_started: Arc::default(),
         refused: Arc::default(),
         wedged_system: Some(released.clone()),
+        pending_system: None,
     });
     let key = fotw_store::DbKey::from_bytes([0x38; 32]);
     let db_path = root.join("fixture.db");
@@ -305,9 +306,10 @@ async fn a_timed_out_start_with_no_audio_leaves_the_library_and_push_queue_empty
         panic!("expected a Failed, got something else");
     };
     assert!(
-        message.contains("coreaudiod"),
-        "the error must name the fix, since nothing in-process can clear a \
-         wedged HAL: {message}"
+        message.contains("setup timed out")
+            && message.contains("restart the app")
+            && !message.contains("coreaudiod"),
+        "{message}"
     );
 
     // A timeout bounds the caller, not the native operation. Retain the owner
@@ -428,6 +430,7 @@ struct OrderedTap {
     inner: Box<dyn AudioTap>,
     system_started: Arc<AtomicBool>,
     is_mic: bool,
+    pending_system: Option<Arc<PendingSystem>>,
     /// Mic starts refused because system capture was already running.
     refused: Arc<AtomicUsize>,
 }
@@ -442,6 +445,12 @@ impl AudioTap for OrderedTap {
         self.inner.format()
     }
     fn start(&mut self, sink: Box<dyn FrameSink>) -> Result<StreamFormat, TapError> {
+        if let Some(pending) = &self.pending_system {
+            assert!(
+                !pending.registered.load(Ordering::SeqCst),
+                "mic started with a pending system tap"
+            );
+        }
         if self.is_mic && self.system_started.load(Ordering::SeqCst) {
             self.refused.fetch_add(1, Ordering::SeqCst);
             return Err(TapError::platform(
@@ -466,12 +475,14 @@ async fn microphone_starts_before_system_so_both_tracks_capture() {
         inner: file_tap(),
         system_started: flag.clone(),
         is_mic: false,
+        pending_system: None,
         refused: Arc::default(),
     });
     let mic = Box::new(OrderedTap {
         inner: file_tap(),
         system_started: flag,
         is_mic: true,
+        pending_system: None,
         refused: Arc::default(),
     });
     let outcome = session::run_with_control(
@@ -504,6 +515,7 @@ struct OrderedPlatform {
     system_started: Arc<AtomicBool>,
     refused: Arc<AtomicUsize>,
     wedged_system: Option<Arc<AtomicBool>>,
+    pending_system: Option<Arc<PendingSystem>>,
 }
 impl fotw_audio::AudioPlatform for OrderedPlatform {
     fn caps(&self) -> fotw_audio::PlatformCaps {
@@ -536,6 +548,7 @@ impl fotw_audio::AudioPlatform for OrderedPlatform {
             inner: self.inner.open_mic(d, h)?,
             system_started: self.system_started.clone(),
             is_mic: true,
+            pending_system: self.pending_system.clone(),
             refused: self.refused.clone(),
         }))
     }
@@ -544,6 +557,15 @@ impl fotw_audio::AudioPlatform for OrderedPlatform {
         s: fotw_audio::SystemScope,
         h: fotw_audio::FormatRequest,
     ) -> Result<Box<dyn AudioTap>, TapError> {
+        if let Some(pending) = &self.pending_system
+            && pending.opens.fetch_add(1, Ordering::SeqCst) == 0
+        {
+            assert!(!pending.registered.swap(true, Ordering::SeqCst));
+            return Ok(Box::new(PendingSystemTap {
+                pending: pending.clone(),
+                id: TapId::system_default(),
+            }));
+        }
         if let Some(released) = &self.wedged_system {
             return Ok(Box::new(WedgedTap {
                 id: TapId::system_default(),
@@ -555,6 +577,7 @@ impl fotw_audio::AudioPlatform for OrderedPlatform {
             inner: self.inner.open_system(s, h)?,
             system_started: self.system_started.clone(),
             is_mic: false,
+            pending_system: None,
             refused: self.refused.clone(),
         }))
     }
@@ -570,6 +593,7 @@ async fn supervised_start_preserves_both_tracks_with_order_sensitive_devices() {
         system_started: Arc::new(AtomicBool::new(false)),
         refused: Arc::default(),
         wedged_system: None,
+        pending_system: None,
     });
     let refused = platform.refused.clone();
     let outcome = session::run_supervised(
@@ -595,4 +619,120 @@ async fn supervised_start_preserves_both_tracks_with_order_sensitive_devices() {
         0,
         "the microphone was started after system capture"
     );
+}
+
+#[derive(Default)]
+struct PendingSystem {
+    opens: AtomicUsize,
+    registered: AtomicBool,
+    destroyed: AtomicUsize,
+}
+
+struct PendingSystemTap {
+    pending: Arc<PendingSystem>,
+    id: TapId,
+}
+
+impl AudioTap for PendingSystemTap {
+    fn id(&self) -> &TapId {
+        &self.id
+    }
+    fn format(&self) -> StreamFormat {
+        StreamFormat::new(48_000, 2, SampleFormat::F32)
+    }
+    fn format_is_authoritative(&self) -> bool {
+        false
+    }
+    fn start(&mut self, _: Box<dyn FrameSink>) -> Result<StreamFormat, TapError> {
+        panic!("system setup must pass cancellation to the tap")
+    }
+    fn start_cancellable(
+        &mut self,
+        _: Box<dyn FrameSink>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<StreamFormat, TapError> {
+        assert!(self.pending.registered.load(Ordering::SeqCst));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !cancelled() {
+            assert!(
+                Instant::now() < deadline,
+                "setup never received cancellation"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Err(TapError::platform("injected system tap cancellation"))
+    }
+    fn stop(&mut self) -> Result<(), TapError> {
+        Ok(())
+    }
+}
+
+impl Drop for PendingSystemTap {
+    fn drop(&mut self) {
+        self.pending.registered.store(false, Ordering::SeqCst);
+        self.pending.destroyed.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn setup_timeout_destroys_pending_tap_and_allows_a_fresh_start() {
+    let root = scratch("pending-system-tap");
+    let pending = Arc::new(PendingSystem::default());
+    let platform = Arc::new(OrderedPlatform {
+        inner: fotw_audio::platform::file::FilePlatform::new(ReplaySpeed::Realtime)
+            .with_mic(tone(2.0))
+            .with_system(tone(2.0)),
+        system_started: Arc::default(),
+        refused: Arc::default(),
+        wedged_system: None,
+        pending_system: Some(pending.clone()),
+    });
+    let rec = Arc::new(
+        recorder(
+            &root.path().join("sessions"),
+            Box::new(|| panic!("expected supervised capture")),
+            Duration::from_millis(700),
+        )
+        .with_capture_platform(platform),
+    );
+
+    let start = rec.clone();
+    let first_start = tokio::task::spawn_blocking(move || start.start());
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !pending.registered.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the runtime must remain responsive while the system tap is pending");
+    let Err(RecorderError::Failed(message)) = first_start.await.unwrap() else {
+        panic!("the pending tap should time out");
+    };
+    assert!(message.contains("setup timed out"), "{message}");
+    assert_eq!(pending.opens.load(Ordering::SeqCst), 1);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while rec.status().state != RecordingState::Idle {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the timed-out setup did not release capture");
+    assert_eq!(pending.destroyed.load(Ordering::SeqCst), 1);
+    assert!(!pending.registered.load(Ordering::SeqCst));
+
+    let start = rec.clone();
+    let status = tokio::task::spawn_blocking(move || start.start())
+        .await
+        .unwrap()
+        .expect("a fresh system tap should start in the same recorder");
+    assert!(status.is_recording());
+    assert_eq!(pending.opens.load(Ordering::SeqCst), 2);
+    rec.stop().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while rec.shutdown_status().outstanding != 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the retried capture did not finish");
 }
