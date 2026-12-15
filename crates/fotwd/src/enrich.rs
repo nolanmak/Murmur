@@ -232,6 +232,12 @@ pub fn enriching_since(meeting_id: &str) -> Option<i64> {
     IN_FLIGHT.lock().ok()?.get(meeting_id).copied()
 }
 
+/// Whether any enrichment pass is running in this process.
+#[must_use]
+pub fn any_in_flight() -> bool {
+    IN_FLIGHT.lock().is_ok_and(|map| !map.is_empty())
+}
+
 /// Enrich against an open library and credential store.
 pub async fn enrich_meeting_with(
     db: &mut Db,
@@ -300,6 +306,9 @@ pub async fn enrich_meeting_with(
         || current.starts_with(FALLBACK_PREFIX)
         || current == receipt.minted_title;
 
+    let local_only = crate::engine::SummarizeSettings::read(db).policy
+        == Some(fotw_web::SummaryPolicy::LocalOnly);
+
     // The summary, when there is anything to summarise. Its markdown is
     // versioned and append-only (§8.9); the action items ride inside it,
     // extracted and evidence-validated by the pipeline's Call B.
@@ -310,8 +319,14 @@ pub async fn enrich_meeting_with(
     if !segments.is_empty() {
         let (status, detail) = match resolve_engine_detailed(store, db) {
             EngineResolution::NoneConfigured => {
-                report.problems.push(NO_ENGINE.to_owned());
-                ("no_engine", None)
+                if local_only {
+                    let message = crate::engine::LOCAL_SETUP_REQUIRED.to_owned();
+                    report.problems.push(message.clone());
+                    ("no_engine", Some(message))
+                } else {
+                    report.problems.push(NO_ENGINE.to_owned());
+                    ("no_engine", None)
+                }
             }
             EngineResolution::Unresolvable { configured } => {
                 report.problems.push(unresolvable(&configured));
@@ -381,7 +396,7 @@ pub async fn enrich_meeting_with(
     // all, an engine that would not resolve here, an engine that ran and
     // answered with something that is not a title.
     if report.title.is_none() {
-        if replaceable {
+        if replaceable && !(local_only && !current.is_empty() && current == previous_title) {
             if let (Some(fallback), Some(version)) =
                 (fallback_title(&segments), fallback_version.as_ref())
             {
@@ -715,7 +730,7 @@ fn count_awaiting(db: &mut Db) -> usize {
 ///
 /// A settings row on the same precedent as [`RECEIPTS_KEY`]: bookkeeping about
 /// the library rather than a property of anything in it, and no migration.
-pub const LEGACY_SWEEP_KEY: &str = "legacy_title_sweep";
+pub use fotw_store::LEGACY_SWEEP_KEY;
 
 /// How many meetings one page of the sweep reads.
 ///
@@ -854,15 +869,10 @@ pub fn adopt_legacy_titles(db: &mut Db) -> LegacyTitles {
     found
 }
 
-/// [`adopt_legacy_titles`], the first time a library ever asks — `None` after.
+/// Run [`adopt_legacy_titles`] when the library has no valid sweep marker.
 ///
-/// Once per library rather than once per daemon start, because the answer
-/// cannot change on its own: every meeting recorded since #76 is stamped at the
-/// *start* of its enrichment, so a receiptless meeting is by construction one
-/// from before that, and the population only shrinks. Re-reading every
-/// transcript in the library every hour to re-learn that is a cost with no
-/// upside — and the meetings it would keep re-examining are precisely the
-/// renames, which are the ones it must never touch.
+/// Import clears the marker when it adds meeting data. A later sweep can then
+/// check imported transcripts for titles minted by older builds.
 ///
 /// A sweep that hit a library error is not marked done: it retries.
 pub fn adopt_legacy_titles_once(db: &mut Db) -> Option<LegacyTitles> {
@@ -911,7 +921,14 @@ pub async fn retitle_meetings(db: &mut Db, store: &dyn KeyStore, ids: &[String])
         return problems;
     }
     let Some(engine) = resolve_engine(store, db) else {
-        problems.push(NO_ENGINE.to_owned());
+        let reason = if crate::engine::SummarizeSettings::read(db).policy
+            == Some(fotw_web::SummaryPolicy::LocalOnly)
+        {
+            crate::engine::LOCAL_SETUP_REQUIRED
+        } else {
+            NO_ENGINE
+        };
+        problems.push(reason.to_owned());
         return problems;
     };
     for meeting_id in ids {

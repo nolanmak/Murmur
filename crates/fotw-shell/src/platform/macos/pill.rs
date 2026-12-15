@@ -312,14 +312,15 @@ impl Pill {
     ///
     /// `None` means the core says there is nothing to indicate, and is the
     /// **only** path that takes the panel off screen (CON-02).
-    pub(crate) fn render(&mut self, view: Option<&PillView>, mtm: MainThreadMarker) {
+    /// Returns whether the panel moved during this frame.
+    pub(crate) fn render(&mut self, view: Option<&PillView>, mtm: MainThreadMarker) -> bool {
         let Some(view) = view else {
             if self.on_screen {
                 self.panel.orderOut(None);
                 self.on_screen = false;
                 self.last = None;
             }
-            return;
+            return false;
         };
 
         if self.last.as_ref() != Some(view) {
@@ -327,8 +328,17 @@ impl Pill {
             self.last = Some(view.clone());
         }
 
-        if !self.on_screen {
-            self.reposition(mtm);
+        let screens = NSScreen::screens(mtm);
+        let moved = placement(
+            self.on_screen.then(|| self.panel.frame()),
+            screens.iter().map(|screen| screen.visibleFrame()),
+            NSScreen::mainScreen(mtm).map(|screen| screen.visibleFrame()),
+        )
+        .is_some_and(|frame| {
+            self.panel.setFrame_display(frame, true);
+            true
+        });
+        if !self.on_screen || (moved && !self.panel.isVisible()) {
             // Not `makeKeyAndOrderFront:`. `orderFrontRegardless` shows the
             // panel without activating this application, which is the whole
             // reason for the non-activating mask.
@@ -336,6 +346,7 @@ impl Pill {
             self.on_screen = true;
         }
         self.panel.displayIfNeeded();
+        moved
     }
 
     pub(crate) fn visible_on_screen(&self, mtm: MainThreadMarker) -> bool {
@@ -343,14 +354,23 @@ impl Pill {
             return false;
         }
         let frame = self.panel.frame();
-        NSScreen::screens(mtm).iter().any(|screen| {
-            let visible = screen.visibleFrame();
-            frame.origin.x >= visible.origin.x - 1.0
-                && frame.origin.y >= visible.origin.y - 1.0
-                && frame.origin.x + frame.size.width <= visible.origin.x + visible.size.width + 1.0
-                && frame.origin.y + frame.size.height
-                    <= visible.origin.y + visible.size.height + 1.0
-        })
+        NSScreen::screens(mtm)
+            .iter()
+            .any(|screen| contains_frame(screen.visibleFrame(), frame))
+    }
+
+    /// Move the owned fixture outside the desktop, as can happen when a
+    /// display disappears or its usable bounds change during recording.
+    pub(crate) fn displace_for_probe(&self, mtm: MainThreadMarker) {
+        let right_edge = NSScreen::screens(mtm)
+            .iter()
+            .map(|screen| {
+                let frame = screen.frame();
+                frame.origin.x + frame.size.width
+            })
+            .fold(0.0, f64::max);
+        self.panel
+            .setFrameOrigin(NSPoint::new(right_edge + BOTTOM_MARGIN, 0.0));
     }
 
     /// Capture only this owned view; never use a screen/window capture API.
@@ -439,17 +459,28 @@ impl Pill {
         self.panel
             .setAccessibilityLabel(Some(&NSString::from_str(&view.accessibility_label())));
     }
+}
 
-    fn reposition(&self, mtm: MainThreadMarker) {
-        let Some(screen) = NSScreen::mainScreen(mtm) else {
-            return;
-        };
-        let visible = screen.visibleFrame();
-        let x = visible.origin.x + (visible.size.width - PILL_SIZE.width) / 2.0;
-        let y = visible.origin.y + BOTTOM_MARGIN;
-        self.panel
-            .setFrame_display(NSRect::new(NSPoint::new(x, y), PILL_SIZE), true);
+fn contains_frame(visible: NSRect, frame: NSRect) -> bool {
+    frame.origin.x >= visible.origin.x - 1.0
+        && frame.origin.y >= visible.origin.y - 1.0
+        && frame.origin.x + frame.size.width <= visible.origin.x + visible.size.width + 1.0
+        && frame.origin.y + frame.size.height <= visible.origin.y + visible.size.height + 1.0
+}
+
+fn placement(
+    current: Option<NSRect>,
+    mut screens: impl Iterator<Item = NSRect>,
+    preferred: Option<NSRect>,
+) -> Option<NSRect> {
+    if current.is_some_and(|frame| screens.any(|visible| contains_frame(visible, frame))) {
+        return None;
     }
+    let visible = preferred?;
+    let x = visible.origin.x + (visible.size.width - PILL_SIZE.width) / 2.0;
+    let y = visible.origin.y + BOTTOM_MARGIN;
+    let frame = NSRect::new(NSPoint::new(x, y), PILL_SIZE);
+    contains_frame(visible, frame).then_some(frame)
 }
 
 fn label(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
@@ -482,11 +513,27 @@ fn tone_color(tone: Tone) -> Retained<NSColor> {
 /// "on top" and the difference only shows up in a full-screen space.
 #[cfg(test)]
 mod tests {
-    use super::{PILL_BEHAVIOR, PILL_LEVEL, PILL_SHARING, PILL_STYLE};
+    use super::{
+        BOTTOM_MARGIN, PILL_BEHAVIOR, PILL_LEVEL, PILL_SHARING, PILL_SIZE, PILL_STYLE, placement,
+    };
     use objc2_app_kit::{
         NSFloatingWindowLevel, NSStatusWindowLevel, NSWindowCollectionBehavior,
         NSWindowSharingType, NSWindowStyleMask,
     };
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+    #[test]
+    fn placement_recovers_after_display_removal_but_preserves_a_visible_frame() {
+        let remaining = NSRect::new(NSPoint::new(-1280.0, 40.0), NSSize::new(1280.0, 680.0));
+        let displaced = NSRect::new(NSPoint::new(500.0, 80.0), PILL_SIZE);
+        let recovered = placement(Some(displaced), [remaining].into_iter(), Some(remaining))
+            .expect("move the indicator onto the remaining display");
+        assert!(recovered.origin.x < 0.0);
+        assert!((recovered.origin.y - remaining.origin.y - BOTTOM_MARGIN).abs() < f64::EPSILON);
+        assert_eq!(recovered.size, PILL_SIZE);
+        assert!(placement(Some(recovered), [remaining].into_iter(), Some(remaining)).is_none());
+        assert!(placement(Some(displaced), std::iter::empty(), None).is_none());
+    }
 
     #[test]
     fn the_style_mask_carries_the_non_activating_bit() {

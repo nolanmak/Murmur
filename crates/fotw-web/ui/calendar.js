@@ -60,7 +60,7 @@ globalThis.FOTWCalendar = {
     namesCard.appendChild(make('p', 'When a recording matches an event, misheard names are corrected to the invite’s spelling in the summary and shared documents (Rafael → Rafiya). The stored transcript is never rewritten.', '', 'cal-sub'));
     const inviteLabel = namesCard.appendChild(make('label', '', '', 'cal-ack'));
     const invite = inviteLabel.appendChild(make('input', '', 'calendar-invitee-names')); invite.type = 'checkbox';
-    inviteLabel.appendChild(make('span', ' Also give invitee names to the summary engine as spellings. Names only, never email addresses.'));
+    inviteLabel.appendChild(make('span', ' Send attendee names to the summary engine for spelling. A cloud engine receives other people’s names.'));
     const nameActions = namesCard.appendChild(make('div', '', '', 'cal-actions'));
     const saveOff = nameActions.appendChild(button('Save Off', 'calendar-invitee-save-off', 'cal-ghost'));
     saveOff.setAttribute('aria-label', 'Save invitee-name sharing as Off');
@@ -152,7 +152,7 @@ globalThis.FOTWCalendar = {
         paint(doc);
       } catch (_) {
         busy = false; enable();
-        message.textContent = 'Could not reach FlyOnTheWall. Try again.';
+        message.textContent = 'Could not reach Murmur. Try again.';
         // A dropped refresh must not end the wait for a sign-in.
         schedule();
       }

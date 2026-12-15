@@ -142,6 +142,9 @@ pub async fn recording_transcript(State(state): State<AppState>, uri: Uri) -> Re
     let Some(id) = uri.query().and_then(|q| query_param(q, "session_id")) else {
         return not_found();
     };
+    if state.hub().is_discarded(&id) {
+        return not_found();
+    }
     let snapshot = state.hub().snapshot(&id);
     // Before first speech there is nothing to cache. An evicted, finished
     // session is different: a successful empty replay would conceal a gap.
@@ -180,7 +183,7 @@ pub async fn recording_start(State(state): State<AppState>, uri: Uri) -> Respons
     // delta stream of the meeting being started, which is the one thing the
     // user is watching at that moment.
     let result = tokio::task::spawn_blocking(move || {
-        let outcome = recorder.start();
+        let outcome = recorder.start_with_acknowledgement();
         (outcome, recorder.status())
     })
     .await;
@@ -196,6 +199,33 @@ pub async fn recording_start(State(state): State<AppState>, uri: Uri) -> Respons
         Err(RecorderError::AlreadyRecording) => Some("already_recording".to_owned()),
         Err(e) => Some(e.to_string()),
     };
+    json(&state, &RecordingResponse { status, error })
+}
+
+/// `POST /api/recording/object?session_id=…`
+pub async fn recording_object(State(state): State<AppState>, uri: Uri) -> Response {
+    let Some(recorder) = state.recorder() else {
+        return not_found();
+    };
+    let Some(id) = uri
+        .query()
+        .and_then(|query| query_param(query, "session_id"))
+    else {
+        return not_found();
+    };
+    let hub = state.hub().clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let outcome = recorder.object(&id);
+        if outcome.is_ok() {
+            hub.discard(&id);
+        }
+        (outcome, recorder.status())
+    })
+    .await;
+    let Ok((outcome, status)) = result else {
+        return server_error();
+    };
+    let error = outcome.err().map(|error| error.to_string());
     json(&state, &RecordingResponse { status, error })
 }
 

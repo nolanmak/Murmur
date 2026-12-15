@@ -103,7 +103,7 @@ const SEALED_LEN: usize = 48;
 const INTEGRITY_LEN: usize = 8;
 
 /// What the file says about itself, for whoever finds it in a backup.
-const NOTE: &str = "This is NOT your Recovery Key. It holds the FlyOnTheWall database \
+const NOTE: &str = "This is NOT your Recovery Key. It holds the Murmur database \
                     master key sealed with Argon2id + XChaCha20-Poly1305, and cannot open \
                     anything on its own -- you need the Recovery Key you wrote down at \
                     first run. Keep this file with db.sqlite3; losing both is permanent \
@@ -303,11 +303,11 @@ impl WrappedMasterKey {
         };
 
         let version: u32 = number(text, "fotw_recovery")
-            .ok_or_else(|| bad("not a FlyOnTheWall recovery file".to_owned()))?;
+            .ok_or_else(|| bad("not a Murmur recovery file".to_owned()))?;
         if version != FORMAT_VERSION {
             return Err(bad(format!(
                 "it is format version {version} and this build understands {FORMAT_VERSION}; \
-                 upgrade FlyOnTheWall rather than editing the file"
+                 upgrade Murmur rather than editing the file"
             )));
         }
 

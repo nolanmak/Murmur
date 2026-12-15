@@ -3,8 +3,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Report a security vulnerability
-    url: https://github.com/nolanmak/FlyOnTheWall/security/advisories/new
+    url: https://github.com/nolanmak/Murmur/security/advisories/new
     about: Report privately through GitHub. Never open a public issue for a vulnerability.
   - name: Security policy
-    url: https://github.com/nolanmak/FlyOnTheWall/blob/main/SECURITY.md
+    url: https://github.com/nolanmak/Murmur/blob/main/SECURITY.md
     about: What is in scope, what is a known limitation, and what to expect after reporting.

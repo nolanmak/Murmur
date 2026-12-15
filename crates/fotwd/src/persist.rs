@@ -78,6 +78,11 @@ pub fn persist_live_session(
             .ok_or_else(|| {
                 fotw_store::StoreError::InvalidArgument("capture has no session identity".into())
             })?;
+        if db.session_note_meeting(session)?.is_some() {
+            return Err(fotw_store::StoreError::InvalidArgument(
+                "capture already has a saved meeting; session files retained".into(),
+            ));
+        }
         if !has_session_notes(db, session)? {
             // Keep the WAL, including any gap padding. Recovery can still
             // attach a draft saved by a notes request already in flight.
@@ -95,6 +100,35 @@ pub fn persist_live_session(
     persist_session_linked(db, outcome, fallback_title, link().as_ref()).map(Some)
 }
 
+/// Save a live capture with its local calendar review and an untitled-call
+/// placeholder when no event matches.
+pub fn persist_capture_for_review(
+    db: &mut Db,
+    outcome: &SessionOutcome,
+    foreground_url: Option<&str>,
+) -> StoreResult<Option<String>> {
+    let started = i64::try_from(outcome.started_at_ms).unwrap_or_else(|_| fotw_store::now_ms());
+    let title = crate::calendar::untitled_call(started);
+    let root = outcome.dir.parent().unwrap_or(&outcome.dir);
+    let mut review = crate::calendar::CaptureReview::default();
+    let saved = persist_live_session(db, outcome, &title, || {
+        review =
+            crate::recording::calendar_review(root, outcome, foreground_url).unwrap_or_default();
+        review.selected.map(|index| review.links[index].clone())
+    })?;
+    if let Some(id) = saved.as_deref()
+        && let Err(error) = serde_json::to_string(&review)
+            .map_err(|e| e.to_string())
+            .and_then(|json| {
+                db.put_setting(&crate::calendar::review_key(id), &json)
+                    .map_err(|e| e.to_string())
+            })
+    {
+        crate::diag!("  ! could not save calendar review: {error}");
+    }
+    Ok(saved)
+}
+
 pub(crate) fn has_session_notes(db: &mut Db, session: &str) -> StoreResult<bool> {
     Ok(db
         .session_note(session)?
@@ -109,7 +143,20 @@ fn persist_linked_meeting(
     live: bool,
 ) -> StoreResult<String> {
     let title = link.map_or(fallback_title, |l| l.title.as_str());
-    let linked = |meeting: &mut NewMeeting| {
+    let preflight = crate::disclosure::Preflight::read(&outcome.dir)?;
+    let populate_metadata = |meeting: &mut NewMeeting| {
+        if let Some(preflight) = &preflight {
+            preflight.apply(meeting);
+        }
+        if let Some(warnings) = &outcome.capture_warnings {
+            let status = if warnings.is_empty() {
+                "ok"
+            } else {
+                "degraded"
+            };
+            meeting.capture_status = Some(status.into());
+            meeting.capture_detail = (!warnings.is_empty()).then(|| warnings.join("\n"));
+        }
         if let Some(l) = link {
             meeting.calendar_uid = Some(l.uid.clone());
             meeting.calendar_source = Some(l.source.clone());
@@ -148,10 +195,10 @@ fn persist_linked_meeting(
             })?;
         let mut meeting = NewMeeting::new(device_id(), timezone());
         meeting.title = title.into();
-        linked(&mut meeting);
         meeting.started_at_ms = i64::try_from(outcome.started_at_ms).map_err(|_| {
             fotw_store::StoreError::InvalidArgument("capture clock exceeds storage range".into())
         })?;
+        populate_metadata(&mut meeting);
         let id = if live {
             db.finalize_new_speech_capture(session, meeting, ended, &prepared.sources)?
         } else {
@@ -209,12 +256,12 @@ fn persist_linked_meeting(
         };
     let mut m = NewMeeting::new(device_id(), timezone());
     m.title = title.to_owned();
-    linked(&mut m);
     // The real capture start, not now: they differ by the length of the
     // meeting, and using now would make every recording show zero duration.
     if outcome.started_at_ms > 0 || capture_end.is_some() {
         m.started_at_ms = outcome.started_at_ms as i64;
     }
+    populate_metadata(&mut m);
     // A real capture has a stable WAL identity and frozen end. Commit its
     // meeting, transcript and note alias together so retry cannot split them.
     if let Some(ended) = capture_end {
@@ -354,6 +401,9 @@ pub(crate) fn persist_interrupted(
     let mut meeting = fotw_store::NewMeeting::new(device_id(), timezone());
     meeting.title = "Interrupted recording".into();
     meeting.started_at_ms = integer(started)?;
+    if let Some(preflight) = crate::disclosure::Preflight::read(dir)? {
+        preflight.apply(&mut meeting);
+    }
     let id = db.retain_interrupted_capture(
         session,
         meeting,
@@ -620,6 +670,7 @@ fn outcome_shallow(o: &SessionOutcome) -> SessionOutcome {
         system_samples: o.system_samples,
         mic_samples: o.mic_samples,
         stt_errors: o.stt_errors.clone(),
+        capture_warnings: o.capture_warnings.clone(),
         system_buffers: o.system_buffers,
         mic_buffers: o.mic_buffers,
         system_dropped_samples: o.system_dropped_samples,
@@ -694,6 +745,26 @@ mod tests {
     use crate::session::LegBuffers;
     use fotw_store::DbKey;
 
+    #[test]
+    fn interrupted_capture_keeps_its_preflight_and_original_retention_deadline() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("interrupted");
+        std::fs::create_dir(&dir).unwrap();
+        crate::disclosure::Preflight {
+            acknowledged_at_ms: Some(900),
+            meeting_days: Some(7),
+        }
+        .write(&dir)
+        .unwrap();
+        let mut db = Db::open_in_memory(&DbKey::from_bytes([7; 32])).unwrap();
+        let id = persist_interrupted(&mut db, &dir, 1000, 300).unwrap();
+        assert_eq!(persist_interrupted(&mut db, &dir, 1000, 300).unwrap(), id);
+        let doc = db.export_meeting(&id).unwrap();
+        assert_eq!(doc.disclosures.len(), 1);
+        assert_eq!(doc.disclosures[0].disclosed_at_ms, 900);
+        assert_eq!(doc.meeting.delete_after_ms, Some(1000 + 7 * 86_400_000));
+    }
+
     /// The premise the `meeting_ready` announcement rests on (#78).
     ///
     /// The daemon announces `persisted` the instant [`persist_session`]
@@ -733,6 +804,7 @@ mod tests {
             mic_buffers: None,
             system_dropped_samples: 0,
             mic_dropped_samples: 0,
+            capture_warnings: None,
             segments: Vec::new(),
             capture_lease: Default::default(),
         };
