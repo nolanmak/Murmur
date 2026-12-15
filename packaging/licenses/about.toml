@@ -3,7 +3,7 @@
 # points it at crates/fotwd/Cargo.toml, keeps it offline and fails on any
 # warning.
 #
-# Scope is what FlyOnTheWall.app ships, which is the fotwd binary. Build and
+# Scope is what Murmur.app ships, which is the fotwd binary. Build and
 # dev dependencies run on the build machine and are not linked into it.
 # cargo-about resolves features for fotwd alone, so its crate list matches
 # `cargo tree -p fotwd -e normal --target <triple>`. A walk over the raw

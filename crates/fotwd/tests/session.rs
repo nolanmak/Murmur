@@ -1,6 +1,6 @@
 //! The composition root, exercised end to end with no device and no network.
 //!
-//! `FileAudioSource` stands in for the tap, so this is the same code path a
+//! Fixture sources stand in for the taps, so this is the same code path a
 //! real meeting takes — ring, pump, resampler, WAL — minus Core Audio. It is
 //! what makes the integration testable on a Linux CI runner.
 
@@ -245,6 +245,17 @@ async fn a_dead_mic_is_reported_separately_from_a_working_system_leg() {
         "a dead mic is a degraded meeting and someone should know: {:?}",
         outcome.stt_errors
     );
+    let mut db =
+        fotw_store::Db::open_in_memory(&fotw_store::DbKey::from_bytes([0xab; 32])).unwrap();
+    let meeting = fotwd::persist::persist_live_session(&mut db, &outcome, "Dead mic", || None)
+        .unwrap()
+        .unwrap();
+    let row = db.meetings().get(&meeting).unwrap();
+    assert_eq!(row.capture_status.as_deref(), Some("degraded"));
+    let detail = row.capture_detail.unwrap();
+    assert!(detail.contains("capture (mic):"));
+    assert!(detail.contains("digitally silent"));
+    assert!(!detail.contains("capture (system):"));
 }
 
 /// The other direction: a note to self, with nothing playing.
@@ -381,13 +392,22 @@ fn mono_tone(seconds: f32) -> WavData {
     WavData { format, samples }
 }
 
-/// Delivers a complete fixture into the session ring before capture can stop.
-struct FixedTap {
+/// Deliver a short fixture during start, before the session's stop timer runs.
+struct FixedBufferTap {
     id: TapId,
     data: WavData,
 }
 
-impl AudioTap for FixedTap {
+impl FixedBufferTap {
+    fn boxed(data: WavData) -> Box<dyn AudioTap> {
+        Box::new(Self {
+            id: TapId::system_default(),
+            data,
+        })
+    }
+}
+
+impl AudioTap for FixedBufferTap {
     fn id(&self) -> &TapId {
         &self.id
     }
@@ -406,7 +426,7 @@ impl AudioTap for FixedTap {
     ) -> Result<StreamFormat, fotw_audio::TapError> {
         sink.on_frames(
             &self.data.samples,
-            fotw_audio::CaptureTimestamp::new(0, 0),
+            fotw_audio::CaptureTimestamp::new(0, fotw_audio::clock::host_ns()),
             fotw_audio::FrameFlags::empty(),
         );
         Ok(self.format())
@@ -424,20 +444,16 @@ async fn each_leg_records_its_own_format_so_a_mono_mic_is_not_read_as_stereo() {
     // half its real length at 2× speed. The manifest has to carry what each
     // tap actually reported.
     let root = tmpdir("legformats");
-    // Both fixtures fit in their rings, so startup order and scheduler delays
-    // cannot change how many frames arrive on either leg.
+    let system = tone(0.01);
+    let mic = mono_tone(0.01);
+    let frames = system.frames() as u64;
+    assert_eq!(mic.frames() as u64, frames);
     let outcome = session::run(
         &root,
-        Box::new(FixedTap {
-            id: TapId::system_default(),
-            data: tone(0.01),
-        }),
-        Some(Box::new(FixedTap {
-            id: TapId::mic("fixture"),
-            data: mono_tone(0.01),
-        })),
+        FixedBufferTap::boxed(system),
+        Some(FixedBufferTap::boxed(mic)),
         Transcription::Disabled,
-        Duration::ZERO,
+        Duration::from_millis(200),
     )
     .await
     .unwrap();
@@ -449,10 +465,9 @@ async fn each_leg_records_its_own_format_so_a_mono_mic_is_not_read_as_stereo() {
     );
     assert_eq!(state.manifest.mic_format, Some(TrackFormat::new(48_000, 1)));
 
-    // Both fixtures contain 10 ms at 48 kHz. Reading the mic as stereo
-    // would report 240 frames instead of 480.
-    assert_eq!(state.system_frames, 480, "stereo system frames");
-    assert_eq!(state.mic_frames, 480, "mono mic frames");
+    // Both fixtures have the same duration when read at their own frame size.
+    assert_eq!(state.system_frames, frames);
+    assert_eq!(state.mic_frames, frames);
 }
 
 /// A tap that opens with one callback too large for the session's ring, then
@@ -593,7 +608,17 @@ async fn ring_loss_is_reported_on_the_leg_that_lost_it() {
                 "{case}: expected an entry starting {prefix:?}, got {entry:?}"
             );
         }
+        let capture_warnings = outcome.capture_warnings.as_ref().unwrap();
+        assert_eq!(
+            capture_warnings
+                .iter()
+                .filter(|entry| entry.contains("dropped at a full ring"))
+                .collect::<Vec<_>>(),
+            losses,
+            "{case}: the saved report carries the same per-leg losses"
+        );
         if case == "neither" {
+            assert!(capture_warnings.is_empty());
             assert!(
                 outcome.stt_errors.is_empty(),
                 "a healthy recording reports no degradation: {:?}",

@@ -26,12 +26,14 @@ import argparse
 from array import array
 import hashlib
 import json
+import re
 from pathlib import Path
 import sys
 import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ami_reference  # noqa: E402
+from speech_eval import NUMBER, occurrences, tokenize  # noqa: E402
 
 RATE = 16_000
 CHUNK = RATE * 10
@@ -39,6 +41,9 @@ MIRROR = "https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorpus/{m}/audio/{m
 ANNOTATIONS_URL = "https://groups.inf.ed.ac.uk/ami/AMICorpusAnnotations/ami_public_manual_1.6.2.zip"
 # Mic headsets match the #118 run's "mic" tracks.
 DEFAULT_MEETINGS = (("ES2004c", 2), ("IS1009c", 1), ("TS3003c", 1))
+QUALITY_DURATIONS = (5, 10, 30, 120, 5, 10, 30, 120, 5, 10)
+QUALITY_RECIPE = "ami-paired-quality-v1"
+QUALITY_TERMS = ("Bluetooth", "infrared", "LCD", "LED", "remote control", "speech recognition")
 MIX_RECIPE = ("system = clip_int16(floor((sum of the three non-mic headsets) / 2)); "
               "mic = mic headset unchanged; mono PCM16 16 kHz in and out, no resampling")
 
@@ -161,7 +166,92 @@ def output_entry(root, mic, system, reference, doc):
             "system_speakers": doc["system_speakers"], "speaker_segment_source": doc["speaker_segment_source"]}
 
 
-def build(audio_dir, annotations, output, meetings=DEFAULT_MEETINGS, window=(120, 720), timing_s=3600):
+def quality_fixtures(output, meeting_id, sources, words, provenance, durations=QUALITY_DURATIONS):
+    """Emit channel diagnostics, disjoint speech clips, and separate controls."""
+    tracks = ("mic", "system")
+    channel_words = {track: [w for w in words if w["channel"] == track] for track in tracks}
+
+    def fixture(name, path, selected, source_track, kind, track, tags, recipe):
+        text = " ".join(w["text"] for w in selected)
+        tokens = tokenize(text)
+        terms = [term for term in QUALITY_TERMS if occurrences(tokens, tokenize(term))]
+        if terms:
+            tags.append("technical")
+        if any(re.fullmatch(NUMBER, token) for token in tokens):
+            tags.append("numbers")
+        return {"id": f"{meeting_id}-{name}", "audio": path.relative_to(output).as_posix(),
+                "sha256": sha256(path), "reference": text, "terms": terms, "kind": kind,
+                "track": track, "tags": tags, "license": "CC-BY-4.0",
+                "source_url": provenance[source_track], "source_revision": f"{QUALITY_RECIPE}; {recipe}"}
+
+    latest_end = dict.fromkeys(tracks, float("-inf"))
+    overlap = False
+    for word in words:
+        channel = word["channel"]
+        other = "mic" if channel == "system" else "system"
+        if latest_end[other] > word["start_ms"]:
+            overlap = True
+            break
+        latest_end[channel] = max(latest_end[channel], word["end_ms"])
+
+    fixtures = []
+    frame_counts = []
+    for track in tracks:
+        with open_source(sources[track]) as wav:
+            frame_counts.append(wav.getnframes())
+        destination = output / f"{meeting_id}-{track}.wav"
+        copy_frames([(sources[track], 0, frame_counts[-1])], destination)
+        tags = ["ami", "meeting", "channel-reference", track]
+        if overlap:
+            tags.append("overlap")
+        fixtures.append(dict(fixture(track, destination, channel_words[track], track, "human",
+                                     track, tags, "manual v1.6.2, channel reference"),
+                             meeting_id=meeting_id))
+
+    start = 0
+    for index, duration in enumerate(durations, 1):
+        while (start + duration) * RATE <= min(frame_counts):
+            end = start + duration
+            by_track = {track: [w for w in channel_words[track]
+                                if 2000 * start <= w["start_ms"] + w["end_ms"] < 2000 * end]
+                        for track in tracks}
+            track = max(tracks, key=lambda t: len(by_track[t]))
+            selected = by_track[track]
+            if tokenize(" ".join(w["text"] for w in selected)):
+                break
+            start += 1
+        else:
+            raise ValueError(f"{meeting_id}: insufficient spoken windows for {QUALITY_RECIPE}")
+        name = f"clip-{index:02d}"
+        path = output / f"{meeting_id}-{name}.wav"
+        copy_frames([(sources[track], start * RATE, duration * RATE)], path)
+        recipe = f"manual v1.6.2; {track} crop-offset {start}-{end}s"
+        fixtures.append(fixture(name, path, selected, track, "human", "utterance",
+                                ["ami", "utterance", track], recipe))
+        start = end
+
+    # The last speech clip has a matched, deterministic synthetic-noise control.
+    with open_source(path) as wav:
+        pcm = samples(wav.readframes(wav.getnframes()))
+    noise = hashlib.shake_256(f"{QUALITY_RECIPE}/{meeting_id}".encode()).digest(len(pcm))
+    noisy = array("h", (max(-32768, min(32767, sample + (byte - 128) * 16))
+                        for sample, byte in zip(pcm, noise)))
+    noisy_path = output / f"{meeting_id}-noise.wav"
+    with writer(noisy_path) as wav:
+        wav.writeframes(to_bytes(noisy))
+    fixtures.append(fixture("noise", noisy_path, selected, track, "synthetic", "utterance",
+                            ["ami", "utterance", "noise"], recipe + "; synthetic noise"))
+
+    silence_path = output / f"{meeting_id}-silence.wav"
+    with writer(silence_path) as wav:
+        wav.writeframes(bytes(10 * RATE * 2))
+    fixtures.append(fixture("silence", silence_path, [], track, "silence", "utterance",
+                            ["silence"], "generated 10s digital silence"))
+    return fixtures
+
+
+def build(audio_dir, annotations, output, meetings=DEFAULT_MEETINGS, window=(120, 720), timing_s=3600,
+          quality_corpus=False):
     output = Path(output)
     full_dir, crop_dir, timing_dir = output / "full", output / "cropped", output / "timing-60min"
     for d in (full_dir, crop_dir, timing_dir):
@@ -177,6 +267,10 @@ def build(audio_dir, annotations, output, meetings=DEFAULT_MEETINGS, window=(120
         "window_s": list(window), "sources": [], "full": [], "cropped": [], "timing": None,
     }
     fixtures, full_docs, full_audio = [], [], []
+    quality = []
+    if quality_corpus:
+        quality_dir = output / QUALITY_RECIPE
+        quality_dir.mkdir()
     for meeting, mic_channel in meetings:
         channels = sorted(ami_reference.channel_agents(annotations, meeting))
         mic, system, sources, stats = build_full(audio_dir, full_dir, meeting, mic_channel, channels)
@@ -201,6 +295,12 @@ def build(audio_dir, annotations, output, meetings=DEFAULT_MEETINGS, window=(120
         write_json(crop_ref, crop_doc)
         entry = output_entry(output, crop_mic, crop_system, crop_ref, crop_doc)
         manifest["cropped"].append(entry)
+        if quality_corpus:
+            provenance = {"mic": MIRROR.format(m=meeting, h=mic_channel),
+                          "system": f"https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorpus/{meeting}/audio/"}
+            quality += quality_fixtures(quality_dir, crop_doc["meeting_id"],
+                                        {"mic": crop_mic, "system": crop_system},
+                                        crop_doc["words"], provenance)
         for track, path in (("mic", crop_mic), ("system", crop_system)):
             others = [s["headset"] for s in sources if s["track"] == "system"]
             heads = str(mic_channel) if track == "mic" else "+".join(map(str, others))
@@ -233,6 +333,11 @@ def build(audio_dir, annotations, output, meetings=DEFAULT_MEETINGS, window=(120
     write_json(timing_ref, timing_doc)
     manifest["timing"] = output_entry(output, timing_dir / "mic.wav", timing_dir / "system.wav", timing_ref, timing_doc)
     manifest["timing"]["parts"] = timing_doc["meetings"]
+    if quality_corpus:
+        quality_path = quality_dir / "corpus.json"
+        write_json(quality_path, {"schema_version": 1, "fixtures": quality})
+        manifest["quality_corpus"] = {"path": quality_path.relative_to(output).as_posix(),
+                                      "sha256": sha256(quality_path), "recipe": QUALITY_RECIPE}
     write_json(output / "replay-manifest.json", manifest)
     return manifest
 
@@ -247,11 +352,15 @@ def main(argv=None):
     parser.add_argument("--start", type=float, default=120.0)
     parser.add_argument("--end", type=float, default=720.0)
     parser.add_argument("--timing-seconds", type=int, default=3600)
+    parser.add_argument("--quality-corpus", action="store_true",
+                        help="also build the versioned paired quality corpus from the default AMI crops")
     args = parser.parse_args(argv)
+    if args.quality_corpus and (args.meeting or (args.start, args.end) != (120, 720)):
+        parser.error("--quality-corpus requires the default meetings and 120–720 s crops")
     meetings = DEFAULT_MEETINGS if not args.meeting else tuple(
         (m.split(":")[0], int(m.split(":")[1])) for m in args.meeting)
     window = tuple(int(x) if float(x).is_integer() else x for x in (args.start, args.end))
-    manifest = build(args.audio_dir, args.annotations, args.output, meetings, window, args.timing_seconds)
+    manifest = build(args.audio_dir, args.annotations, args.output, meetings, window, args.timing_seconds, quality_corpus=args.quality_corpus)
     summary = {kind: [{"meeting_id": e["meeting_id"], "duration_ms": e["duration_ms"],
                        "reference_words": e["reference_words"]} for e in manifest[kind]] for kind in ("cropped", "full")}
     summary["timing"] = {"duration_ms": manifest["timing"]["duration_ms"],

@@ -7,6 +7,7 @@ use fotw_pipeline::{
         AlignmentEpoch, Config as ReferenceConfig, HostNs, ProcessingFrame, ReferenceBuffer,
         Request,
     },
+    resample::TARGET_RATE,
     ring::CaptureObservation,
 };
 use std::collections::VecDeque;
@@ -14,6 +15,9 @@ use std::collections::VecDeque;
 // Existing owner-side reference wait also bounds capacity deferral, even if
 // capture stops supplying new samples before the waiting-sample cap is reached.
 const MAX_OWNER_WAIT_MS: u64 = 200;
+const MAX_RENDER_CHUNK_SAMPLES: usize = 48000;
+pub(super) const FRAME_SAMPLES: usize = TARGET_RATE as usize / 100;
+const MAX_WAITING_SAMPLES: usize = 40 * FRAME_SAMPLES;
 
 struct Pending {
     start: u64,
@@ -27,11 +31,6 @@ struct NativeMono {
 }
 impl NativeMono {
     fn push(&mut self, start: u64, input: &[f32]) -> Option<(u64, Vec<f32>)> {
-        if input.len() > 48000 || input.iter().any(|s| !s.is_finite()) {
-            self.partial.clear();
-            self.next = None;
-            return None;
-        }
         if self.next.is_some_and(|next| next != start) {
             self.partial.clear();
         }
@@ -69,7 +68,6 @@ pub struct Coordinator {
     mono: NativeMono,
     waiting: VecDeque<Pending>,
     waiting_samples: usize,
-    block_samples: usize,
     now: u64,
     closed: bool,
 }
@@ -111,7 +109,7 @@ impl Coordinator {
     ) -> Result<Self, String> {
         if !(1..=32).contains(&channels.0)
             || !(1..=32).contains(&channels.1)
-            || worker.block_samples < 160
+            || worker.block_samples < FRAME_SAMPLES
         {
             return Err("unsupported capture/processing shape".into());
         }
@@ -143,7 +141,6 @@ impl Coordinator {
             },
             waiting: VecDeque::new(),
             waiting_samples: 0,
-            block_samples: worker.block_samples,
             now: 0,
             closed: false,
         })
@@ -183,12 +180,27 @@ impl Coordinator {
         out: &mut Vec<Output>,
     ) -> Result<(), String> {
         self.advance(now)?;
-        if let Some((start, mono)) = self.mono.push(accepted_start, pcm)
-            && !mono.is_empty()
-            && let Some(native) =
+        if accepted_start.checked_add(pcm.len() as u64).is_none()
+            || pcm.iter().any(|sample| !sample.is_finite())
+        {
+            self.mono.partial.clear();
+            self.mono.next = None;
+            return self.poll(now, out);
+        }
+        // Bound downmix scratch independently of the size of the capture drain.
+        let mut offset = accepted_start;
+        for chunk in pcm.chunks(MAX_RENDER_CHUNK_SAMPLES) {
+            let downmixed = self.mono.push(offset, chunk);
+            offset += chunk.len() as u64;
+            let Some((start, mono)) = downmixed else {
+                continue;
+            };
+            let Some(native) =
                 self.render
                     .native_start(start, mono.len() * self.mono.channels, now)
-        {
+            else {
+                continue;
+            };
             for (i, chunk) in mono.chunks(self.config.render_rate_hz as usize).enumerate() {
                 let start = fotw_pipeline::reference_resample::NativeFrame(
                     native
@@ -236,17 +248,28 @@ impl Coordinator {
         {
             return Err("invalid microphone input".into());
         }
-        for chunk in pcm.chunks(self.block_samples) {
-            if self.waiting_samples + chunk.len() > 6400 {
+        let mut remaining = pcm;
+        while !remaining.is_empty() {
+            if self.waiting_samples == MAX_WAITING_SAMPLES {
                 self.drain(true, out)?;
             }
-            self.waiting.push_back(Pending {
-                start: self.next,
-                samples: chunk.to_vec(),
-                accepted_ms: now / 1_000_000,
-            });
-            self.waiting_samples += chunk.len();
-            self.next += chunk.len() as u64;
+            if self
+                .waiting
+                .back()
+                .is_none_or(|frame| frame.samples.len() == FRAME_SAMPLES)
+            {
+                self.waiting.push_back(Pending {
+                    start: self.next,
+                    samples: Vec::with_capacity(FRAME_SAMPLES),
+                    accepted_ms: now / 1_000_000,
+                });
+            }
+            let frame = self.waiting.back_mut().unwrap();
+            let count = (FRAME_SAMPLES - frame.samples.len()).min(remaining.len());
+            frame.samples.extend_from_slice(&remaining[..count]);
+            remaining = &remaining[count..];
+            self.waiting_samples += count;
+            self.next += count as u64;
             self.poll(now, out)?;
         }
         Ok(())
@@ -366,25 +389,32 @@ impl Coordinator {
     fn drain(&mut self, force: bool, out: &mut Vec<Output>) -> Result<(), String> {
         while let Some(front) = self.waiting.front() {
             let expired = self.now / 1_000_000 - front.accepted_ms >= MAX_OWNER_WAIT_MS;
+            let complete = front.samples.len() == FRAME_SAMPLES;
+            if !complete && !force && !expired {
+                break;
+            }
             let mut reference = vec![0.0; front.samples.len()];
-            let aligned = self
-                .render
-                .estimate(self.now)
-                .zip(self.mic.estimate(self.now))
-                .is_some_and(|(render, mic)| {
-                    self.reference
-                        .fill(
-                            Request {
-                                epoch: AlignmentEpoch(self.epoch),
-                                start: ProcessingFrame(front.start),
-                                now: HostNs(self.now),
-                                render,
-                                mic,
-                            },
-                            &mut reference,
-                        )
-                        .is_ok()
-                });
+            // Only Stop needs reference for a partial window. On timeout,
+            // submit the original without reference so the worker can release it.
+            let aligned = (complete || force)
+                && self
+                    .render
+                    .estimate(self.now)
+                    .zip(self.mic.estimate(self.now))
+                    .is_some_and(|(render, mic)| {
+                        self.reference
+                            .fill(
+                                Request {
+                                    epoch: AlignmentEpoch(self.epoch),
+                                    start: ProcessingFrame(front.start),
+                                    now: HostNs(self.now),
+                                    render,
+                                    mic,
+                                },
+                                &mut reference,
+                            )
+                            .is_ok()
+                    });
             if !aligned && !force && !expired {
                 break;
             }
@@ -799,6 +829,40 @@ mod tests {
         }
     }
     #[test]
+    fn microphone_callback_fragments_are_reblocked_before_alignment() {
+        let (mut worker, reference) = config();
+        worker.block_samples = 320;
+        let mut owner = Coordinator::new(
+            Subtract {
+                render: Vec::new(),
+                calls: Arc::new(AtomicUsize::new(0)),
+            },
+            worker,
+            reference,
+            (1, 1),
+            2192,
+        )
+        .unwrap();
+        let mut output = Vec::new();
+        let now = 1_000_000_000;
+        owner.push_mic(2192, &[0.1; 73], now, &mut output).unwrap();
+        owner.push_mic(2265, &[0.2; 264], now, &mut output).unwrap();
+
+        let frames: Vec<_> = owner
+            .waiting
+            .iter()
+            .map(|frame| frame.samples.len())
+            .collect();
+        assert_eq!(frames, [160, 160, 17]);
+        assert_eq!(owner.waiting[0].samples[..73], [0.1; 73]);
+        assert_eq!(owner.waiting[0].samples[73..], [0.2; 87]);
+
+        finish(&mut owner, now, &mut output);
+        let actual: Vec<_> = output.into_iter().flat_map(|frame| frame.samples).collect();
+        assert_eq!(actual, [[0.1; 73].as_slice(), &[0.2; 264]].concat());
+    }
+
+    #[test]
     fn unavailable_reference_and_a_partial_stop_tail_preserve_exact_originals() {
         let mut owner = owner();
         let mut output = Vec::new();
@@ -857,6 +921,37 @@ mod tests {
         assert_eq!(last.start_sample, 2509);
         assert_eq!(last.epoch, 2);
         assert_eq!(last.samples, [0.23; 19]);
+    }
+
+    #[test]
+    fn large_stereo_render_callback_retains_bounded_reference_history() {
+        let (worker, mut reference) = config();
+        reference.render_rate_hz = 48000;
+        let mut owner = Coordinator::new(
+            Subtract {
+                render: Vec::new(),
+                calls: Arc::new(AtomicUsize::new(0)),
+            },
+            worker,
+            reference,
+            (2, 1),
+            2192,
+        )
+        .unwrap();
+        let mut observation = observation(0);
+        observation.sample_count = 96000;
+        let now = observation.host_ns;
+        let mut output = Vec::new();
+        owner.observe_render(observation, now, &mut output).unwrap();
+
+        let pcm: Vec<_> = [0.125, 0.375].into_iter().cycle().take(96000).collect();
+        owner.append_render(0, &pcm, now, &mut output).unwrap();
+
+        assert_eq!(owner.reference.retained_frames(), reference.capacity_frames);
+        assert_eq!(owner.mono.next, Some(96000));
+        assert!(owner.mono.partial.is_empty());
+        assert!(pcm.chunks_exact(2).all(|frame| frame == [0.125, 0.375]));
+        assert!(output.is_empty());
     }
 
     #[test]

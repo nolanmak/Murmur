@@ -42,6 +42,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -461,9 +462,9 @@ impl Driver {
         }
     }
 
-    async fn pump(
+    async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
         &mut self,
-        socket: Socket,
+        socket: WebSocketStream<S>,
         first_connection: bool,
         commands: &mut mpsc::UnboundedReceiver<Command>,
     ) -> Outcome {
@@ -530,12 +531,10 @@ impl Driver {
             return Outcome::Failed(map_transport_error(&error));
         }
 
-        let mut keepalive = tokio::time::interval(self.config.keepalive);
-        keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // `interval` fires immediately on the first tick; the socket is brand
-        // new, so that one is noise.
-        keepalive.tick().await;
-        let mut last_audio_at = Instant::now();
+        // Schedule from the last audio or KeepAlive write. A periodic check
+        // can miss the first idle tick and leave nearly two cadences of silence.
+        let keepalive = tokio::time::sleep(self.config.keepalive);
+        tokio::pin!(keepalive);
 
         loop {
             tokio::select! {
@@ -549,7 +548,7 @@ impl Driver {
                             {
                                 return Outcome::Failed(map_transport_error(&error));
                             }
-                            last_audio_at = Instant::now();
+                            keepalive.as_mut().reset(tokio::time::Instant::now() + self.config.keepalive);
                         }
                         Some(Command::Flush(ack)) => {
                             let sent = sink.send(Message::text(FINALIZE_FRAME)).await;
@@ -598,14 +597,11 @@ impl Driver {
                         }
                     }
                 }
-                _ = keepalive.tick() => {
-                    // Audio is itself proof of life; a KeepAlive on top of it
-                    // is wasted bandwidth on every second of every meeting.
-                    if last_audio_at.elapsed() >= self.config.keepalive
-                        && let Err(error) = sink.send(Message::text(KEEPALIVE_FRAME)).await
-                    {
+                _ = &mut keepalive => {
+                    if let Err(error) = sink.send(Message::text(KEEPALIVE_FRAME)).await {
                         return Outcome::Failed(map_transport_error(&error));
                     }
+                    keepalive.as_mut().reset(tokio::time::Instant::now() + self.config.keepalive);
                 }
             }
         }
@@ -828,6 +824,109 @@ pub fn map_transport_error(error: &WsError) -> SttError {
             PROVIDER,
             "the transcription socket sent a frame that looked like an attack",
         ),
+    }
+}
+
+#[cfg(test)]
+mod keepalive_tests {
+    use super::*;
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
+    #[tokio::test(start_paused = true)]
+    async fn keepalive_is_suppressed_while_audio_is_flowing() {
+        let config = DeepgramStreamConfig::new(
+            "test-key",
+            DeepgramConfig::new("test-session", crate::Source::Mic),
+        )
+        .with_keepalive(Duration::from_millis(80));
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let mut driver = Driver::new(config, events, Box::new(crate::FixedJitter(0.5)));
+        let (commands, mut receiver) = mpsc::unbounded_channel();
+        let (client, server) = tokio::io::duplex(1024);
+        let client = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        let mut server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+        let task = tokio::spawn(async move { driver.pump(client, true, &mut receiver).await });
+
+        // Keep the same 500 ms burst and 10 ms spacing without depending on
+        // how promptly a loaded CI runner schedules the audio producer.
+        let mut keepalive_count = 0;
+        let mut binary_frames = 0;
+        for _ in 0..50 {
+            assert!(
+                commands
+                    .send(Command::Audio(QueuedPcm {
+                        samples: vec![1],
+                        pending: Arc::new(AtomicUsize::new(1)),
+                    }))
+                    .is_ok()
+            );
+            tokio::time::timeout(Duration::from_secs(1), async {
+                loop {
+                    let frame = server.next().await.unwrap().unwrap();
+                    if frame.is_binary() {
+                        binary_frames += 1;
+                        break;
+                    }
+                    if frame == Message::text(KEEPALIVE_FRAME) {
+                        keepalive_count += 1;
+                    }
+                }
+            })
+            .await
+            .expect("the driver sends the queued audio");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        assert_eq!(
+            keepalive_count, 0,
+            "no KeepAlive should be sent while audio keeps arriving"
+        );
+        assert!(binary_frames > 5);
+
+        drop(commands);
+        assert!(matches!(task.await.unwrap(), Outcome::ClientClosed));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn audio_restarts_the_keepalive_deadline() {
+        let cadence = Duration::from_secs(4);
+        let config = DeepgramStreamConfig::new(
+            "test-key",
+            DeepgramConfig::new("test-session", crate::Source::Mic),
+        )
+        .with_keepalive(cadence);
+        let (events, _receiver) = mpsc::unbounded_channel();
+        let mut driver = Driver::new(config, events, Box::new(crate::FixedJitter(0.5)));
+        let (commands, mut receiver) = mpsc::unbounded_channel();
+        let (client, server) = tokio::io::duplex(1024);
+        let client = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        let mut server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+        let task = tokio::spawn(async move { driver.pump(client, true, &mut receiver).await });
+
+        tokio::time::sleep(cadence / 2).await;
+        assert!(
+            commands
+                .send(Command::Audio(QueuedPcm {
+                    samples: vec![1],
+                    pending: Arc::new(AtomicUsize::new(1)),
+                }))
+                .is_ok()
+        );
+        assert!(server.next().await.unwrap().unwrap().is_binary());
+        let audio_at = tokio::time::Instant::now();
+
+        // The old periodic check skipped its tick at t=4 s and waited
+        // until t=8 s, even though the socket had been idle since t=2 s.
+        let frame = tokio::time::timeout(cadence + Duration::from_secs(1), server.next())
+            .await
+            .expect("a KeepAlive is due one cadence after audio")
+            .unwrap()
+            .unwrap();
+        assert_eq!(frame, Message::text(KEEPALIVE_FRAME));
+        assert!(audio_at.elapsed() >= cadence);
+
+        drop(commands);
+        assert!(matches!(task.await.unwrap(), Outcome::ClientClosed));
     }
 }
 

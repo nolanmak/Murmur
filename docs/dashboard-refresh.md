@@ -1,11 +1,11 @@
 # Dashboard refresh (#123)
 
 The first pass adapts Muesli's sidebar/history rows, restrained adaptive surfaces,
-reading width, and 4-point spacing concepts to the existing FlyOnTheWall web UI.
+reading width, and 4-point spacing concepts to the existing Murmur web UI.
 Reference: https://github.com/Muesli-HQ/muesli (local reference commit
 55c207859bcf6e7c33d99568c4f731662d4c08cd; see its design-system/README.md and MuesliTheme.swift).
 The CSS and DOM changes are written for this repository; no Muesli source,
-icons, logos, statistics, or native components are copied. FlyOnTheWall keeps
+icons, logos, statistics, or native components are copied. Murmur keeps
 its own identity and recording/consent behavior. Green is a local design choice.
 
 The meeting list now exposes the current selection through aria-current,
@@ -22,9 +22,9 @@ notes/dashboard branch. Rendered evidence and remaining checks are below.
 
 Reference files below are under `native/MuesliNative/Sources/MuesliNativeApp/`
 at the pinned revision above. This maps design concepts; CSS values and behavior
-are implemented for FlyOnTheWall's existing DOM and API.
+are implemented for Murmur's existing DOM and API.
 
-| Reference | FlyOnTheWall component | Adaptation |
+| Reference | Murmur component | Adaptation |
 | --- | --- | --- |
 | `MuesliTheme.swift` | `app.css` root tokens, detail headings and reading cards | System fonts, adaptive surfaces, 26px title/15px reading text, 4px spacing increments; local 760px reading width and green accent |
 | `SidebarView.swift`, `DashboardRootView.swift` | `main`, `nav#list` and narrow-layout media query | Distinct sidebar surface and constrained history column; stack history above detail on small screens |

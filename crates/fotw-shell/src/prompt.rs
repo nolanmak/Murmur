@@ -97,6 +97,8 @@ pub struct DetectedMeeting {
     pub evidence: String,
     /// The matched calendar event's title, when there is one.
     pub title: Option<String>,
+    /// Joined conference URL supplied by the detection source, when available.
+    pub conference_url: Option<String>,
     /// The jurisdiction warning to show (CON-05). Empty when the consent
     /// engine had nothing to say.
     pub consent_notice: String,
@@ -118,6 +120,7 @@ impl DetectedMeeting {
             app_name: app_name.into(),
             evidence: evidence.into(),
             title: None,
+            conference_url: None,
             consent_notice: String::new(),
             requires_acknowledgement: false,
         }

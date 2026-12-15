@@ -205,7 +205,7 @@ impl Launch {
             })
             .ok_or_else(|| {
                 "Parakeet Unified runs in the speech helper (fotw-speechd), which this build of \
-                 FlyOnTheWall does not include. Choose a Whisper model in Transcription settings, \
+                 Murmur does not include. Choose a Whisper model in Transcription settings, \
                  or use a build with the helper."
                     .to_owned()
             })

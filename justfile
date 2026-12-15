@@ -1,4 +1,4 @@
-# FlyOnTheWall build + packaging.
+# Murmur build + packaging.
 #
 # Deliberately hand-rolled rather than cargo-bundle / cargo-packager / cargo-dist:
 #   - cargo-dist cannot produce .app bundles at all
@@ -14,11 +14,15 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 bundle_id  := "com.flyonthewall.fotw"
-app_name   := "FlyOnTheWall"
+app_name   := "Murmur"
 build_dir  := "packaging/build"
 app        := build_dir / app_name + ".app"
 dev_cert   := env_var_or_default("FOTW_DEV_CERT_DIR", env_var("HOME") / ".fotw-dev-cert")
-dev_ident  := "FlyOnTheWall Dev"
+# "Murmur Dev" on a new setup; a Mac that already signs with the identity
+# made before the rename, "FlyOnTheWall Dev", keeps it, because a new
+# certificate would make macOS ask for every permission again
+# (scripts/dev-identity.sh). FOTW_DEV_IDENT overrides both.
+dev_ident  := env_var_or_default("FOTW_DEV_IDENT", shell('scripts/dev-identity.sh "$1"', dev_cert))
 # Keep local builds off every core so an interactive machine stays usable.
 jobs       := env_var_or_default("CARGO_BUILD_JOBS", "3")
 # Opt-in: FOTW_SPEECHD=1 builds the FluidAudio speech helper (#243) and puts
@@ -44,9 +48,20 @@ test:
     CARGO_BUILD_JOBS={{jobs}} cargo test -p fotwd --test live_aec_session --features experimental-aec
     node --test crates/fotw-web/tests/ui/*.cjs
     python3 -m unittest discover -s tools/speech-eval/tests
+    python3 crates/murmur/scripts/check-repo.py
+    cd crates/murmur && python3 -m unittest discover -s tests -p 'test_x11_insertion.py'
+    cd crates/murmur && python3 -m unittest discover -s scripts -p 'test_local_whisper.py'
+    cd crates/murmur && python3 -m unittest discover -s scripts -p 'test_wayland_adapter.py'
+    CARGO_BUILD_JOBS={{jobs}} cargo test --locked -p murmur --example local_transcribe
     CARGO_BUILD_JOBS={{jobs}} cargo test --locked -p fotw-stt --example local_whisper_smoke
     if [[ "$(uname -s)" == Darwin ]]; then env -u FOTW_FLUIDAUDIO_SOURCE swift run --package-path tools/speech-eval/parakeet -j {{jobs}} parakeet-protocol-check; fi
     if [[ "$(uname -s)" == Darwin ]]; then just speechd-check; fi
+    if [[ "$(uname -s)" == Darwin ]]; then just packaging-check; fi
+
+# Exercise macOS assembly and notarization ordering with local fixtures.
+packaging-check:
+    bash tests/packaging/bundle-manifest.sh
+    bash tests/packaging/notarize.sh
 
 # The §9.4 search budget (#262). Wall-clock, so not part of `just test`:
 # run it in the release profile on an idle machine.
@@ -116,6 +131,7 @@ speechd-postpass-real models_root +voices:
 
 lint:
     cargo fmt --all --check
+    scripts/check-panic-strategy.sh .
     CARGO_BUILD_JOBS={{jobs}} cargo clippy --workspace --all-targets -- -D warnings
     CARGO_BUILD_JOBS={{jobs}} cargo clippy -p fotwd --all-targets --features experimental-aec -- -D warnings
 
@@ -175,14 +191,17 @@ seam:
 
 # ---------------------------------------------------------------- bundle
 
-# Assemble FlyOnTheWall.app around the daemon binary.
+# Assemble Murmur.app around the daemon binary.
 bundle profile="release":
     #!/usr/bin/env bash
     set -euo pipefail
-    CARGO_BUILD_JOBS={{jobs}} cargo build -p fotwd {{ if profile == "release" { "--release" } else { "" } }}
+    CARGO_BUILD_JOBS={{jobs}} cargo build --locked --target-dir target -p fotwd -p murmur {{ if profile == "release" { "--release" } else { "" } }}
     rm -rf "{{app}}"
     mkdir -p "{{app}}/Contents/MacOS" "{{app}}/Contents/Resources"
     cp "target/{{profile}}/fotwd" "{{app}}/Contents/MacOS/fotwd"
+    # The `murmur` CLI (agent voice, speech setup). Dictation itself runs in
+    # fotwd; `murmur run` from here only says so.
+    cp "target/{{profile}}/murmur" "{{app}}/Contents/MacOS/murmur"
     if [[ -n "{{speechd}}" ]]; then
         just speechd-helper
         mkdir -p "{{app}}/Contents/Helpers"
@@ -192,11 +211,11 @@ bundle profile="release":
     cp packaging/AppIcon.icns "{{app}}/Contents/Resources/AppIcon.icns"
     cp THIRD_PARTY_NOTICES.md "{{app}}/Contents/Resources/THIRD_PARTY_NOTICES.md"
     printf 'APPL????' > "{{app}}/Contents/PkgInfo"
-    plutil -lint "{{app}}/Contents/Info.plist"
+    bash scripts/verify-bundle-manifest.sh "{{app}}" "{{bundle_id}}" "{{speechd}}"
     echo "✓ assembled {{app}}"
 
 # THIRD_PARTY_NOTICES.md holds the notices and license texts for what fotwd
-# links, plus the icon credit, and `bundle` copies it into the app. Run this
+# links, and `bundle` copies it into the app. Run this
 # after any Cargo.lock change and commit the result. The cargo-about config
 # and template live in packaging/licenses/.
 # Regenerate THIRD_PARTY_NOTICES.md from Cargo.lock.
@@ -330,6 +349,8 @@ verify-bundle:
             esac
         done < <(find "{{app}}/Contents/Helpers" -type f -perm +111)
     fi
+    # The CLI must be the same keychain principal as the app.
+    scripts/verify-bundle-cli.sh "{{app}}" "{{bundle_id}}" || fail=1
     if ! codesign --verify --deep --strict "{{app}}" 2>/dev/null; then
         echo "✗ codesign --verify --deep --strict fails" >&2; fail=1
     fi
@@ -372,7 +393,7 @@ dev-sign: (bundle "debug")
     # on this machine, trusted by this user account only, and never signs a
     # release, which `release-sign` does with a Developer ID identity.
 
-    # Whether the keychain holds a "FlyOnTheWall Dev" certificate together with
+    # Whether the keychain holds the "{{dev_ident}}" certificate together with
     # its private key, trusted or not. Captured before matching; see the
     # pipefail NOTE in verify-bundle.
     has_identity() {
@@ -483,6 +504,12 @@ dev-sign: (bundle "debug")
                 --sign "{{dev_ident}}" "$helper"
         done < <(find "{{app}}/Contents/Helpers" -type f -perm +111)
     fi
+    # The bundled CLI, before the bundle that seals it, and under the app's
+    # identifier: left to its file name it would be a second keychain
+    # principal (see the bare binaries below).
+    codesign --force --options runtime --timestamp=none -i "{{bundle_id}}" \
+        --entitlements packaging/entitlements.plist \
+        --sign "{{dev_ident}}" "{{app}}/Contents/MacOS/murmur"
     codesign --force --options runtime --timestamp=none \
         --entitlements packaging/entitlements.plist \
         --sign "{{dev_ident}}" "{{app}}"
@@ -502,7 +529,7 @@ dev-sign: (bundle "debug")
     # dialog -- invisible under launchd, in CI or over SSH, where it blocks
     # forever with no output. They are one product and share one library key,
     # so they get one identifier.
-    for bin in target/debug/fotwd target/debug/fotw target/debug/examples/*; do
+    for bin in target/debug/fotwd target/debug/fotw target/debug/murmur target/debug/examples/*; do
         # Skip cargo's hashed duplicates, debug info and dep files.
         case "$bin" in *.d|*.dSYM|*-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) continue ;; esac
         if [ -f "$bin" ] && [ -x "$bin" ]; then
@@ -648,6 +675,7 @@ run: dev-sign
 release-sign identity:
     #!/usr/bin/env bash
     set -euo pipefail
+    bash scripts/verify-bundle-manifest.sh "{{app}}" "{{bundle_id}}" "{{speechd}}"
     find "{{app}}/Contents/MacOS" -type f -perm +111 -mindepth 2 -print0 \
       | xargs -0 -r -n1 codesign --force --options runtime --timestamp \
             --entitlements packaging/entitlements.plist --sign "{{identity}}"
@@ -657,6 +685,11 @@ release-sign identity:
           | xargs -0 -r -n1 codesign --force --options runtime --timestamp -i "{{speechd_id}}" \
                 --entitlements packaging/speechd-entitlements.plist --sign "{{identity}}"
     fi
+    # The bundled CLI sits directly in Contents/MacOS, which the find above
+    # skips, and needs the app's identifier rather than its file name.
+    codesign --force --options runtime --timestamp -i "{{bundle_id}}" \
+        --entitlements packaging/entitlements.plist \
+        --sign "{{identity}}" "{{app}}/Contents/MacOS/murmur"
     # --timestamp is not optional: omitting it passes local verification and is
     # rejected only after the round trip to Apple.
     codesign --force --options runtime --timestamp \
@@ -668,14 +701,18 @@ release-sign identity:
 notarize keychain_profile:
     #!/usr/bin/env bash
     set -euo pipefail
+    codesign --verify --deep --strict "{{app}}"
     zip="{{build_dir}}/{{app_name}}.zip"
-    /usr/bin/ditto -c -k --keepParent "{{app}}" "$zip"
-    xcrun notarytool submit "$zip" --keychain-profile "{{keychain_profile}}" --wait
+    staging=$(mktemp -d "{{build_dir}}/.notarize.XXXXXX")
+    trap 'rm -rf "$staging"' EXIT
+    /usr/bin/ditto -c -k --keepParent "{{app}}" "$staging/submission.zip"
+    xcrun notarytool submit "$staging/submission.zip" --keychain-profile "{{keychain_profile}}" --wait
     xcrun stapler staple "{{app}}"
     xcrun stapler validate "{{app}}"
-    rm -f "$zip"
-    /usr/bin/ditto -c -k --keepParent "{{app}}" "$zip"
+    codesign --verify --deep --strict "{{app}}"
     spctl -a -vvv -t exec "{{app}}"
+    /usr/bin/ditto -c -k --keepParent "{{app}}" "$staging/{{app_name}}.zip"
+    mv -f "$staging/{{app_name}}.zip" "$zip"
     echo "✓ notarized and stapled"
 
 clean:

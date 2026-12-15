@@ -11,14 +11,14 @@ use std::path::PathBuf;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum StoreError {
-    /// The database was written by a newer build of FlyOnTheWall.
+    /// The database was written by a newer build of Murmur.
     ///
     /// This is a refusal, never a downgrade. Migrations are forward-only, so a
     /// binary that opened a `user_version` it does not understand would run
     /// this-version code against next-version tables and corrupt the library
     /// in ways no backup taken afterwards can undo.
     #[error(
-        "this library was written by a newer version of FlyOnTheWall \
+        "this library was written by a newer version of Murmur \
          (schema v{found}, this build understands up to v{supported}); \
          upgrade the app to open it"
     )]

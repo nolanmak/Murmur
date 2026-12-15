@@ -243,6 +243,8 @@ impl MeetingSource for StoreSource {
             speech_provenance,
             enrich_status: meeting.enrich_status.clone(),
             enrich_detail: meeting.enrich_detail.clone(),
+            capture_status: meeting.capture_status.clone(),
+            capture_detail: meeting.capture_detail.clone(),
             meeting: row(meeting),
             summary_md,
             summary_template_id,

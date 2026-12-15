@@ -108,6 +108,9 @@ pub enum SummarizeRunError {
          setup. The transcript is unchanged and can be summarised later."
     )]
     NoKey,
+    /// Local-only is selected and its pinned package is unavailable.
+    #[error("{}", crate::engine::LOCAL_SETUP_REQUIRED)]
+    LocalSetupRequired,
     /// The engine answered the title call with something that is not a title
     /// (#76). Its own outcome, not a decode failure: the bytes parsed fine and
     /// the sanitizer refused what was in them.
@@ -154,7 +157,15 @@ pub async fn summarize_meeting<'a>(
     meeting_id: &str,
     template: impl Into<SelectedTemplate<'a>>,
 ) -> Result<SummarizeOutcome, SummarizeRunError> {
-    let engine = crate::engine::resolve_engine(store, db).ok_or(SummarizeRunError::NoKey)?;
+    let engine = crate::engine::resolve_engine(store, db).ok_or_else(|| {
+        if crate::engine::SummarizeSettings::read(db).policy
+            == Some(fotw_web::SummaryPolicy::LocalOnly)
+        {
+            SummarizeRunError::LocalSetupRequired
+        } else {
+            SummarizeRunError::NoKey
+        }
+    })?;
     // Human-started, so it may supersede a summary steered in an agent
     // session (#372 D11). Enrichment goes through [`summarize_meeting_on`],
     // which yields to one instead.
@@ -316,14 +327,28 @@ where
         return Err(SummarizeRunError::NoTranscript(meeting_id.to_owned()));
     };
 
-    let segments = load_segments(db, meeting_id, &transcript_id)?;
+    let mut segments = load_segments(db, meeting_id, &transcript_id)?;
     if segments.is_empty() {
         return Err(SummarizeRunError::NoTranscript(meeting_id.to_owned()));
     }
     // The user's typed notes, if any. They are a *saliency signal*, not just
     // another input: the prompt contract treats each line as a pointer to
     // expand from the transcript, never as a claim to accept (§8.3).
-    let notes = db.note_document(meeting_id)?;
+    let mut notes = db.note_document(meeting_id)?;
+    let (invitees, invitee_warning) = crate::invitees::summary_inputs(db, meeting_id);
+    let redactions = if invitees.is_empty() {
+        crate::invitees::redactions(db, meeting_id)
+    } else {
+        Vec::new()
+    };
+    let redact = |text: &str| fotw_web::documents::corrected_names(text, &redactions);
+    if !redactions.is_empty() {
+        for segment in &mut segments {
+            segment.text = redact(&segment.text);
+            segment.speaker = segment.speaker.as_deref().map(redact);
+        }
+        notes.body_md = redact(&notes.body_md);
+    }
     let anchors: Vec<fotw_summarize::note_context::Anchor> = notes
         .anchors
         .iter()
@@ -334,7 +359,7 @@ where
             Ok(fotw_summarize::note_context::Anchor {
                 id: a.id.clone(),
                 block_idx: usize::try_from(a.block_idx).map_err(|_| invalid())?,
-                text: a.block_text.clone(),
+                text: redact(&a.block_text),
                 typed_at_ms: u64::try_from(a.typed_at_ms).map_err(|_| invalid())?,
             })
         })
@@ -360,7 +385,8 @@ where
         prose_model,
         extraction_model,
         CLI_DEADLINE,
-    );
+    )
+    .await?;
     let (provider_name, recorded_model) = (built.provider, built.model.clone());
 
     // The template arrives as a parsed file (SUM-08), and what crosses this
@@ -401,12 +427,12 @@ where
             })
         })
         .collect::<Result<Vec<_>, fotw_store::StoreError>>()?;
-    // The invite's spellings, unless turned off in Settings › Calendars.
-    let (invitees, invitee_warning) = crate::invitees::summary_inputs(db, meeting_id);
+    let sharing_names = !invitees.is_empty();
     let outcome = {
         let borrowed = Mutex::new(&mut *db);
         let check = || {
             let db = borrowed.lock().map_err(|_| changed())?;
+            crate::invitees::check_egress(&db, sharing_names).map_err(|_| changed())?;
             stamp.check(&db)
         };
         let prose = GuardedAdapter::new(built.prose.as_ref(), &check);
@@ -420,10 +446,24 @@ where
 
         let outcome = pipeline
             .run_with_anchors(&document, &notes.body_md, &anchors, duration_ms)
-            .await?;
+            .await;
+        built.finish().await;
+        let outcome = outcome?;
         check()?;
         outcome
     };
+    if engine.is_local()
+        && outcome.warnings.iter().any(|warning| {
+            matches!(
+                warning,
+                fotw_summarize::pipeline::Warning::ExtractionFailed { .. }
+            )
+        })
+    {
+        return Err(fotw_summarize::SummarizeError::SchemaViolation(
+            "Local action extraction failed. Try a shorter transcript or a different installed model. Any previous summary is preserved.".into(),
+        ).into());
+    }
     // Second guard behind the pipeline's own (#334), checked on what the
     // *model* wrote and before our admonitions are added: a warning banner
     // over nothing is still nothing, and storing it would make a blank
@@ -487,6 +527,7 @@ where
         provider: provider_name.to_owned(),
         model: recorded_model.clone(),
         prompt_hash: outcome.prompt_hash.clone(),
+        map_reduced: Some(outcome.map_reduced),
         body_md: markdown.clone(),
         coverage: Some(coverage),
         input_tokens: Some((outcome.usage_a.input_tokens + outcome.usage_b.input_tokens) as i64),
@@ -532,6 +573,19 @@ pub(crate) struct EngineAdapters {
     provider: &'static str,
     /// What the summary row records as its model.
     pub(crate) model: String,
+    #[cfg(target_os = "macos")]
+    local: Option<Arc<crate::local_summary::LocalAdapter>>,
+}
+
+impl EngineAdapters {
+    pub(crate) async fn finish(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some(adapter) = &self.local {
+            // Keep a valid result even if cleanup cannot be confirmed here.
+            // Native lease holders continue to block a replacement.
+            let _ = adapter.shutdown().await;
+        }
+    }
 }
 
 /// Build both adapters for `engine`, giving any subprocess `deadline`.
@@ -541,17 +595,36 @@ pub(crate) struct EngineAdapters {
 /// and the subscription's own configured default model: the plan's model
 /// choice belongs to the user, and hardcoding a tier here would fight their
 /// settings.
-pub(crate) fn engine_adapters<T>(
+pub(crate) async fn engine_adapters<T>(
     engine: &crate::engine::Engine,
     transport: &Arc<T>,
     prose_model: &str,
     extraction_model: &str,
     deadline: std::time::Duration,
-) -> EngineAdapters
+) -> Result<EngineAdapters, fotw_summarize::SummarizeError>
 where
     T: fotw_summarize::transport::HttpTransport + 'static,
 {
-    match engine {
+    Ok(match engine {
+        #[cfg(target_os = "macos")]
+        crate::engine::Engine::Local(local) => {
+            let mut config = local.config().clone();
+            config.call_timeout_seconds =
+                config.call_timeout_seconds.min(deadline.as_secs().max(1));
+            crate::local_summary::selection::admit(&mut config)
+                .map_err(fotw_summarize::SummarizeError::Transport)?;
+            let model = config.model_id.clone();
+            let adapter = crate::local_summary::LocalAdapter::launch(config)
+                .await
+                .map_err(fotw_summarize::SummarizeError::Transport)?;
+            EngineAdapters {
+                prose: Box::new(crate::local_summary::SharedAdapter(Arc::clone(&adapter))),
+                extraction: Box::new(crate::local_summary::SharedAdapter(Arc::clone(&adapter))),
+                local: Some(adapter),
+                provider: "local",
+                model,
+            }
+        }
         crate::engine::Engine::Anthropic { key, .. } => EngineAdapters {
             prose: Box::new(AnthropicAdapter::new(
                 Arc::clone(transport),
@@ -563,6 +636,8 @@ where
                 extraction_model,
                 key.expose(),
             )),
+            #[cfg(target_os = "macos")]
+            local: None,
             provider: "anthropic",
             model: prose_model.to_owned(),
         },
@@ -579,6 +654,8 @@ where
                 extraction: Box::new(fotw_summarize::claude_cli::ClaudeCliAdapter::new(
                     runner, None,
                 )),
+                #[cfg(target_os = "macos")]
+                local: None,
                 provider: "claude-cli",
                 model: "claude-cli".to_owned(),
             }
@@ -599,11 +676,13 @@ where
                 extraction: Box::new(fotw_summarize::codex_cli::CodexCliAdapter::new(
                     runner, None,
                 )),
+                #[cfg(target_os = "macos")]
+                local: None,
                 provider: "codex-cli",
                 model: "codex-cli".to_owned(),
             }
         }
-    }
+    })
 }
 
 /// Ask an engine to name a meeting, over the daemon's real transport (#76).
@@ -656,10 +735,11 @@ where
     if segments.is_empty() {
         return Err(SummarizeRunError::NoTranscript(meeting_id.to_owned()));
     }
+    let redactions = crate::invitees::redactions(db, meeting_id);
     let model = Preset::Cheap
         .extraction_model()
         .unwrap_or("claude-haiku-4-5");
-    let built = engine_adapters(engine, &transport, model, model, TITLE_DEADLINE);
+    let built = engine_adapters(engine, &transport, model, model, TITLE_DEADLINE).await?;
     let borrowed = Mutex::new(db);
     let check = || {
         let db = borrowed.lock().map_err(|_| changed())?;
@@ -667,9 +747,17 @@ where
     };
     let adapter = GuardedAdapter::new(built.prose.as_ref(), &check);
 
-    let document = TranscriptDocument::from_segments(&segments);
-    let request = title::title_request(&document, title::head_indices(&document), model);
-    let response = adapter.complete(&request).await?;
+    let document = TranscriptDocument::from_segments(&segments)
+        .map_text(|text| fotw_web::documents::corrected_names(text, &redactions));
+    let request = title::title_request(
+        &document,
+        title::head_indices(&document),
+        adapter.model_id(),
+    );
+    let response = adapter.complete(&request).await;
+    built.finish().await;
+    check()?;
+    let response = response?;
     // SUM-10, and it means something specific here: the cap is 64 output
     // tokens over an instruction that says "the title alone". A model that ran
     // into that did not answer the question, and the local fallback is more
@@ -754,10 +842,8 @@ fn user_warnings(outcome: &SummaryOutcome) -> Vec<UserWarning> {
             // would fire on every run of a configuration this crate supports,
             // which is exactly the failure the cache miss it shipped alongside
             // was. It is also nothing the user can act on: they cannot make
-            // the meeting shorter after the fact. The fact itself is already
-            // carried as provenance on `SummaryOutcome::map_reduced`, beside
-            // the prompt hash, where a statement about *how* a summary was
-            // made belongs.
+            // the meeting shorter after the fact. The generation path is stored
+            // with the summary alongside the prompt hash.
             Warning::MapReduced { .. } => None,
             // A cost diagnostic. It says Call B paid full input price for a
             // prefix Call A had already cached — money, not meaning, and

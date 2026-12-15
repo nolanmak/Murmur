@@ -43,7 +43,9 @@ pub async fn run(
         .prose_model()
         .ok_or(PrepareError::ModelFailed)?;
     let transport = Arc::new(crate::transport::AllowlistedTransport::new());
-    let adapters = crate::summarize::engine_adapters(engine, &transport, model, model, DEADLINE);
+    let adapters = crate::summarize::engine_adapters(engine, &transport, model, model, DEADLINE)
+        .await
+        .map_err(|_| PrepareError::ModelFailed)?;
     run_with(adapters.prose.as_ref(), &adapters.model, input, retained).await
 }
 
@@ -78,6 +80,7 @@ pub(crate) async fn run_with(
     let corrections: Vec<serde_json::Value> = input
         .corrections
         .iter()
+        .filter(|_| input.include_summary_spellings)
         .map(|c| serde_json::json!({ "from": c.from, "to": c.to }))
         .collect();
     let req = LlmRequest {

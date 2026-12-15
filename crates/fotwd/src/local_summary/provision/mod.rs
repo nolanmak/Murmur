@@ -123,6 +123,55 @@ struct Receipt {
     runtime_sha256: String,
     catalog_revision: String,
 }
+impl Receipt {
+    fn expected(catalog: &Catalog, model_id: &str) -> Result<Self, String> {
+        let model = catalog
+            .model(model_id)
+            .ok_or("Model is not in the pinned catalog")?;
+        let model_sha256 = model.package_sha256();
+        let runtime_sha256 = catalog.runtime().archive_sha256.clone();
+        let bundle = bundle_id(catalog, model);
+        Ok(Self {
+            version: 1,
+            bundle,
+            model_sha256,
+            runtime_sha256,
+            catalog_revision: catalog.revision().into(),
+        })
+    }
+}
+
+/// Check an exact installed package without constructing a transport or
+/// creating directories. This reads and hashes the artifacts, so run it off
+/// the UI path. The native loader still verifies and binds the actual files.
+///
+/// # Errors
+/// Unknown model ID, unreadable package metadata or unsafe package paths.
+pub fn verify_installed(
+    catalog: &Catalog,
+    model_id: &str,
+    parent: &Path,
+) -> Result<Option<super::recommend::InstalledPackage>, String> {
+    let receipt = Receipt::expected(catalog, model_id)?;
+    let specs = catalog.model_downloads(model_id).ok_or("Unknown model")?;
+    let root = parent.join("local-summary-models");
+    match std::fs::symlink_metadata(&root) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return Err("Installed package root is not an ordinary directory".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("Cannot inspect installed package root".into()),
+    }
+    let path = root.join(&receipt.bundle);
+    if !installed(&path, catalog, &specs, &receipt, &Control::default())? {
+        return Ok(None);
+    }
+    Ok(Some(super::recommend::InstalledPackage {
+        model_sha256: receipt.model_sha256,
+        runtime_sha256: receipt.runtime_sha256,
+        path,
+    }))
+}
+
 fn receipt_read(path: &Path) -> Result<Option<Receipt>, String> {
     let Some(n) = io::regular(path)? else {
         return Ok(None);
@@ -139,6 +188,22 @@ fn receipt_read(path: &Path) -> Result<Option<Receipt>, String> {
         .map_err(|_| "Cannot read package receipt")?;
     Ok(serde_json::from_slice(&data).ok())
 }
+#[cfg(target_os = "macos")]
+pub(super) fn has_receipt(
+    path: &Path,
+    catalog: &Catalog,
+    model: &super::catalog::CatalogModel,
+) -> bool {
+    receipt_read(&path.join("installed.json")).is_ok_and(|receipt| {
+        receipt.is_some_and(|receipt| {
+            receipt.version == 1
+                && receipt.bundle == bundle_id(catalog, model)
+                && receipt.model_sha256 == model.package_sha256()
+                && receipt.runtime_sha256 == catalog.runtime().archive_sha256
+        })
+    })
+}
+
 fn installed(
     path: &Path,
     catalog: &Catalog,
@@ -198,6 +263,14 @@ impl Drop for PackageLease {
         let _ = self.0.unlock();
     }
 }
+pub(super) fn bundle_id(catalog: &Catalog, model: &super::catalog::CatalogModel) -> String {
+    use sha2::{Digest, Sha256};
+    io::digest(
+        Sha256::new()
+            .chain_update(model.package_sha256().as_bytes())
+            .chain_update(catalog.runtime().archive_sha256.as_bytes()),
+    )
+}
 
 const DISK_RESERVE: u64 = 2_u64 << 30;
 
@@ -222,15 +295,6 @@ fn download_specs(catalog: &Catalog, model_id: &str) -> Result<(Vec<DownloadSpec
     Ok((specs, total))
 }
 
-fn bundle_identity(model_sha: &str, runtime_sha: &str) -> String {
-    use sha2::{Digest, Sha256};
-    io::digest(
-        Sha256::new()
-            .chain_update(model_sha.as_bytes())
-            .chain_update(runtime_sha.as_bytes()),
-    )
-}
-
 pub use fotw_web::model_setup::SummaryPackage as DownloadPlan;
 
 /// Describe an explicit download before starting it.
@@ -247,7 +311,7 @@ pub fn download_plan(
         .ok_or("Model is not in the pinned catalog")?;
     let runtime = catalog.runtime();
     let (specs, total) = download_specs(catalog, model_id)?;
-    let bundle = bundle_identity(&model.package_sha256(), &runtime.archive_sha256);
+    let bundle = bundle_id(catalog, model);
     Ok(DownloadPlan {
         model_id: model.id.clone(),
         bundle_sha256: bundle.clone(),
@@ -275,19 +339,9 @@ fn install_with(
     use sha2::{Digest, Sha256};
     use std::io::{Seek, SeekFrom, Write};
     control.check()?;
-    let model = catalog
-        .model(model_id)
-        .ok_or("Model is not in the pinned catalog")?;
+    let receipt = Receipt::expected(catalog, model_id)?;
+    let bundle = receipt.bundle.as_str();
     let (specs, total) = download_specs(catalog, model_id)?;
-    let model_sha = model.package_sha256();
-    let bundle = bundle_identity(&model_sha, &catalog.runtime().archive_sha256);
-    let receipt = Receipt {
-        version: 1,
-        bundle: bundle.clone(),
-        model_sha256: model_sha,
-        runtime_sha256: catalog.runtime().archive_sha256.clone(),
-        catalog_revision: catalog.revision().into(),
-    };
     let root = parent.join("local-summary-models");
     io::dir(&root)?;
     let lock = io::options()
@@ -307,7 +361,7 @@ fn install_with(
     lock.try_lock()
         .map_err(|_| "Another setup or inference owner still holds this package")?;
     let _lease = PackageLease(lock);
-    let target = root.join(&bundle);
+    let target = root.join(bundle);
     let backup = root.join(format!(".{bundle}.previous"));
     if let Ok(meta) = std::fs::symlink_metadata(&backup) {
         if !meta.is_dir()
@@ -699,6 +753,31 @@ mod tests {
             progress,
         )
     }
+    #[test]
+    fn offline_verification_does_not_create_or_repair_a_package() {
+        let f = fixture();
+        let root = tempfile::tempdir().unwrap();
+        let mut source = source(&f);
+        let verify = || verify_installed(&f.catalog, "fixture", root.path());
+        assert!(verify().unwrap().is_none());
+        assert!(!root.path().join("local-summary-models").exists());
+        let path = install(
+            &f,
+            root.path(),
+            &Control::default(),
+            &mut source,
+            u64::MAX,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(verify().unwrap().unwrap().path(), path);
+        let file = path.join("model.gguf");
+        let corrupted = vec![0; f.weights.len()];
+        std::fs::write(&file, &corrupted).unwrap();
+        assert!(verify().unwrap().is_none());
+        assert_eq!(std::fs::read(&file).unwrap(), corrupted);
+    }
+
     #[test]
     fn verifies_extracts_and_restarts_offline_without_opening_sources() {
         let f = fixture();
