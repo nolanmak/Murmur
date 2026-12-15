@@ -54,7 +54,66 @@ pub fn configured_meeting_days(db: &Db) -> Result<u32, String> {
         .map_err(|error| error.to_string())?
         .and_then(|value| value.parse::<u32>().ok())
         .filter(|days| *days > 0)
-        .ok_or_else(|| "Set how long to keep meetings with `fotwd retention --meeting-days <n>` before recording.".into())
+        .ok_or_else(|| {
+            "Choose how long to keep meetings in Settings → Meeting retention \
+             (or run `fotwd retention --meeting-days <n>`) before recording."
+                .into()
+        })
+}
+
+/// Read the lifetime without treating "not chosen yet" as an error.
+fn saved_meeting_days(db: &Db) -> Result<Option<u32>, String> {
+    Ok(db
+        .get_setting(MEETING_DAYS_KEY)
+        .map_err(|error| error.to_string())?
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|days| *days > 0))
+}
+
+/// The dashboard's meeting-lifetime setting, over the encrypted library.
+pub struct MeetingRetentionControl {
+    db: std::sync::Mutex<Db>,
+}
+impl std::fmt::Debug for MeetingRetentionControl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MeetingRetentionControl(<redacted>)")
+    }
+}
+impl MeetingRetentionControl {
+    /// Wrap an open library.
+    #[must_use]
+    pub fn new(db: Db) -> Self {
+        Self {
+            db: std::sync::Mutex::new(db),
+        }
+    }
+}
+impl fotw_web::retention::RetentionControl for MeetingRetentionControl {
+    fn read(&self) -> fotw_web::retention::RetentionSettingsResponse {
+        let db = self
+            .db
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match saved_meeting_days(&db) {
+            Ok(meeting_days) => fotw_web::retention::RetentionSettingsResponse {
+                meeting_days,
+                error: None,
+            },
+            Err(error) => fotw_web::retention::RetentionSettingsResponse {
+                meeting_days: None,
+                error: Some(error),
+            },
+        }
+    }
+    fn set(&self, doc: fotw_web::retention::RetentionSettingsDoc) -> Result<(), String> {
+        set_meeting_days(
+            &mut self
+                .db
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            doc.meeting_days,
+        )
+    }
 }
 
 /// Save the lifetime to use for future recordings.

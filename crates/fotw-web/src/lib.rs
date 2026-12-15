@@ -125,6 +125,8 @@ pub mod capture;
 pub mod cleanup;
 /// Transcription policy settings and daemon control seam.
 pub mod model_setup;
+/// Meeting lifetime setting, required before recording.
+pub mod retention;
 pub mod share;
 pub mod speech;
 pub mod speech_recovery;
