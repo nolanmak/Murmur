@@ -63,7 +63,7 @@ This runs the core workspace checks on your machine, in the order below.
 | Recipe | What it runs |
 |---|---|
 | `just lint` | Format check, workspace Clippy on all targets, then daemon Clippy with experimental echo-cancellation hooks enabled. Both lint passes deny warnings. |
-| `just test` | Workspace Rust tests, targeted experimental echo-cancellation tests, Node UI tests, Python speech-evaluation tests, and the model-free smoke-example tests. macOS also runs the Swift protocol and fake-helper checks. |
+| `just test` | Workspace Rust tests, targeted experimental echo-cancellation tests, Node UI tests, Python speech-evaluation tests, and the model-free smoke-example tests. macOS also runs the Swift protocol, fake-helper, and packaging fixture checks. |
 | `just deny` | Dependency license, ban and source checks. Prints a skip message if cargo-deny is missing. |
 | `just seam` | Windows cross-check for `fotw-audio` when the Rust target is installed, plus a check that macOS audio types stay inside the macOS platform module. |
 | `just lockfiles` | Resolves the standalone `tools/aec-eval` workspace using its checked-in lockfile, without compiling it. |
@@ -84,6 +84,13 @@ tests and native dialog examples.
 
 The recipes build with 3 parallel cargo jobs so the machine stays usable; set
 `CARGO_BUILD_JOBS` to change that.
+
+While iterating on the `fotwd` CLI runner, run just the integration test target
+in `crates/fotwd/tests/cli_runner.rs` from the repository root.
+
+```sh
+cargo test -p fotwd --test cli_runner
+```
 
 ### Experimental echo cancellation
 
@@ -167,7 +174,10 @@ drive's volatile cache survived a power cut. Lost metadata can leave public
 staging behind; damaged or inconsistent ownership proof refuses admission.
 Power-loss flushing and physical fault testing remain separate validation work.
 
-The app-wide queue, capture priority and idle unload remain acceptance work in #237.
+The adapter requests owned worker exit after 60 seconds without inference. Its
+idle timer and inference share the same admission lock. A failed exit check
+retains the runtime ownership lease and can be retried with `shutdown`.
+The app-wide durable queue and capture priority remain acceptance work in #237.
 
 For a split GGUF, set `model` to its first shard and `model_shards` to the
 remaining pinned artifacts. Each shard keeps its verified read-only descriptor
@@ -188,17 +198,24 @@ loading rather than cache a decision from installed RAM alone.
 The bundled local-summary catalog pins public model revisions, every GGUF shard,
 and the optional runtime archive/file digests. Catalog entries describe downloadable
 artifacts; they do not assert that a model fits this Mac or passes meeting-summary
-quality requirements. Provisioning is an explicit development action:
+quality requirements. On Apple silicon, Summary settings show the package
+details and start provisioning only when you click Download. The development
+command provides the same plan and package verification:
 
 ```sh
-cargo run -p fotwd --example local_summary_install -- qwen3-06b-q8-0 /path/to/owned-development-cache
+cargo run -p fotwd --example local_summary_install -- plan qwen3-06b-q8-0 /path/to/owned-development-cache
+cargo run -p fotwd --example local_summary_install -- download qwen3-06b-q8-0 /path/to/owned-development-cache
 ```
 
-This downloads public artifacts into `local-summary-models` under the supplied
+The plan shows the exact model, quantization, licenses, source URLs, download
+bytes, fresh free-space requirement and destination. The download command shows
+the same plan and waits for a typed confirmation. It downloads public artifacts
+into `local-summary-models` under the supplied
 cache, verifies exact sizes/digests, retains the runtime license and atomically
 publishes the complete package. It does not enable the product's Local-only engine.
 Repeating the command revalidates installed bytes and needs no network when the
-package is intact. Interrupted downloads retain a checksummed prefix; a retry
+package is intact. Recovery can also restore a verified backup after an
+interrupted replacement. Interrupted downloads retain a checksummed prefix; a retry
 rehashes it before issuing a range request. Source errors never select a hosted
 summary provider. Use a development cache, separate from your meeting library.
 
@@ -207,6 +224,15 @@ then retain and await `wait` to establish that its worker has finished. Cancella
 and native model readiness are separate from download progress. Product setup,
 resource admission, ownership across capture and inference, and quality qualification
 remain separate acceptance work in #234.
+
+The development runtime is the upstream macOS ARM64 llama.cpp b11946 archive
+under the MIT license, pinned to source commit
+`8ca4060b7e30e76baaa5670ee1ec1b760b7f8552` and distributed through explicit
+download with its notices. The adapter requires an owned child, a
+PID-authenticated Unix socket and the OS network deny policy. An existing
+Ollama daemon endpoint provides no such ownership or sandbox evidence, so the
+adapter uses the pinned llama.cpp worker. Native footprint and real-model
+qualification remain open.
 
 ### Dependency changes and third-party notices
 
@@ -276,8 +302,10 @@ So:
    (mode 700), and dev-unsign removes the files dev-sign put there and then the
    folder itself if nothing else is in it. It holds:
    - `fotw-dev.keychain-db`, a keychain containing a self-signed code-signing
-     certificate named "FlyOnTheWall Dev" (RSA 2048, valid for 10 years) and
-     its private key. It locks after six hours and when the Mac sleeps;
+     certificate named "Murmur Dev" (RSA 2048, valid for 10 years) and
+     its private key. A keychain made before the rename holds
+     "FlyOnTheWall Dev" instead and keeps using it, so the Mac's permissions
+     stay granted. It locks after six hours and when the Mac sleeps;
      dev-sign unlocks it on every run.
    - `cert.pem`, the public certificate.
    - possibly a zero-length `.fl` lock file, which the Security framework

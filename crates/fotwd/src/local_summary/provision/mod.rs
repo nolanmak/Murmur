@@ -87,21 +87,31 @@ pub fn begin(
     let control = Control::default();
     let worker_control = control.clone();
     let task = runtime.spawn_blocking(move || {
-        let mut transport = http::Https::new()?;
-        install_with(
-            &catalog,
-            &model_id,
-            &parent,
-            &worker_control,
-            &mut transport,
-            &|p| {
-                super::probe::disk_available(p)
-                    .ok_or_else(|| "Current disk space is unavailable".into())
-            },
-            &mut progress,
-        )
+        install_explicit(&catalog, &model_id, &parent, &worker_control, &mut progress)
     });
     Ok(Job { control, task })
+}
+
+pub(crate) fn install_explicit(
+    catalog: &Catalog,
+    model_id: &str,
+    parent: &Path,
+    control: &Control,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<PathBuf, String> {
+    let mut transport = http::Https::new()?;
+    install_with(
+        catalog,
+        model_id,
+        parent,
+        control,
+        &mut transport,
+        &|p| {
+            super::probe::disk_available(p)
+                .ok_or_else(|| "Current disk space is unavailable".into())
+        },
+        progress,
+    )
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -113,6 +123,55 @@ struct Receipt {
     runtime_sha256: String,
     catalog_revision: String,
 }
+impl Receipt {
+    fn expected(catalog: &Catalog, model_id: &str) -> Result<Self, String> {
+        let model = catalog
+            .model(model_id)
+            .ok_or("Model is not in the pinned catalog")?;
+        let model_sha256 = model.package_sha256();
+        let runtime_sha256 = catalog.runtime().archive_sha256.clone();
+        let bundle = bundle_id(catalog, model);
+        Ok(Self {
+            version: 1,
+            bundle,
+            model_sha256,
+            runtime_sha256,
+            catalog_revision: catalog.revision().into(),
+        })
+    }
+}
+
+/// Check an exact installed package without constructing a transport or
+/// creating directories. This reads and hashes the artifacts, so run it off
+/// the UI path. The native loader still verifies and binds the actual files.
+///
+/// # Errors
+/// Unknown model ID, unreadable package metadata or unsafe package paths.
+pub fn verify_installed(
+    catalog: &Catalog,
+    model_id: &str,
+    parent: &Path,
+) -> Result<Option<super::recommend::InstalledPackage>, String> {
+    let receipt = Receipt::expected(catalog, model_id)?;
+    let specs = catalog.model_downloads(model_id).ok_or("Unknown model")?;
+    let root = parent.join("local-summary-models");
+    match std::fs::symlink_metadata(&root) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return Err("Installed package root is not an ordinary directory".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("Cannot inspect installed package root".into()),
+    }
+    let path = root.join(&receipt.bundle);
+    if !installed(&path, catalog, &specs, &receipt, &Control::default())? {
+        return Ok(None);
+    }
+    Ok(Some(super::recommend::InstalledPackage {
+        model_sha256: receipt.model_sha256,
+        runtime_sha256: receipt.runtime_sha256,
+        path,
+    }))
+}
+
 fn receipt_read(path: &Path) -> Result<Option<Receipt>, String> {
     let Some(n) = io::regular(path)? else {
         return Ok(None);
@@ -213,6 +272,61 @@ pub(super) fn bundle_id(catalog: &Catalog, model: &super::catalog::CatalogModel)
     )
 }
 
+const DISK_RESERVE: u64 = 2_u64 << 30;
+
+fn required_disk(remaining: u64, unpack_extra: u64) -> Result<u64, String> {
+    remaining
+        .checked_add(unpack_extra)
+        .and_then(|n| n.checked_add(DISK_RESERVE))
+        .ok_or_else(|| "Package disk requirement overflow".into())
+}
+
+fn download_specs(catalog: &Catalog, model_id: &str) -> Result<(Vec<DownloadSpec>, u64), String> {
+    let mut specs = vec![catalog.runtime_download()];
+    specs.extend(
+        catalog
+            .model_downloads(model_id)
+            .ok_or("Model is not in the pinned catalog")?,
+    );
+    let total = specs
+        .iter()
+        .try_fold(0_u64, |n, s| n.checked_add(s.bytes()))
+        .ok_or("Package size overflow")?;
+    Ok((specs, total))
+}
+
+pub use fotw_web::model_setup::SummaryPackage as DownloadPlan;
+
+/// Describe an explicit download before starting it.
+///
+/// # Errors
+/// Unknown model ID or overflowing byte totals.
+pub fn download_plan(
+    catalog: &Catalog,
+    model_id: &str,
+    parent: &Path,
+) -> Result<DownloadPlan, String> {
+    let model = catalog
+        .model(model_id)
+        .ok_or("Model is not in the pinned catalog")?;
+    let runtime = catalog.runtime();
+    let (specs, total) = download_specs(catalog, model_id)?;
+    let bundle = bundle_id(catalog, model);
+    Ok(DownloadPlan {
+        model_id: model.id.clone(),
+        bundle_sha256: bundle.clone(),
+        model: model.label.clone(),
+        quantization: model.quantization.clone(),
+        model_license: model.license.clone(),
+        runtime_version: runtime.tag.clone(),
+        runtime_license: runtime.license.clone(),
+        sources: specs.iter().map(|spec| spec.url().to_owned()).collect(),
+        download_bytes: total,
+        required_free_bytes: required_disk(total, runtime.unpack_extra_bytes)?,
+        destination: parent.join("local-summary-models").join(bundle),
+    })
+}
+
 fn install_with(
     catalog: &Catalog,
     model_id: &str,
@@ -225,28 +339,9 @@ fn install_with(
     use sha2::{Digest, Sha256};
     use std::io::{Seek, SeekFrom, Write};
     control.check()?;
-    let model = catalog
-        .model(model_id)
-        .ok_or("Model is not in the pinned catalog")?;
-    let mut specs = vec![catalog.runtime_download()];
-    specs.extend(
-        catalog
-            .model_downloads(model_id)
-            .ok_or("Model is not in the pinned catalog")?,
-    );
-    let total = specs
-        .iter()
-        .try_fold(0_u64, |n, s| n.checked_add(s.bytes()))
-        .ok_or("Package size overflow")?;
-    let model_sha = model.package_sha256();
-    let bundle = bundle_id(catalog, model);
-    let receipt = Receipt {
-        version: 1,
-        bundle: bundle.clone(),
-        model_sha256: model_sha,
-        runtime_sha256: catalog.runtime().archive_sha256.clone(),
-        catalog_revision: catalog.revision().into(),
-    };
+    let receipt = Receipt::expected(catalog, model_id)?;
+    let bundle = receipt.bundle.as_str();
+    let (specs, total) = download_specs(catalog, model_id)?;
     let root = parent.join("local-summary-models");
     io::dir(&root)?;
     let lock = io::options()
@@ -266,7 +361,7 @@ fn install_with(
     lock.try_lock()
         .map_err(|_| "Another setup or inference owner still holds this package")?;
     let _lease = PackageLease(lock);
-    let target = root.join(&bundle);
+    let target = root.join(bundle);
     let backup = root.join(format!(".{bundle}.previous"));
     if let Ok(meta) = std::fs::symlink_metadata(&backup) {
         if !meta.is_dir()
@@ -298,6 +393,28 @@ fn install_with(
                 .map_err(|_| "Cannot retire verified replacement backup")?;
             io::sync_dir(&root)?;
         }
+        progress(Progress {
+            phase: Phase::Installed,
+            completed: total,
+            total,
+        });
+        return Ok(target);
+    }
+    if installed(&backup, catalog, &specs, &receipt, control)? {
+        // Keep the verified backup recoverable if the app exits between the
+        // two renames. The displaced invalid target is never a resume source.
+        let displaced = tempfile::Builder::new()
+            .prefix(".displaced-")
+            .tempdir_in(&root)
+            .map_err(|_| "Cannot stage interrupted package recovery")?;
+        let invalid = displaced.path().join("package");
+        control.commit()?;
+        std::fs::rename(&target, &invalid).map_err(|_| "Cannot displace invalid replacement")?;
+        if std::fs::rename(&backup, &target).is_err() {
+            let _ = std::fs::rename(&invalid, &target);
+            return Err("Cannot recover retained package".into());
+        }
+        io::sync_dir(&root)?;
         progress(Progress {
             phase: Phase::Installed,
             completed: total,
@@ -339,10 +456,7 @@ fn install_with(
     }
     let extra = catalog.runtime().unpack_extra_bytes;
     let check_disk = |remaining: u64| -> Result<(), String> {
-        let required = remaining
-            .checked_add(extra)
-            .and_then(|n| n.checked_add(2_u64 << 30))
-            .ok_or("Package disk requirement overflow")?;
+        let required = required_disk(remaining, extra)?;
         if available(&root)? < required {
             return Err(
                 "Not enough free space for remaining download, unpack and 2 GiB reserve".into(),
@@ -350,6 +464,13 @@ fn install_with(
         }
         Ok(())
     };
+    if completed > 0 {
+        progress(Progress {
+            phase: Phase::Checking,
+            completed,
+            total,
+        });
+    }
     check_disk(total - completed)?;
     for (spec, state) in specs.iter().zip(&mut states) {
         let checkpoint = stage.join(format!("{}.resume.json", spec.sha256()));
@@ -632,6 +753,31 @@ mod tests {
             progress,
         )
     }
+    #[test]
+    fn offline_verification_does_not_create_or_repair_a_package() {
+        let f = fixture();
+        let root = tempfile::tempdir().unwrap();
+        let mut source = source(&f);
+        let verify = || verify_installed(&f.catalog, "fixture", root.path());
+        assert!(verify().unwrap().is_none());
+        assert!(!root.path().join("local-summary-models").exists());
+        let path = install(
+            &f,
+            root.path(),
+            &Control::default(),
+            &mut source,
+            u64::MAX,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(verify().unwrap().unwrap().path(), path);
+        let file = path.join("model.gguf");
+        let corrupted = vec![0; f.weights.len()];
+        std::fs::write(&file, &corrupted).unwrap();
+        assert!(verify().unwrap().is_none());
+        assert_eq!(std::fs::read(&file).unwrap(), corrupted);
+    }
+
     #[test]
     fn verifies_extracts_and_restarts_offline_without_opening_sources() {
         let f = fixture();
@@ -1028,6 +1174,48 @@ mod tests {
         );
         assert!(!backup.exists());
     }
+    #[test]
+    fn interrupted_replacement_recovers_verified_backup_when_target_is_corrupt() {
+        let f = fixture();
+        let root = tempfile::tempdir().unwrap();
+        let mut source = source(&f);
+        let path = install(
+            &f,
+            root.path(),
+            &Control::default(),
+            &mut source,
+            u64::MAX,
+            &mut |_| {},
+        )
+        .unwrap();
+        let backup = path.with_file_name(format!(
+            ".{}.previous",
+            path.file_name().unwrap().to_str().unwrap()
+        ));
+        std::fs::rename(&path, &backup).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        std::fs::copy(backup.join("installed.json"), path.join("installed.json")).unwrap();
+        std::fs::write(path.join("model.gguf"), b"damaged replacement").unwrap();
+        source.opens.clear();
+
+        let result = install(
+            &f,
+            root.path(),
+            &Control::default(),
+            &mut source,
+            0,
+            &mut |_| {},
+        );
+        assert_eq!(
+            result,
+            Ok(path.clone()),
+            "recover locally even on a full disk"
+        );
+        assert!(source.opens.is_empty());
+        assert_eq!(std::fs::read(path.join("model.gguf")).unwrap(), f.weights);
+        assert!(!backup.exists());
+    }
+
     #[test]
     fn completed_replacement_retires_retained_directory_after_reverification() {
         let f = fixture();

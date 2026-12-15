@@ -30,6 +30,8 @@ objc2-foundation = { version = "0.3.2", features = ["NSTimer", "NSString", "NSGe
 objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSRunningApplication", "NSPanel", "NSTextField", "NSScreen", "NSFont", "NSFontDescriptor", "NSColor", "NSBox", "NSView", "NSControl", "NSParagraphStyle", "NSLayoutConstraint"] }
 tray-icon = { version = "0.24", default-features = false }
 muda = { version = "0.19", default-features = false }
+# Reads the process table to tell whether this Mac is being remote-controlled.
+libc = "0.2"
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 fotw-dsp = { path = "../fotw-dsp", features = ["conformance"] }

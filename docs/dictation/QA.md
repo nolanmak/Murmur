@@ -33,6 +33,22 @@ Run these through the built .app, with harmless text and an approved provider ke
 
 No signed or notarized public release exists. Keep any failed case linked to its GitHub issue.
 
+## Release candidate installation and dictation
+
+Use the exact archive identified in the [release record](../RELEASE.md#candidate-evidence).
+Use the shipped offline backend with an explicitly provisioned model for
+these checks. The cloud-specific cases above require separate authorization
+and provider setup. Run the matrix on a separate macOS login and record
+the outcome of each row. No candidate results are recorded here yet.
+
+| Gate | Action and expected result |
+| --- | --- |
+| Fresh-machine setup | Extract the release ZIP and copy Murmur.app to Applications. Verify the extracted app with `codesign --verify --deep --strict`, `xcrun stapler validate` and `spctl -a -vvv -t exec`, each with the installed app path. On a fresh login, launch from Finder and check the documented setup flow. The current library bootstrap requires running `/Applications/Murmur.app/Contents/MacOS/fotwd list` in Terminal to complete the Recovery Key confirmation before opening the app again. Record any first-launch guidance gap. Verify the dashboard and menu bar work and the app requests its own grants. |
+| Space key and macOS Spaces | In TextEdit, tap and hold Space, type across Space with normal rollover, and try a modified Space shortcut. Verify ordinary input and shortcuts survive without starting dictation. Hold Control to start a session, switch Spaces and repeat in a full-screen editor. Verify the indicator remains visible and the app leaves editor focus alone. |
+| Microphone teardown | Watch the macOS recording indicator through normal release, Escape, the capture limit, device loss, sleep/wake, and Quit. Verify capture stops, no stale result appears after cancellation, and a fresh attempt can reacquire a working mic after each recoverable case. Record release timing and any unconfirmed cleanup. |
+| Secure input | Enable Secure Keyboard Entry in Terminal and try the shortcut. Verify no unintended capture or insertion. Separately focus a disposable password field, try dictation, and switch into it while an ordinary dictation is finishing. Verify no text is delivered to the secure field. After leaving secure input, verify a fresh attempt in an ordinary field. |
+| Text insertion | Dictate synthetic Unicode and punctuation twice in TextEdit and a browser input and textarea. Repeat over a selection and record exact field contents. Switch focus during recording and finishing and verify both fields retain their original contents. In supported terminal and editor targets, verify paste occurs once and never submits a command or form. |
+
 ## Local speech release gate on M4
 
 Tracking: nolanmak/murmur-deprecated#58 (implementation PR #59) and
