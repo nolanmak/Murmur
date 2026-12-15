@@ -895,12 +895,23 @@ function mountSavedTranscript(section, body, segments, captureStart, labels, swi
 
 // ------------------------------------------------------------------ data
 
+function renderPaneStatus(pane, message) {
+  clear(pane);
+  const status = text("p", message, "empty");
+  status.setAttribute("role", "status");
+  pane.appendChild(status);
+}
+
+let libraryRequest = 0;
 async function loadMeetings() {
+  if (el.search.value.trim()) return;
+  const request = ++libraryRequest;
+  const isCurrent = () => request === libraryRequest && !el.search.value.trim();
   try {
     const body = await api("/api/meetings");
-    renderList(body.meetings);
+    if (isCurrent()) renderList(body.meetings);
   } catch (e) {
-    say("Could not load the library.");
+    if (isCurrent()) renderPaneStatus(el.list, "Could not load the library.");
   }
 }
 
@@ -914,7 +925,7 @@ let selectedMeetingId = null;
 function updateMeetingSelection() {
   if (!el.list) return;
   for (const row of el.list.children) {
-    if (row.dataset.meetingId) {
+    if (row.dataset?.meetingId) {
       row.setAttribute("aria-current", String(row.dataset.meetingId === selectedMeetingId));
     }
   }
@@ -925,13 +936,23 @@ async function openMeeting(id) {
   selectedMeetingId = id;
   updateMeetingSelection();
   const request = ++detailRequest;
+  const changingMeeting = currentDetail?.meeting.id !== id;
+  if (changingMeeting) {
+    currentDetail = null;
+    clearDetail();
+    el.detail.scrollTop = 0;
+    renderPaneStatus(el.detail, "Loading meeting…");
+    paintLiveNavigation();
+  }
   try {
     const detail = await api("/api/meetings/" + encodeURIComponent(id));
     if (request !== detailRequest) return;
     currentDetail = detail;
     renderDetail(detail);
   } catch (e) {
-    if (request === detailRequest) say("Could not open that meeting.");
+    if (request !== detailRequest) return;
+    if (changingMeeting) renderPaneStatus(el.detail, "Could not open that meeting.");
+    else say("Could not refresh that meeting.");
   }
 }
 
@@ -958,6 +979,7 @@ function refreshLibrary(meetingId) {
 
 let searchTimer = null;
 function onSearch() {
+  const request = ++libraryRequest;
   clearTimeout(searchTimer);
   searchTimer = setTimeout(async () => {
     const q = el.search.value.trim();
@@ -965,11 +987,12 @@ function onSearch() {
       loadMeetings();
       return;
     }
+    renderPaneStatus(el.list, "Searching meetings…");
     try {
       const body = await api("/api/search?q=" + encodeURIComponent(q));
-      renderHits(body.hits);
+      if (request === libraryRequest) renderHits(body.hits);
     } catch (e) {
-      say("Search failed.");
+      if (request === libraryRequest) renderPaneStatus(el.list, "Could not search the library.");
     }
   }, 150);
 }
@@ -1057,7 +1080,7 @@ function handleStreamFrame(frame) {
 function paintLiveNavigation() {
   if (!el.returnLive) return;
   el.returnLive.hidden = !liveSessionId || liveIsShowing();
-  el.returnLive.textContent = recState === "recording" ? "Return to recording" : "View last recording";
+  el.returnLive.textContent = recState !== "idle" ? "Return to recording" : "View last recording";
 }
 function adoptSavedLive() {
   if (liveSavedMeetingId && recState !== "recording" && liveIsShowing() && selectedMeetingId === null) {
@@ -1471,7 +1494,10 @@ function renderRecording(body) {
   // word has to be written *and* written back, or it sticks for the rest of
   // the tab's life and the next meeting records under a "finishing…" label.
   // ING-11: textContent, as everything in this file writes text.
-  el.recording.textContent = recState === "starting" ? "starting capture…" : recState === "preparing" ? "preparing…" : recState === "finishing" ? "finishing…" : "recording";
+  const recordingLabel = recState === "starting" ? "starting capture…"
+    : recState === "preparing" ? "preparing…"
+    : recState === "finishing" ? "finishing…" : "recording";
+  if (el.recording.textContent !== recordingLabel) el.recording.textContent = recordingLabel;
   // And the class with it (#91). The badge shipped permanently in `.recording`
   // — CON-02's red, which means audio is being captured *right now* — so a
   // meeting whose taps had already closed announced itself in the one colour
@@ -2660,12 +2686,8 @@ function copyButton(label, build) {
   button.type = "button";
   button.className = "copy";
   // The accessible name never changes -- no "Copied!" flip -- and the button is
-  // never disabled. `#detail` is itself aria-live="polite" and `renderDetail`
-  // rewrites all of it, so a label that changed in place would be announced as
-  // part of a region that re-announces on every meeting somebody opens; and
-  // disabling a focused button takes focus off the person who just pressed it.
-  // The outcome is said once, through `say()`, whose role="status" line lives
-  // outside the pane.
+  // never disabled, so the reader keeps focus. The outcome is announced
+  // through the status line outside the detail pane.
   button.textContent = label;
   button.addEventListener("click", () => copyNow(build()));
   return button;
@@ -2785,6 +2807,7 @@ async function main() {
     say("This tab is not authorised. Click the Murmur app icon to open a fresh one.");
     return;
   }
+  renderPaneStatus(el.list, "Loading meetings…");
   el.search.addEventListener("input", onSearch);
   el.record.addEventListener("click", onRecord);
   el.objection.addEventListener("click", onObjection);
