@@ -348,6 +348,7 @@ pub(super) type Candidate<'a> = (
 );
 /// Compare a candidate with passthrough, the recovery control and the best
 /// native relearning profile from #207 on the unchanged fixtures and gates.
+#[cfg(feature = "local-vqe")]
 pub(super) fn candidate_probe(candidate: Candidate<'_>) -> serde_json::Value {
     probe_with_reference(true, false, Some(candidate))
 }

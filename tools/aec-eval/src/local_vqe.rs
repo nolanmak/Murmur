@@ -2,7 +2,7 @@
 //! Verification and the native ABI are shared with the app's experimental
 //! backend (`fotw_pipeline::localvqe`), so both measure the same code.
 use super::*;
-use fotw_pipeline::localvqe::{self, PinnedModel, Runtime, StreamingBackend, V1_2, V1_4_AEC};
+use fotw_pipeline::localvqe::{self, PinnedModel, Runtime, V1_2, V1_4_AEC};
 use std::{ffi::OsString, path::Path};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -98,7 +98,7 @@ pub(super) fn run_clocked(args: &[OsString]) -> Result<()> {
                    capture: &[fotw_pipeline::ring::CaptureObservation]| {
         match Runtime::load(library, model_path, &EVALUATED, 2) {
             Ok(runtime) => clocked::run_backend(
-                StreamingBackend::new(runtime),
+                localvqe::StreamingBackend::new(runtime),
                 far,
                 mic,
                 render,
@@ -126,7 +126,7 @@ pub(super) fn run_clocked(args: &[OsString]) -> Result<()> {
     report["cpu_threads"] = 2.into();
     report["additional_noise_gate_enabled"] = false.into();
     report["streaming_hop_samples"] = localvqe::HOP_SAMPLES.into();
-    report["declared_delay_samples"] = StreamingBackend::<Runtime>::DELAY_SAMPLES.into();
+    report["declared_delay_samples"] = localvqe::StreamingBackend::<Runtime>::DELAY_SAMPLES.into();
     report["synthetic_near_is_not_speech"] = true.into();
     report["speech_retention_qualified"] = false.into();
     println!("{report}");
