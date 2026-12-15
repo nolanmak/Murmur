@@ -22,8 +22,8 @@
 //! *Starvation* is nearly self-evidencing. Where a platform advertises
 //! [`crate::PlatformCaps::emits_silence_when_idle`], the IOProc fires on a
 //! fixed cadence whether or not anything is playing, so its stopping means the
-//! device is gone. macOS is such a platform, which is why zero buffers there
-//! needs no second opinion.
+//! device is gone. System taps on macOS can stop delivering callbacks while
+//! idle, so starvation requires sustained output activity on that backend.
 //!
 //! *Silence* evidences almost nothing on its own. A meeting where nobody is
 //! talking, everyone is muted, or the far end is on hold produces bit-exact
@@ -237,8 +237,8 @@ pub enum Fault {
     /// Nothing was written for this interval, so the recording has a hole in
     /// it: see [`crate::supervisor::GapKind::Unwritten`].
     NoBuffers {
-        /// Host time of the last frame that arrived — or of the arm, if none
-        /// ever did. The start of the hole.
+        /// Start of the hole. For a tap that may go idle, this is the first
+        /// observation of running output without frames.
         since_ns: u64,
         /// How long the starvation has lasted.
         for_ns: u64,
@@ -336,11 +336,9 @@ pub struct WatchdogConfig {
     pub quiet_notice_after: Duration,
     /// Mirrors [`crate::PlatformCaps::emits_silence_when_idle`].
     ///
-    /// When true, the platform delivers callbacks even in a silent room, so
-    /// their absence is conclusive on its own. When false — Windows endpoint
-    /// loopback delivers *nothing* while the endpoint is idle — the absence of
-    /// callbacks is the normal state of a machine playing nothing, and
-    /// starvation needs the same corroboration silence does.
+    /// When true, a tap delivers callbacks even in a silent room. When false,
+    /// the absence of callbacks only indicates starvation during sustained
+    /// output activity.
     pub emits_silence_when_idle: bool,
 }
 
@@ -385,6 +383,8 @@ pub struct Watchdog {
     last_poll_ns: u64,
     /// Host time of the last poll at which frames had advanced.
     last_frames_ns: u64,
+    /// First observation of running output in the current stretch without frames.
+    output_without_frames_since_ns: Option<u64>,
     /// Start of the current run of all-silent buffers, corroborated or not.
     quiet_since_ns: Option<u64>,
     /// Start of the current *corroborated* run. Reset the moment the evidence
@@ -407,6 +407,7 @@ impl Watchdog {
             armed_at_ns: 0,
             last_poll_ns: 0,
             last_frames_ns: 0,
+            output_without_frames_since_ns: None,
             quiet_since_ns: None,
             corroborated_since_ns: None,
             audible_since_arm: false,
@@ -423,6 +424,7 @@ impl Watchdog {
         self.armed_at_ns = now_ns;
         self.last_poll_ns = now_ns;
         self.last_frames_ns = now_ns;
+        self.output_without_frames_since_ns = None;
         self.quiet_since_ns = None;
         self.corroborated_since_ns = None;
         self.audible_since_arm = false;
@@ -466,11 +468,12 @@ impl Watchdog {
             Some(p) if p.frames <= activity.frames && p.buffers <= activity.buffers => p,
             Some(_) => {
                 self.last_frames_ns = now_ns;
+                self.output_without_frames_since_ns = None;
                 self.quiet_since_ns = None;
                 self.corroborated_since_ns = None;
                 return Verdict::Healthy;
             }
-            None => return self.starvation_verdict(now_ns, probe),
+            None => activity,
         };
 
         let new_frames = activity.frames - previous.frames;
@@ -481,6 +484,7 @@ impl Watchdog {
 
         if new_frames > 0 {
             self.last_frames_ns = now_ns;
+            self.output_without_frames_since_ns = None;
         }
 
         if new_buffers > 0 {
@@ -502,8 +506,12 @@ impl Watchdog {
 
         // Starvation outranks silence: with nothing arriving there is nothing
         // to measure the silence of, and the gap semantics differ.
-        if let Verdict::Faulted(f) = self.starvation_verdict(now_ns, probe) {
-            return Verdict::Faulted(f);
+        let output = (new_frames == 0 && !self.config.emits_silence_when_idle)
+            .then(|| probe.output_activity());
+        if let Some(verdict) = self.starvation_verdict(now_ns, output) {
+            self.quiet_since_ns = None;
+            self.corroborated_since_ns = None;
+            return verdict;
         }
 
         let Some(quiet_since) = self.quiet_since_ns else {
@@ -511,7 +519,7 @@ impl Watchdog {
             return Verdict::Healthy;
         };
 
-        match probe.output_activity() {
+        match output.unwrap_or_else(|| probe.output_activity()) {
             OutputActivity::Active => {
                 // Same interval as the silence run, so the two clocks describe
                 // the same observation rather than differing by a poll.
@@ -539,23 +547,46 @@ impl Watchdog {
         Verdict::Healthy
     }
 
-    /// The starvation half, shared by the first poll after an arm and every
-    /// poll after that.
-    fn starvation_verdict(&self, now_ns: u64, probe: &impl OutputProbe) -> Verdict {
-        let since_ns = self.last_frames_ns.max(self.armed_at_ns);
-        let for_ns = now_ns.saturating_sub(since_ns);
-        if for_ns < self.config.no_buffer_timeout.as_nanos() as u64 {
-            return Verdict::Healthy;
+    /// Once frames have been absent for a full timeout, decide from output
+    /// activity alone. Earlier silent buffers no longer describe the tap.
+    fn starvation_verdict(
+        &mut self,
+        now_ns: u64,
+        output: Option<OutputActivity>,
+    ) -> Option<Verdict> {
+        let last_delivery_ns = self.last_frames_ns.max(self.armed_at_ns);
+        let no_frames_for_ns = now_ns.saturating_sub(last_delivery_ns);
+        let timeout = self.config.no_buffer_timeout.as_nanos() as u64;
+        let since_ns = match output {
+            Some(OutputActivity::Active) => {
+                Some(*self.output_without_frames_since_ns.get_or_insert(now_ns))
+            }
+            Some(OutputActivity::Idle | OutputActivity::Unknown) => {
+                self.output_without_frames_since_ns = None;
+                None
+            }
+            None => Some(last_delivery_ns),
+        };
+        if no_frames_for_ns < timeout {
+            return None;
         }
-        // On a platform that stops delivering while the endpoint is idle,
-        // "nothing arrived" is what a machine playing nothing looks like.
-        // Rebuilding on it would tear the tap down every time the user paused
-        // their music.
-        if !self.config.emits_silence_when_idle && probe.output_activity() != OutputActivity::Active
-        {
-            return Verdict::NoAudio { for_ns };
-        }
-        Verdict::Faulted(Fault::NoBuffers { since_ns, for_ns })
+
+        Some(match since_ns {
+            Some(since_ns) if now_ns.saturating_sub(since_ns) >= timeout => {
+                Verdict::Faulted(Fault::NoBuffers {
+                    since_ns,
+                    for_ns: now_ns.saturating_sub(since_ns),
+                })
+            }
+            None if output == Some(OutputActivity::Unknown)
+                && no_frames_for_ns >= self.config.quiet_notice_after.as_nanos() as u64 =>
+            {
+                Verdict::NoAudio {
+                    for_ns: no_frames_for_ns,
+                }
+            }
+            _ => Verdict::Healthy,
+        })
     }
 }
 

@@ -2,7 +2,7 @@
 
 ## The commitment
 
-**No feature of FlyOnTheWall will ever be reserved for a paid tier.**
+**No feature of Murmur will ever be reserved for a paid tier.**
 
 There is no Pro edition, no cloud upsell, no "community edition" with something
 deliberately withheld. Every capability the project ships is in this repository
@@ -24,7 +24,7 @@ guarantee.
 
 ## Licensing
 
-FlyOnTheWall is licensed under Apache-2.0.
+Murmur is licensed under Apache-2.0.
 
 **What the license guarantees.** Anyone who has received a version of this code
 keeps the rights Apache-2.0 gives them for that version. The copyright grant in
@@ -42,7 +42,7 @@ assignment, but that absence does not prevent this.
 **What the maintainers pledge instead:**
 
 - The maintainers will not ship a proprietary or open-core edition of
-  FlyOnTheWall, and will not reserve any feature for a paid tier or a hosted
+  Murmur, and will not reserve any feature for a paid tier or a hosted
   service.
 - Contributions are accepted under Apache-2.0 itself, as section 5 of the
   license provides, with no CLA and no copyright assignment.
