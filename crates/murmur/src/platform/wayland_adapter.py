@@ -12,14 +12,8 @@ class Phase(Enum):
     SHORTCUT = auto()
 
 
-class Adapter:
-    def __init__(self, start=lambda: None, finish=lambda: REVIEW_TEXT, cancel=lambda: None):
-        self.start = start
-        self.finish = finish
-        self.cancel = cancel
-        self.phase = Phase.IDLE
-        self.review = None
-        self.copy_status = ""
+class ShortcutBinding:
+    def __init__(self):
         self.shortcut_status = "Use manual Start/Stop or enable a desktop shortcut."
         self.binding = False
         self.armed = False
@@ -48,9 +42,6 @@ class Adapter:
         self.binding = self.armed = False
         self.last_signal = ""
         self.shortcut_status = f"{reason}. Use manual Start/Stop or retry Enable shortcut."
-        if self.phase is Phase.SHORTCUT:
-            self.phase = Phase.IDLE
-            self.cancel()
 
     def revoke(self):
         self.unavailable("Desktop shortcut session revoked")
@@ -60,7 +51,44 @@ class Adapter:
             return
         self.last_signal = f"Last shortcut signal: {name}"
         if name == "Activated":
-            self._toggle(Phase.SHORTCUT)
+            self.activate()
+
+
+class LiveShortcut(ShortcutBinding):
+    """Route an approved activation through the latest Rust controller view."""
+
+    def __init__(self, send):
+        super().__init__()
+        self.send = send
+        self.command = None
+
+    def update(self, view):
+        self.command = "start" if view["start"] else "stop" if view["stop"] else None
+
+    def activate(self):
+        if self.command is not None:
+            command, self.command = self.command, None
+            self.send(command)
+
+
+class Adapter(ShortcutBinding):
+    def __init__(self, start=lambda: None, finish=lambda: REVIEW_TEXT, cancel=lambda: None):
+        super().__init__()
+        self.start = start
+        self.finish = finish
+        self.cancel = cancel
+        self.phase = Phase.IDLE
+        self.review = None
+        self.copy_status = ""
+
+    def unavailable(self, reason):
+        super().unavailable(reason)
+        if self.phase is Phase.SHORTCUT:
+            self.phase = Phase.IDLE
+            self.cancel()
+
+    def activate(self):
+        self._toggle(Phase.SHORTCUT)
 
     def toggle_manual(self):
         self._toggle(Phase.MANUAL)
@@ -315,6 +343,15 @@ def probe(gio, glib):
     return 0
 
 
+def valid_trigger(trigger):
+    key = trigger.rsplit("+", 1)[-1].strip().upper()
+    return key not in {
+        "", "CTRL", "CONTROL", "ALT", "SHIFT", "LOGO", "SUPER", "META", "NUM",
+        "CONTROL_L", "CONTROL_R", "SHIFT_L", "SHIFT_R", "ALT_L", "ALT_R",
+        "SUPER_L", "SUPER_R", "META_L", "META_R", "HYPER_L", "HYPER_R",
+    }
+
+
 def main():
     import argparse
     import os
@@ -330,9 +367,7 @@ def main():
     wayland = os.environ.get("WAYLAND_DISPLAY") or os.environ.get("WAYLAND_SOCKET")
     if not sys.platform.startswith("linux") or not wayland:
         parser.exit(1, "Open the fixture in a native Linux Wayland session.\n")
-    if args.shortcut.rsplit("+", 1)[-1].strip().upper() in {
-        "", "CTRL", "CONTROL", "ALT", "SHIFT", "LOGO", "SUPER", "META", "NUM",
-    }:
+    if not valid_trigger(args.shortcut):
         parser.error("Choose a shortcut with a non-modifier key, such as CTRL+ALT+d.")
 
     os.environ["GDK_BACKEND"] = "wayland"
@@ -347,6 +382,7 @@ def main():
         import gi
 
         gi.require_version("Gtk", "4.0")
+        gi.require_version("Gdk", "4.0")
         from gi.repository import Gdk, Gio, GLib, GObject, Gtk
     except (ImportError, ValueError):
         parser.exit(1, "Install GTK 4 and its system Python GObject bindings.\n")

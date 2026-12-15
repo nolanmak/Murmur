@@ -40,5 +40,8 @@ pub mod catalog;
 /// Explicit, resumable provisioning of pinned model/runtime packages.
 pub mod provision;
 
+/// Catalog-backed local recommendation and admission policy.
+pub mod recommend;
+
 #[cfg(target_os = "macos")]
 pub(crate) mod selection;

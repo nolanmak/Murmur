@@ -23,7 +23,7 @@ function harness(uiDir=path.join(__dirname,'../../ui')) {
   for(const id of ['status','list'])root.appendChild(new Element('div')).id=id;
   const all=(n=root)=>[n,...n.children.flatMap(all)];
   const document={createElement:t=>new Element(t),createTextNode:t=>{const n=new Element('#text');n.textContent=t;return n;},getElementById:id=>all().find(n=>n.id===id)||null};
-  const ctx=vm.createContext({document,Date,Intl,Set,Map,URLSearchParams,window:{location:{search:''}},localStorage:{getItem:()=>null},setInterval:()=>1,clearInterval(){},setTimeout(){},XMLSerializer:class{serializeToString(n){return n.textContent;}}});
+  const ctx=vm.createContext({document,Date,Intl,Set,Map,URLSearchParams,window:{location:{search:''}},localStorage:{getItem:()=>null},setInterval:()=>1,clearInterval(){},setTimeout(){},clearTimeout(){},XMLSerializer:class{serializeToString(n){return n.textContent;}}});
   vm.runInContext(fs.readFileSync(path.join(uiDir,'app.js'),'utf8'),ctx);
   for(const name of ['mountGithubSync','mountSharingDocument','paintLiveNavigation'])ctx[name]=()=>{};
   ctx.actionsRow=()=>null;ctx.noSummaryReason=()=>null;
@@ -94,4 +94,34 @@ test('short and empty transcripts do not introduce paging and keep sorted speech
  assert.equal(h.button('Next transcript page'),undefined);
  assert.match(h.document.getElementById('segments').textContent,/00:00:00 \| 7:00:18 PM ESTS0first00:00:19 \| 7:00:37 PM ESTlater/);
  render(h,[]);assert.equal(h.document.getElementById('segments').children.length,0);
+});
+
+test('saved notes render Markdown as text and refresh after an acknowledged edit',async()=>{
+  const h=harness();
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../../ui/notes.js'),'utf8'),h.ctx);
+  const first='# Decisions\n\n- café\n<script>alert(1)</script>\n<img src=x onerror=alert(2)>';
+  let saved={revision:1,body_md:first,anchors:[]},offline=false;
+  h.ctx.api=async(_,options)=>{
+    if(options){
+      if(offline)throw new Error('fixture offline');
+      saved={...JSON.parse(options.body),revision:saved.revision+1};
+    }
+    return saved;
+  };
+  render(h,[]);await new Promise(setImmediate);
+  const preview=h.all().find(n=>n.className==='note-body');
+  assert.ok(preview);
+  assert.ok(h.all(preview).some(n=>n.tagName==='h4' && n.textContent==='Decisions'));
+  assert.ok(h.all(preview).some(n=>n.tagName==='li' && n.textContent==='café'));
+  assert.match(preview.textContent,/<script>alert\(1\)<\/script>/);
+  assert.match(preview.textContent,/<img src=x onerror=alert\(2\)>/);
+  assert.equal(h.all(preview).some(n=>['script','img'].includes(n.tagName)),false);
+  const input=h.all().find(n=>n.tagName==='textarea');
+  input.value='# Updated 😀\nsecond line';input.listeners.input();
+  offline=true;await input.listeners.blur();
+  assert.match(preview.textContent,/Decisions/);
+  offline=false;await input.listeners.blur();
+  assert.equal(preview.textContent,'Updated 😀second line');
+  input.value='';input.listeners.input();await input.listeners.blur();
+  assert.equal(preview.textContent,'');
 });
