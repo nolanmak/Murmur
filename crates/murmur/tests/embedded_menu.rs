@@ -12,6 +12,19 @@ fn main() {
     let embedded = menu_outline(true, dir.path()).unwrap();
     assert!(standalone.len() > 20, "the real menu was built");
 
+    for action in [
+        "copy",
+        "history_review",
+        "history_enable",
+        "history_disable",
+    ] {
+        assert!(
+            embedded
+                .iter()
+                .any(|(_, id, _)| id == &format!("{PREFIX}{action}"))
+        );
+    }
+
     // Every item, in the same order, except exactly the one the host app
     // owns. Launch at login is not offered at all (D10).
     let hosts = |text: &str| text == "Quit Murmur";

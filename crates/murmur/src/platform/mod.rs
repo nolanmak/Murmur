@@ -19,6 +19,9 @@ pub mod macos_embed;
 mod macos_sleep;
 
 #[cfg(target_os = "macos")]
+mod macos_history;
+
+#[cfg(target_os = "macos")]
 pub mod macos_cleanup;
 
 #[cfg(target_os = "macos")]

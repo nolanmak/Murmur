@@ -94,6 +94,8 @@ pub enum SecretKey {
     /// The 32-byte database master key, stored as `db:masterkey`
     /// (docs/REQUIREMENTS.md 10, "Encryption at rest").
     DbMasterKey,
+    /// Independent key for Murmur’s opt-in transcript history.
+    DictationHistoryKey,
 }
 
 impl SecretKey {
@@ -103,13 +105,14 @@ impl SecretKey {
     /// new variant that nobody adds to the scan would make KEY-01's test
     /// quietly narrower, so the test iterates this rather than a hand-written
     /// list.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::ApiKey(Provider::Deepgram),
         Self::ApiKey(Provider::ElevenLabs),
         Self::ApiKey(Provider::OpenAi),
         Self::ApiKey(Provider::Anthropic),
         Self::ApiKey(Provider::Composio),
         Self::DbMasterKey,
+        Self::DictationHistoryKey,
     ];
 
     /// The keychain *account* for this secret, e.g. `apikey:deepgram`.
@@ -120,6 +123,7 @@ impl SecretKey {
         match self {
             Self::ApiKey(provider) => format!("apikey:{}", provider.slug()),
             Self::DbMasterKey => "db:masterkey".to_owned(),
+            Self::DictationHistoryKey => "dictation:history".to_owned(),
         }
     }
 
@@ -137,6 +141,9 @@ impl SecretKey {
         if account == "db:masterkey" {
             return Some(Self::DbMasterKey);
         }
+        if account == "dictation:history" {
+            return Some(Self::DictationHistoryKey);
+        }
         let slug = account.strip_prefix("apikey:")?;
         Provider::from_slug(slug).map(Self::ApiKey)
     }
@@ -146,7 +153,7 @@ impl SecretKey {
     pub fn provider(self) -> Option<Provider> {
         match self {
             Self::ApiKey(provider) => Some(provider),
-            Self::DbMasterKey => None,
+            Self::DbMasterKey | Self::DictationHistoryKey => None,
         }
     }
 
@@ -159,6 +166,7 @@ impl SecretKey {
         match self {
             Self::ApiKey(provider) => provider.slug(),
             Self::DbMasterKey => "db",
+            Self::DictationHistoryKey => "dictation",
         }
     }
 }
@@ -212,8 +220,8 @@ mod tests {
         }
         assert_eq!(
             seen.len(),
-            Provider::ALL.len() + 1,
-            "expected one entry per provider plus the master key"
+            Provider::ALL.len() + 2,
+            "expected one entry per provider plus two storage keys"
         );
     }
 

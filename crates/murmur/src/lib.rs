@@ -10,6 +10,7 @@ pub mod local_delivery;
 pub mod permissions;
 pub mod platform;
 pub mod readiness;
+pub mod recovery;
 pub mod remote;
 pub mod remote_clipboard;
 pub mod remote_review;
