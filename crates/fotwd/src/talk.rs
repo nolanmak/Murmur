@@ -37,7 +37,7 @@ const LAUNCH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The first message the agent sees. Constant: its only variable is `$2`,
 /// the validated meeting id. No backticks, quotes, apostrophes or other `$`.
-pub const PROMPT: &str = "You are helping me with FlyOnTheWall meeting $2. First call the flyonthewall \
+pub const PROMPT: &str = "You are helping me with Murmur meeting $2. First call the flyonthewall \
 get_meeting tool with that id, then wait for my instructions. When I ask you to change the summary, \
 show me the new text and call save_summary only after I say yes.";
 
@@ -60,7 +60,7 @@ pub fn talk_script(fotwd: &Path, sessions: &Path, ws: &Path) -> String {
     let ws = ws.display();
     format!(
         "#!/bin/sh\n\
-         # Written by FlyOnTheWall for Talk (#372). Regenerated on every launch.\n\
+         # Written by Murmur for Talk (#372). Regenerated on every launch.\n\
          # $1 = client (claude|codex), $2 = meeting id (validated by the daemon)\n\
          cd '{ws}' || exit 1\n\
          P=\"{PROMPT}\"\n\
@@ -92,12 +92,26 @@ pub fn mcp_config(fotwd: &Path, sessions: &Path) -> String {
 /// # Errors
 ///
 /// Any filesystem failure.
+#[cfg(unix)]
 pub fn write_workspace(ws: &Path, fotwd: &Path, sessions: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(ws)?;
     write_atomic(&ws.join(MCP_CONFIG), &mcp_config(fotwd, sessions), 0o600)?;
     write_atomic(&ws.join(SCRIPT), &talk_script(fotwd, sessions, ws), 0o700)
 }
 
+/// Refuse to create a Talk workspace on Windows.
+///
+/// # Errors
+/// Always returns [`std::io::ErrorKind::Unsupported`].
+#[cfg(windows)]
+pub fn write_workspace(_: &Path, _: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Talk requires a macOS app bundle",
+    ))
+}
+
+#[cfg(unix)]
 fn write_atomic(path: &Path, text: &str, mode: u32) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -119,7 +133,7 @@ fn write_atomic(path: &Path, text: &str, mode: u32) -> std::io::Result<()> {
 /// True when `exe` sits in an app bundle's `Contents/MacOS/`.
 #[must_use]
 pub fn in_bundle(exe: &Path) -> bool {
-    exe.parent().is_some_and(|d| d.ends_with("Contents/MacOS"))
+    cfg!(unix) && exe.parent().is_some_and(|d| d.ends_with("Contents/MacOS"))
 }
 
 /// Asks the OS to run the launcher. A trait so tests never open Terminal.
@@ -431,6 +445,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_script_is_valid_sh() {
         let d = tmp("sh");
@@ -457,6 +472,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_workspace_holds_only_the_two_files_and_the_script_is_executable() {
         use std::os::unix::fs::PermissionsExt;
@@ -532,6 +548,7 @@ mod tests {
         assert!(!APPLESCRIPT.contains("{"), "no format placeholders");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_launch_writes_the_workspace_and_passes_exactly_three_argv() {
         let d = tmp("launch");
@@ -563,15 +580,43 @@ mod tests {
             s.launch(&id, TalkClient::Claude),
             Err(TalkError::NotBundled)
         );
-        let (s, id, _) = service(&d, Some("/Apps/It's.app/Contents/MacOS/fotwd"), Ok(()));
-        assert_eq!(
-            s.launch(&id, TalkClient::Claude),
-            Err(TalkError::UnsupportedPath)
-        );
+        #[cfg(unix)]
+        {
+            let (s, id, _) = service(&d, Some("/Apps/It's.app/Contents/MacOS/fotwd"), Ok(()));
+            assert_eq!(
+                s.launch(&id, TalkClient::Claude),
+                Err(TalkError::UnsupportedPath)
+            );
+        }
         assert!(rec.0.lock().unwrap().is_empty());
         assert!(!d.join("agent-workspace").exists());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_refuses_talk_without_writing_a_workspace_or_launching() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (service, id, recorded) = service(root.path(), Some(BUNDLED), Ok(()));
+        let workspace = service.workspace();
+        let error = write_workspace(
+            &workspace,
+            Path::new(BUNDLED),
+            &root.path().join("sessions"),
+        );
+        assert_eq!(
+            error.map_err(|e| e.kind()),
+            Err(std::io::ErrorKind::Unsupported)
+        );
+        assert_eq!(
+            service.launch(&id, TalkClient::Claude),
+            Err(TalkError::NotBundled)
+        );
+        assert!(recorded.0.lock().is_ok_and(|calls| calls.is_empty()));
+        assert!(!workspace.exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_denied_automation_is_reported() {
         let d = tmp("denied");

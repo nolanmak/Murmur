@@ -21,7 +21,7 @@ import SpeechdCore
 
 public actor ParakeetEouEngine: SpeechEngine {
     public nonisolated let descriptor: EngineDescriptor
-    /// One per concurrent caption stream: FlyOnTheWall's mic and system legs.
+    /// One per concurrent caption stream: the recorder's mic and system legs.
     public static let poolSize = 2
     /// End of utterance once the model has signalled it for this long. Lower
     /// than FluidAudio's 1280 ms default so a caption commits soon after a

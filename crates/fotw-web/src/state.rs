@@ -41,6 +41,7 @@ struct Inner {
     speech: OnceLock<Arc<dyn crate::speech::SpeechControl>>,
     calendar: OnceLock<Arc<dyn crate::calendar::CalendarControl>>,
     capture: OnceLock<Arc<dyn crate::capture::CaptureControl>>,
+    retention: OnceLock<Arc<dyn crate::retention::RetentionControl>>,
     speech_recovery: OnceLock<Arc<dyn crate::speech_recovery::SpeechRecoveryControl>>,
     documents: OnceLock<Arc<dyn crate::documents::DocumentControl>>,
     cleanup: OnceLock<Arc<dyn crate::cleanup::CleanupControl>>,
@@ -134,6 +135,15 @@ impl AppState {
     /// Snapshot the exclusion-settings control.
     pub fn capture(&self) -> Option<Arc<dyn crate::capture::CaptureControl>> {
         self.inner.capture.get().cloned()
+    }
+
+    /// Install the meeting-lifetime setting before serving requests.
+    pub fn set_retention(&self, control: Arc<dyn crate::retention::RetentionControl>) {
+        let _ = self.inner.retention.set(control);
+    }
+    /// Snapshot the meeting-lifetime control.
+    pub fn retention(&self) -> Option<Arc<dyn crate::retention::RetentionControl>> {
+        self.inner.retention.get().cloned()
     }
 
     /// Attach transcription settings before serving requests.
@@ -250,6 +260,7 @@ impl AppState {
                 speech: OnceLock::new(),
                 calendar: OnceLock::new(),
                 capture: OnceLock::new(),
+                retention: OnceLock::new(),
                 speech_recovery: OnceLock::new(),
                 cleanup: OnceLock::new(),
                 release: OnceLock::new(),

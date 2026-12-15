@@ -427,3 +427,53 @@ fn a_reference_that_arrives_seconds_late_is_still_matched() {
         "late-reference echo flagged only {flagged}/{assessed}"
     );
 }
+
+#[test]
+fn digital_silence_passes_even_while_previous_echo_is_still_correlated() {
+    let mut g = gate();
+    let system = speech_like(3, CHUNK * 12, 0);
+    let lag = 40 * RATE as usize / 1_000;
+    for offset in (0..system.len()).step_by(CHUNK) {
+        g.push_system(&system[offset..offset + CHUNK]);
+        let verdict = g.assess(&echoed(&system, lag, 0.3, CHUNK, offset));
+        if verdict == GateVerdict::Suppress {
+            // The preceding 400 ms still match even if the current packet
+            // has no microphone energy. It must never be billed as suppressed.
+            assert_eq!(g.assess(&[0.0; 32]), GateVerdict::PassThrough);
+            return;
+        }
+    }
+    panic!("fixture never engaged the gate");
+}
+
+#[test]
+fn repeated_empty_chunks_do_not_build_echo_persistence() {
+    let mut g = gate();
+    let system = speech_like(3, CHUNK * 8, 0);
+    g.push_system(&system);
+    assert_eq!(g.assess(&system), GateVerdict::PassThrough);
+    for _ in 0..4 {
+        assert_eq!(g.assess(&[]), GateVerdict::PassThrough);
+    }
+    assert_eq!(g.stats(), (1, 0));
+}
+
+#[test]
+fn a_stalled_reference_cannot_keep_muting_the_microphone() {
+    let mut g = gate();
+    let system = speech_like(3, CHUNK * 12, 0);
+    let lag = 40 * RATE as usize / 1_000;
+    let mut last = GateVerdict::PassThrough;
+    for offset in (0..system.len()).step_by(CHUNK) {
+        g.push_system(&system[offset..offset + CHUNK]);
+        last = g.assess(&echoed(&system, lag, 0.3, CHUNK, offset));
+    }
+    assert_eq!(last, GateVerdict::Suppress);
+
+    // Identical cadence and level can occur after the system capture stalls.
+    // Old reference history must expire even if it still correlates.
+    for _ in 0..5 {
+        last = g.assess(&system[system.len() - CHUNK..]);
+    }
+    assert_eq!(last, GateVerdict::PassThrough);
+}

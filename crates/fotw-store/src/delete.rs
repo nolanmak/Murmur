@@ -148,6 +148,10 @@ pub(crate) fn delete_meeting_in(
         // in a later migration would be silently missed, whereas a missing
         // cascade is caught by tests/delete.rs.
         tx.execute("DELETE FROM meetings WHERE id = ?1", params![meeting_id])?;
+        tx.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            [format!("{}{meeting_id}", crate::CAPTURE_REVIEW_PREFIX)],
+        )?;
         // The enrichment pass token (#335) is keyed by id in `app_meta`, which
         // no cascade reaches.
         tx.execute(
@@ -321,7 +325,7 @@ fn claimed_captures(root: Option<&Path>, meeting: &str) -> Result<Vec<String>> {
 /// *after* matters more: the vacuum's own writes — including the zeroed pages
 /// `secure_delete` produced — land in the WAL first, so without it the
 /// transcript would still be sitting in `db.sqlite3-wal` in plain form.
-fn reclaim(conn: &Connection) -> Result<()> {
+pub(crate) fn reclaim(conn: &Connection) -> Result<()> {
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
     conn.execute_batch("PRAGMA incremental_vacuum;")?;
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;

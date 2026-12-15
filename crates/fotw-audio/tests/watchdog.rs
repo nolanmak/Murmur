@@ -36,14 +36,12 @@ fn f16() -> StreamFormat {
 /// slowly than that, so the tests use a 100 ms tick to keep the loops short.
 const TICK: Duration = Duration::from_millis(100);
 
-/// A macOS-shaped config: the tap delivers callbacks even in a silent room, so
-/// zero buffers is unambiguous.
-fn macos_config() -> WatchdogConfig {
+/// A tap with a guaranteed callback cadence, such as a microphone.
+fn continuous_config() -> WatchdogConfig {
     WatchdogConfig::default()
 }
 
-/// A Windows-endpoint-loopback-shaped config: no callbacks at all while the
-/// endpoint is idle, so zero buffers proves nothing on its own.
+/// A system tap that can stop delivering callbacks while output is idle.
 fn silent_when_idle_config() -> WatchdogConfig {
     WatchdogConfig {
         emits_silence_when_idle: false,
@@ -88,7 +86,7 @@ impl OutputProbe for CountingProbe {
 /// real audio must never be declared faulty, however long the meeting runs.
 #[test]
 fn a_healthy_tap_never_faults_over_a_long_meeting() {
-    let mut wd = Watchdog::new(macos_config());
+    let mut wd = Watchdog::new(continuous_config());
     let mut now = 0u64;
     wd.arm(now);
 
@@ -105,12 +103,12 @@ fn a_healthy_tap_never_faults_over_a_long_meeting() {
     }
 }
 
-/// The zero-buffer case. On a platform that emits silence when idle — macOS —
-/// the absence of callbacks needs no corroboration at all: the IOProc firing
+/// The zero-buffer case for a tap that emits callbacks even when idle.
+/// Here the absence of callbacks needs no corroboration: the IOProc firing
 /// is unconditional, so its stopping is proof on its own.
 #[test]
 fn no_buffers_for_the_timeout_is_a_fault_with_no_corroboration_needed() {
-    let cfg = macos_config();
+    let cfg = continuous_config();
     let timeout = cfg.no_buffer_timeout;
     let mut wd = Watchdog::new(cfg);
     wd.arm(0);
@@ -150,7 +148,7 @@ fn no_buffers_for_the_timeout_is_a_fault_with_no_corroboration_needed() {
 /// macOS 26 does exactly this and reports success.
 #[test]
 fn a_tap_that_never_delivers_anything_faults_from_the_moment_it_was_armed() {
-    let cfg = macos_config();
+    let cfg = continuous_config();
     let timeout = cfg.no_buffer_timeout.as_nanos() as u64;
     let mut wd = Watchdog::new(cfg);
     wd.arm(1_000);
@@ -174,11 +172,8 @@ fn a_tap_that_never_delivers_anything_faults_from_the_moment_it_was_armed() {
     assert_eq!(since_ns, 1_000, "measured from the arm, not from zero");
 }
 
-/// Seam rule 4 has teeth here. Where `emits_silence_when_idle` is false —
-/// Windows endpoint loopback — *no callbacks at all* is the normal state of a
-/// machine playing nothing, so the same evidence that is conclusive on macOS
-/// proves nothing, and firing on it would rebuild the tap every time the user
-/// paused their music.
+/// System taps may stop delivering callbacks while output is idle. Only
+/// sustained output without callbacks should trigger a rebuild.
 #[test]
 fn where_the_platform_goes_quiet_when_idle_zero_buffers_needs_corroboration() {
     let cfg = silent_when_idle_config();
@@ -196,6 +191,7 @@ fn where_the_platform_goes_quiet_when_idle_zero_buffers_needs_corroboration() {
 
     let mut busy = Watchdog::new(cfg);
     busy.arm(0);
+    busy.poll(0, TapActivity::default(), &OutputActivity::Active);
     assert!(
         matches!(
             busy.poll(timeout, TapActivity::default(), &OutputActivity::Active),
@@ -212,7 +208,7 @@ fn where_the_platform_goes_quiet_when_idle_zero_buffers_needs_corroboration() {
 /// participant while shredding the recording into gaps.
 #[test]
 fn a_genuinely_quiet_meeting_is_never_a_fault() {
-    let mut wd = Watchdog::new(macos_config());
+    let mut wd = Watchdog::new(continuous_config());
     let mut now = 0u64;
     wd.arm(now);
 
@@ -234,7 +230,7 @@ fn a_genuinely_quiet_meeting_is_never_a_fault() {
 /// ...and the same silence *with* corroboration is the macOS 26 defect.
 #[test]
 fn silence_while_something_is_playing_is_the_documented_stall() {
-    let cfg = macos_config();
+    let cfg = continuous_config();
     let timeout = cfg.silence_timeout.as_nanos() as u64;
     let mut wd = Watchdog::new(cfg);
     wd.arm(0);
@@ -287,7 +283,7 @@ fn silence_while_something_is_playing_is_the_documented_stall() {
 /// again rather than carrying on from where it was.
 #[test]
 fn corroborated_silence_must_be_continuous_to_count() {
-    let cfg = macos_config();
+    let cfg = continuous_config();
     let timeout = cfg.silence_timeout.as_nanos() as u64;
     let mut wd = Watchdog::new(cfg);
     wd.arm(0);
@@ -333,7 +329,7 @@ fn corroborated_silence_must_be_continuous_to_count() {
 /// One audible sample is proof the tap is alive. It clears both clocks.
 #[test]
 fn a_single_audible_buffer_clears_the_silence_clock() {
-    let cfg = macos_config();
+    let cfg = continuous_config();
     let timeout = cfg.silence_timeout.as_nanos() as u64;
     let mut wd = Watchdog::new(cfg);
     wd.arm(0);
@@ -370,7 +366,7 @@ fn a_single_audible_buffer_clears_the_silence_clock() {
 /// eight seconds of every call.
 #[test]
 fn an_ordinary_pause_under_an_app_holding_an_output_stream_is_not_a_stall() {
-    let cfg = macos_config();
+    let cfg = continuous_config();
     assert!(
         cfg.silence_timeout >= Duration::from_secs(20),
         "a threshold this low cannot survive a meeting: the corroboration \
@@ -403,7 +399,7 @@ fn an_ordinary_pause_under_an_app_holding_an_output_stream_is_not_a_stall() {
 /// carry different gap semantics.
 #[test]
 fn starvation_outranks_silence() {
-    let cfg = macos_config();
+    let cfg = continuous_config();
     let mut wd = Watchdog::new(cfg);
     wd.arm(0);
 
@@ -431,7 +427,7 @@ fn starvation_outranks_silence() {
 /// system-audio grant, which is delivered as silence and never as an error.
 #[test]
 fn uncorroborated_silence_becomes_a_notice_not_a_rebuild() {
-    let cfg = macos_config();
+    let cfg = continuous_config();
     let notice = cfg.quiet_notice_after.as_nanos() as u64;
     let mut wd = Watchdog::new(cfg);
     wd.arm(0);
@@ -463,7 +459,7 @@ fn uncorroborated_silence_becomes_a_notice_not_a_rebuild() {
 #[test]
 fn the_output_probe_is_not_consulted_while_audio_is_flowing() {
     let probe = CountingProbe::new(OutputActivity::Active);
-    let mut wd = Watchdog::new(macos_config());
+    let mut wd = Watchdog::new(continuous_config());
     wd.arm(0);
 
     let mut now = 0u64;
@@ -486,7 +482,7 @@ fn the_output_probe_is_not_consulted_while_audio_is_flowing() {
 /// restart, not as an arithmetic underflow into a 584-year-long stall.
 #[test]
 fn counters_going_backwards_are_treated_as_a_restart() {
-    let mut wd = Watchdog::new(macos_config());
+    let mut wd = Watchdog::new(continuous_config());
     wd.arm(0);
 
     let mut now = TICK.as_nanos() as u64;
@@ -521,7 +517,7 @@ fn counters_going_backwards_are_treated_as_a_restart() {
 /// is a rebuild storm dressed up as a working watchdog.
 #[test]
 fn arming_clears_a_standing_silence_fault_too() {
-    let cfg = macos_config();
+    let cfg = continuous_config();
     let mut wd = Watchdog::new(cfg);
     wd.arm(0);
 
@@ -575,7 +571,7 @@ fn arming_clears_a_standing_silence_fault_too() {
 /// every clock or the freshly built tap inherits the dead one's fault.
 #[test]
 fn arming_clears_a_standing_fault() {
-    let cfg = macos_config();
+    let cfg = continuous_config();
     let timeout = cfg.no_buffer_timeout.as_nanos() as u64;
     let mut wd = Watchdog::new(cfg);
     wd.arm(0);
@@ -696,6 +692,50 @@ impl Harness {
 
 fn supervisor_config() -> SupervisorConfig {
     SupervisorConfig::default()
+}
+
+#[test]
+fn a_system_tap_without_buffers_only_rebuilds_after_sustained_output() {
+    let h = Harness::new();
+    let watchdog = silent_when_idle_config();
+    let mut sup = h.supervisor(SupervisorConfig {
+        watchdog,
+        ..supervisor_config()
+    });
+    sup.start().unwrap();
+
+    let activity = TapActivity::default();
+    for _ in 0..6_000 {
+        assert_eq!(
+            sup.poll(activity, &OutputActivity::Idle),
+            PollOutcome::Healthy
+        );
+        h.advance(TICK);
+    }
+    assert_eq!(sup.rebuilds(), 0);
+    assert!(sup.drain_events().is_empty());
+
+    let playback_started = h.clock.now_ns();
+    assert_eq!(
+        sup.poll(activity, &OutputActivity::Active),
+        PollOutcome::Healthy
+    );
+    h.advance(watchdog.no_buffer_timeout - TICK);
+    assert_eq!(
+        sup.poll(activity, &OutputActivity::Active),
+        PollOutcome::Healthy
+    );
+    h.advance(TICK);
+    assert_eq!(
+        sup.poll(activity, &OutputActivity::Active),
+        PollOutcome::Rebuilt
+    );
+    assert_eq!(sup.rebuilds(), 1);
+    assert!(sup.drain_events().iter().any(|event| matches!(
+        event,
+        HealthEvent::Recovered { gaps, .. }
+            if gaps.len() == 1 && gaps[0].start_ns == playback_started
+    )));
 }
 
 /// Issue #25's "recover with the FULL sequence, in order". Partial recovery
@@ -2135,4 +2175,50 @@ fn initially_failed_native_start_is_dropped_and_can_be_retried_after_exhaustion(
     );
     assert_eq!(sup.format(), Some(f16()));
     assert_eq!(sup.recovery_status().state, DeliveryState::Confirming);
+}
+
+#[test]
+fn sleep_and_wake_coalesce_into_one_rebuild_with_a_continuous_clock_gap() {
+    let h = Harness::new();
+    let cfg = SupervisorConfig {
+        rebuild_on_device_change: false,
+        ..supervisor_config()
+    };
+    let mut sup = h.supervisor(cfg.clone());
+    sup.start().unwrap();
+    let signal = sup.signal();
+    let activity = TapActivity::default();
+
+    signal.raise(DeviceChangeKind::WillSleep);
+    assert_eq!(
+        sup.poll(activity, &OutputActivity::Active),
+        PollOutcome::Waiting
+    );
+    let sleep = Duration::from_secs(3 * 60 * 60);
+    h.advance(sleep);
+    assert_eq!(
+        sup.poll(activity, &OutputActivity::Active),
+        PollOutcome::Waiting
+    );
+    assert_eq!(h.opens.load(Ordering::Relaxed), 1);
+    signal.raise(DeviceChangeKind::DidWake);
+    signal.raise(DeviceChangeKind::DefaultOutput);
+    assert_eq!(
+        sup.poll(activity, &OutputActivity::Active),
+        PollOutcome::Waiting
+    );
+    h.advance(cfg.device_change_debounce);
+    assert_eq!(
+        sup.poll(activity, &OutputActivity::Active),
+        PollOutcome::Rebuilt
+    );
+    assert_eq!(sup.rebuilds(), 1);
+    assert!(sup.drain_events().iter().any(|event| matches!(
+        event,
+        HealthEvent::Recovered { gaps, .. } if gaps.len() == 1
+            && gaps[0].start_ns == 0
+            && gaps[0].end_ns == h.clock.now_ns()
+            && gaps[0].kind == GapKind::Unwritten
+            && gaps[0].frames_to_pad(48_000) >= sleep.as_secs() * 48_000
+    )));
 }

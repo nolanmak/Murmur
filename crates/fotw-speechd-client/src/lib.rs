@@ -1,7 +1,7 @@
 //! `fotw-speechd-client`: the Rust side of the `fotw-speechd` helper (#243).
 //!
 //! FluidAudio's models (Parakeet, Silero VAD, and later Nemotron and the
-//! diarizer) are Swift and Core ML. FlyOnTheWall and Murmur stay pure Rust by
+//! diarizer) are Swift and Core ML. The recorder and dictation stay pure Rust by
 //! running them in one signed helper process and speaking the protocol in
 //! `docs/SPEECHD_PROTOCOL.md` to it over its stdin and stdout.
 //!
@@ -63,8 +63,8 @@ mod tests {
     #[test]
     fn the_helper_is_found_beside_the_app_binary_or_by_override() {
         let root = std::env::temp_dir().join(format!("fotw-speechd-locate-{}", std::process::id()));
-        let macos = root.join("FlyOnTheWall.app/Contents/MacOS");
-        let helpers = root.join("FlyOnTheWall.app/Contents/Helpers");
+        let macos = root.join("Murmur.app/Contents/MacOS");
+        let helpers = root.join("Murmur.app/Contents/Helpers");
         std::fs::create_dir_all(&macos).unwrap();
         std::fs::create_dir_all(&helpers).unwrap();
         let exe = macos.join("fotwd");

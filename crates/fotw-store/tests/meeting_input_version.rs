@@ -22,6 +22,7 @@ fn summary(body: &str) -> NewSummary {
         provider: "fixture".into(),
         model: "fixture".into(),
         prompt_hash: "fixture".into(),
+        map_reduced: None,
         body_md: body.into(),
         coverage: None,
         input_tokens: None,

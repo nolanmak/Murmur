@@ -20,7 +20,7 @@
 //! - the prompt appears at the top right, above a full-screen call;
 //! - **Start is greyed out** until the all-party box is ticked (CON-05);
 //! - clicking anywhere on it does not take focus off the app you were typing
-//!   in, and does not put FlyOnTheWall in the ⌘-tab list;
+//!   in, and does not put Murmur in the ⌘-tab list;
 //! - Start prints an audit record naming `detection-prompt` *before* it starts
 //!   capture, and the prompt is replaced by the recording pill;
 //! - Not now / Never for this app print their suppression and take the prompt
