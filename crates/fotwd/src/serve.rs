@@ -248,7 +248,7 @@ async fn reopen_for_launch(
 
 fn check_reentry_mode(native_requested: bool, existing_native: bool) -> Result<(), String> {
     if native_requested && !existing_native {
-        Err("A dashboard-only FlyOnTheWall daemon is already running. Its dashboard remains available. Finish and save its recording, quit the old fotwd process in Activity Monitor, then reopen the app for native controls.".into())
+        Err("A dashboard-only Murmur daemon is already running. Its dashboard remains available. Finish and save its recording, quit the old fotwd process in Activity Monitor, then reopen the app for native controls.".into())
     } else {
         Ok(())
     }
@@ -660,6 +660,11 @@ async fn serve_until_stopped(
             .state()
             .set_capture(Arc::new(crate::capture_settings::SettingsControl::new(db)));
     }
+    if let Ok(db) = crate::open_library(&root) {
+        server
+            .state()
+            .set_retention(Arc::new(crate::retention::MeetingRetentionControl::new(db)));
+    }
 
     // Share by email (#372). The startup sweep runs here and only here: a CLI
     // or `fotwd mcp` opening the library must never mark a live send unknown.
@@ -792,8 +797,8 @@ async fn serve_until_stopped(
     // recording they only discover afterwards.
     if !crate::recording::DaemonRecorder::launched_as_app() {
         println!("  ! Start will record through this terminal's audio grant, not");
-        println!("    FlyOnTheWall's. For a real meeting, launch the bundle:");
-        println!("      open -a FlyOnTheWall.app --args serve --port <n>");
+        println!("    Murmur's. For a real meeting, launch the bundle:");
+        println!("      open -a Murmur.app --args serve --port <n>");
     }
 
     println!("  listening  : http://{addr}");
@@ -847,6 +852,15 @@ async fn serve_until_stopped(
     if let Some(startup) = native {
         let (actions, requests) = std::sync::mpsc::sync_channel(4);
         let (feedback, feedback_receiver) = std::sync::mpsc::sync_channel(4);
+        // Whatever the dictation setting: agent voice uses this CLI too.
+        #[cfg(all(target_os = "macos", feature = "dictation"))]
+        if let (Some(home), Ok(exe)) = (std::env::var_os("HOME"), std::env::current_exe()) {
+            crate::dictation::repoint_cli(
+                &Path::new(&home).join(".local/bin/murmur"),
+                &exe.with_file_name("murmur"),
+                murmur::bundle::identifier,
+            );
+        }
         #[cfg(all(target_os = "macos", feature = "dictation"))]
         let dictation = dictation_config(&root, Arc::clone(&recorder), &state, &cleanup);
         let bridge = crate::native_bridge::RecorderBridge::spawn(recorder, startup.gate.clone())?;

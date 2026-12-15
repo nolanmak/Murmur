@@ -281,7 +281,7 @@ pub fn probe_runloop_stop() -> Result<std::time::Duration, String> {
 fn show_startup_error(error: &str, mtm: MainThreadMarker) {
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&objc2_foundation::NSString::from_str(
-        "FlyOnTheWall could not start",
+        "Murmur could not start",
     ));
     alert.setInformativeText(&objc2_foundation::NSString::from_str(error));
     let _ = alert.addButtonWithTitle(&objc2_foundation::NSString::from_str("Close"));

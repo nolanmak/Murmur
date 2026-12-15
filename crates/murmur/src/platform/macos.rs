@@ -6,8 +6,8 @@ use crate::{
     core::{CompletionEffect, Dictation, Phase},
     indicator::{self, Indicator, Look},
     insertion::{
-        ACCESSIBILITY_ATTRIBUTES, Preflight, Probe, Target, allowed, preflight, same_window,
-        settle_focus,
+        Preflight, Probe, Target, allowed, initialize_accessibility, initialized_focus, preflight,
+        same_window, settle_focus,
     },
     local_clipboard::Lease as LocalLease,
     local_delivery::{Failure as DeliveryFailure, Outcome as DeliveryOutcome},
@@ -113,12 +113,9 @@ fn cfstr(s: &str) -> Owned {
     let s = CString::new(s).expect("static AX name or validated text");
     Owned(unsafe { CFStringCreateWithCString(ptr::null(), s.as_ptr(), 0x08000100) })
 }
-fn request_accessibility(app: &Owned) {
-    // Unsupported attributes are harmless. Focus still has to expose an eligible input.
-    for name in ACCESSIBILITY_ATTRIBUTES {
-        let key = cfstr(name);
-        unsafe { AXUIElementSetAttributeValue(app.0, key.0, kCFBooleanTrue) };
-    }
+fn request_accessibility(app: &Owned, name: &str) {
+    let key = cfstr(name);
+    unsafe { AXUIElementSetAttributeValue(app.0, key.0, kCFBooleanTrue) };
 }
 fn attribute(element: CF, name: &str) -> Option<Owned> {
     let mut out = ptr::null();
@@ -154,16 +151,13 @@ impl Focus {
         }
         let system = Owned(unsafe { AXUIElementCreateSystemWide() });
         let focused_app = attribute(system.0, "AXFocusedApplication");
-        if let Some(app) = focused_app.as_ref() {
-            request_accessibility(app);
-        }
-        let element = attribute(system.0, "AXFocusedUIElement")
-            .or_else(|| {
-                focused_app
-                    .as_ref()
-                    .and_then(|app| attribute(app.0, "AXFocusedUIElement"))
-            })
-            .ok_or("Click an editable text field first")?;
+        let element = initialized_focus(
+            focused_app.as_ref(),
+            request_accessibility,
+            || attribute(system.0, "AXFocusedUIElement"),
+            |app| attribute(app.0, "AXFocusedUIElement"),
+        )
+        .ok_or("Click an editable text field first")?;
         let mut pid = 0;
         unsafe { AXUIElementGetPid(element.0, &mut pid) };
         let role = attribute(element.0, "AXRole")
@@ -671,12 +665,6 @@ impl Pill {
         }
     }
 }
-#[derive(Clone, Copy)]
-enum LoginRetry {
-    // Re-read the saved preference; startup may not have been able to inspect it.
-    Sync,
-    SetEnabled(bool),
-}
 
 struct Shell {
     core: Dictation,
@@ -742,9 +730,6 @@ struct Shell {
     remote_toggle: MenuItem,
     remote_profile: MenuItem,
     /// Present only when launched from an app bundle; `cargo run` never installs.
-    login: Option<(crate::login_item::LoginItem, std::path::PathBuf)>,
-    login_toggle: MenuItem,
-    login_retry: Option<LoginRetry>,
     profile: crate::remote::Profile,
     review: crate::remote_review::Review,
     clipboard_lease: crate::remote_clipboard::Lease,
@@ -774,7 +759,6 @@ impl Shell {
             reopen,
             remote_toggle,
             remote_profile,
-            login_toggle,
         } = Items::build(
             embedded,
             local_fixture,
@@ -810,35 +794,6 @@ impl Shell {
             .append(&super::macos_vocabulary::edit_menu()?)
             .map_err(|e| e.to_string())?;
         native_menu.init_for_nsapp();
-        // Embedded, launch at login is the host app's business: the login
-        // item is never installed, shown or read (D10).
-        let login = if embedded {
-            None
-        } else {
-            std::env::current_exe()
-                .ok()
-                .and_then(|exe| crate::login_item::app_bundle(&exe))
-                .zip(crate::login_item::LoginItem::for_user())
-                .map(|(bundle, item)| (item, bundle))
-        };
-        let login_retry = login.as_ref().and_then(|(item, bundle)| {
-            if let Err(error) = item.sync(bundle) {
-                eprintln!("open at login: cannot update LaunchAgent: {error}");
-                Some(LoginRetry::Sync)
-            } else {
-                None
-            }
-        });
-        login_toggle.set_text(if login_retry.is_some() {
-            "Open at login: Setup failed — click to retry"
-        } else {
-            login_label(
-                login
-                    .as_ref()
-                    .is_some_and(|(item, bundle)| item.is_enabled(bundle)),
-            )
-        });
-        login_toggle.set_enabled(login.is_some());
         if remote_fixture {
             remote_toggle.set_text("Remote review mode: On");
         }
@@ -962,9 +917,6 @@ impl Shell {
             recording_remote_target: None,
             remote_toggle,
             remote_profile,
-            login,
-            login_toggle,
-            login_retry,
             profile: crate::remote::Profile::Mac,
             review: Default::default(),
             clipboard_lease: Default::default(),
@@ -1227,6 +1179,14 @@ impl Shell {
     }
     fn start(&mut self) {
         // Gate both shortcut and menu starts before focus preflight or capture.
+        // A remote desktop forwards its Control key here; dictating then would
+        // only spend speech credits on this Mac's microphone.
+        if let Some(remote) = crate::remote_session::current() {
+            self.last.begin();
+            self.cancel();
+            self.show(remote.message());
+            return;
+        }
         let remote_target = RustDeskWindow::selected();
         let route = if remote_target.is_some() {
             Route::RustDesk
@@ -1435,7 +1395,7 @@ impl Shell {
             return;
         }
         let app = Owned(unsafe { AXUIElementCreateApplication(pid) });
-        request_accessibility(&app);
+        initialize_accessibility(&app, request_accessibility);
         self.prewarmed = (pid, Instant::now());
     }
     fn begin_attempt(&mut self, focus: Option<Focus>, status: &str) {
@@ -1891,36 +1851,6 @@ impl Shell {
                         profile_name(self.profile)
                     ));
                 }
-                "open_at_login" if !embed::embedded() => {
-                    if let Some((item, bundle)) = &self.login {
-                        let action = self
-                            .login_retry
-                            .unwrap_or_else(|| LoginRetry::SetEnabled(!item.is_enabled(bundle)));
-                        let result = match action {
-                            LoginRetry::Sync => item.sync(bundle).map(|_| ()),
-                            LoginRetry::SetEnabled(enabled) => item.set_enabled(enabled, bundle),
-                        };
-                        match result {
-                            Ok(()) => {
-                                self.login_retry = None;
-                                self.login_toggle
-                                    .set_text(login_label(item.is_enabled(bundle)));
-                            }
-                            Err(error) => {
-                                eprintln!("open at login: cannot update LaunchAgent: {error}");
-                                self.login_retry = Some(action);
-                                self.login_toggle
-                                    .set_text("Open at login: Setup failed — click to retry");
-                                let hint = if error.kind() == std::io::ErrorKind::InvalidInput {
-                                    "Open at login failed — move Murmur to Applications and reopen it"
-                                } else {
-                                    "Open at login failed — check Library/LaunchAgents and Murmur Application Support permissions, then retry"
-                                };
-                                self.show(hint);
-                            }
-                        }
-                    }
-                }
                 "remote_review" if self.core.phase == Phase::Idle && self.recording_remote => {
                     self.review_remote()
                 }
@@ -2191,13 +2121,6 @@ impl Shell {
             self.status(&self.ready());
         }
         self.pill.render(look, now);
-    }
-}
-fn login_label(enabled: bool) -> &'static str {
-    if enabled {
-        "Open at login: On"
-    } else {
-        "Open at login: Off"
     }
 }
 fn profile_name(profile: crate::remote::Profile) -> &'static str {
@@ -2588,16 +2511,6 @@ fn request_microphone() {
         }
     }
 }
-/// The standalone app: its own activation policy, tray icon and run loop.
-pub fn run() -> Result<(), String> {
-    let mtm = MainThreadMarker::new().ok_or("AppKit requires the main thread")?;
-    let app = NSApplication::sharedApplication(mtm);
-    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-    app.finishLaunching();
-    let (_shell, _timer) = start(mtm, None)?;
-    app.run();
-    Ok(())
-}
 
 /// What a host app gives the dictation shell it mounts in its own process.
 pub struct Embed {
@@ -2777,12 +2690,11 @@ struct Items {
     reopen: MenuItem,
     remote_toggle: MenuItem,
     remote_profile: MenuItem,
-    login_toggle: MenuItem,
 }
 
 impl Items {
-    /// Embedded, the menu is every standalone item in the same order except
-    /// "Open at login" and "Quit", which belong to the host app (D7).
+    /// Embedded, the menu is every item in the same order except "Quit",
+    /// which belongs to the host app (D7).
     fn build(embedded: bool, local_fixture: bool, paths: Paths) -> Result<Self, String> {
         let item = |name: &str, text: &str| MenuItem::with_id(embed::id(name), text, true, None);
         let root = if embedded {
@@ -2802,7 +2714,6 @@ impl Items {
         let setup = item("setup", "Set up permissions");
         let reopen = item("reopen", "Reopen Murmur");
         let quit = item("quit", "Quit Murmur");
-        let login_toggle = item("open_at_login", login_label(false));
         let remote_toggle = item("remote_mode", "Remote review mode: Off");
         let remote_review = item("remote_review", "Review for RustDesk…");
         let remote_profile = item("remote_profile", "Remote paste shortcut: macOS ⌘V");
@@ -2823,12 +2734,11 @@ impl Items {
             &remote_review,
             &restore,
             &local_restore,
-            &login_toggle,
             &setup,
             &reopen,
             &quit,
         ] {
-            let hosts = entry.id() == login_toggle.id() || entry.id() == quit.id();
+            let hosts = entry.id() == quit.id();
             if !(embedded && hosts) {
                 root.append(entry)?;
             }
@@ -2855,7 +2765,6 @@ impl Items {
             reopen,
             remote_toggle,
             remote_profile,
-            login_toggle,
         })
     }
 }

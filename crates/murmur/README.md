@@ -1,97 +1,66 @@
-# Murmur
+# Dictation (`crates/murmur`)
 
-[![CI](https://github.com/nolanmak/Murmur/actions/workflows/ci.yml/badge.svg)](https://github.com/nolanmak/Murmur/actions/workflows/ci.yml)
-[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+Murmur's voice dictation and the `murmur` command line. **Hold Control, speak,
+release to insert. Esc cancels.** The workflow is inspired by
+[Wispr Flow](https://wisprflow.ai/features); there is no affiliation and no
+claim of feature parity.
 
-**Voice dictation for your Mac. Built at Ship Systems, shared as open source.**
+On macOS, dictation runs inside the Murmur app's own process (the `fotwd`
+daemon mounts it; see [the merge spec](../../docs/specs/MURMUR_MERGE.md)). Turn
+it on from the app's menu-bar icon under **Dictation**. It is off by default
+on a Mac that never ran the old standalone Murmur app, and the Accessibility
+and Input Monitoring permissions are requested only once it is on. There is no
+standalone macOS dictation app any more: `murmur run` on macOS prints
+"Dictation runs inside the app. Open it instead."
 
-A macOS voice dictation app built from FlyOnTheWall's Rust audio and transcription stack.
-**Hold Control, speak, release to insert. Esc cancels.** Murmur turns your speech
-into text, inspired by the dictation workflow of [Wispr Flow](https://wisprflow.ai/features).
-It is an independent, open-source Apache-2.0 project.
+On Linux, `murmur run` is still the standalone dictation window; see
+[Linux desktop controls](#linux-desktop-controls).
 
 ## Status
 
-Developer build with native hold-Control dictation, Deepgram/local Whisper and
-cloud-to-local fallback, bounded microphone ownership, a nonactivating indicator,
-and macOS text insertion. Language selection, vocabulary hints and deliberate
-spoken snippets now have native menu controls and guarded editing forms. It is
-**not feature-complete or release-validated**; permissions, IME and app/device
-compatibility still require the [manual QA checklist](docs/QA.md).
+Developer build: hold-Control dictation, Deepgram and local engines with
+cloud-to-local fallback, bounded microphone ownership, a nonactivating
+indicator, and macOS text insertion. Language selection, vocabulary hints and
+spoken snippets have menu controls and editing forms. It is **not
+feature-complete or release-validated**; permissions, IME and app/device
+compatibility still need the [manual QA checklist](../../docs/dictation/QA.md).
 
-The [GitHub issues](https://github.com/nolanmak/Murmur/issues) contain acceptance
-criteria, dependencies and test-first evidence. See [vocabulary editing](docs/vocabulary.md)
-for the native forms and capability limits. [Optional text cleanup](docs/text-cleanup.md)
-now has explicit provider opt-in and Offline-all controls. Real-model cleanup
-quality/latency, optional history, notarized distribution and additional platforms
-remain follow-on work. No claim
-of full Wispr Flow parity is made.
+## Build
 
-## Build and run
+Dictation is built as part of the app; follow the repository
+[README](../../README.md) (`just run`). The `murmur` CLI ships in the bundle
+at `Contents/MacOS/murmur`.
 
-Requires macOS 14.4+, Git, Xcode command-line tools, Rust installed through rustup
-(the toolchain is pinned to 1.95.0), and either a configured local Whisper engine or your own Deepgram API key.
-FlyOnTheWall does not need to be installed. This is a source-based developer preview;
-there is no signed/notarized public release yet.
-
-```sh
-git clone https://github.com/nolanmak/Murmur.git
-cd Murmur
-cp .env.example .env
-# Edit .env and set DEEPGRAM_API_KEY before starting the app.
-
-cargo test --locked --workspace
-cargo clippy --locked --all-targets -- -D warnings
-./scripts/build-app.sh
-open Murmur.app
-```
-
-The script signs with MURMUR_SIGN_IDENTITY when set, otherwise the local
-`FlyOnTheWall Dev` identity when present (unlocking its dev keychain), so macOS
-permissions survive rebuilds. Without either it signs ad-hoc and warns: macOS then
-drops Accessibility and Input Monitoring on every rebuild. Set
-MURMUR_REQUIRE_IDENTITY=1 to fail instead. The bundle is signed and verified in
-`target/stage` first; a failed signature leaves the installed app unchanged.
-It does not install a trust certificate or require a signing account. Start capture from the app bundle,
-not a shell process, so macOS assigns permissions to this app.
-
-1. At launch Murmur requests missing Microphone, Accessibility and Input Monitoring
-   grants one at a time. The idle pill and menu status name the missing grants.
-   **Set up permissions** opens the pane for the first missing grant.
+1. Turn on **Dictation** in the menu-bar icon's menu. Murmur then requests the
+   missing Microphone, Accessibility and Input Monitoring grants one at a
+   time. The idle pill and the menu's status line name what is missing, and
+   **Set up permissions** opens the pane for the first one.
 2. After granting Input Monitoring, choose **Reopen Murmur** if hold-Control
-   still does not work. Local dictation, automatic RustDesk dictation and remote
-   review all require Microphone and Accessibility before recording.
-3. Keep Wispr Flow on Fn. This app does not bind Fn.
-   Hold **Control for 350 ms** to begin dictation; a quick tap remains a normal Control key.
-   Modified Control shortcuts pass through normally.
-4. Click a supported editable field, hold Control and speak, then release. Esc cancels
-   during capture or processing. Pressing another key cancels dictation.
+   still does not work.
+3. Hold **Control for 350 ms** to begin; a quick tap remains a normal Control
+   key, and modified Control shortcuts pass through.
+4. Click an editable field, hold Control and speak, then release. Esc or any
+   other key cancels.
 5. If insertion is blocked, use **Copy Last Transcript (replaces clipboard)**
-   from the Control menu and paste manually. After a terminal or browser paste
-   request, wait for the text to appear, then choose **Restore clipboard from
-   local paste…**. A newer copy is kept.
+   and paste manually. After a terminal or browser paste, wait for the text
+   to appear, then choose **Restore clipboard from local paste…**.
 
 ## Credentials
 
-Same provider and Keychain namespace as FlyOnTheWall, read-only. Resolution order:
+Inside the app, dictation reads the Deepgram key from one place only: the
+app's Keychain item (service `com.flyonthewall.fotw`, account
+`apikey:deepgram`), which the recorder writes with `fotwd key set` or its
+settings page. Environment variables and `.env` files are ignored there.
+
+The `murmur` CLI and the Linux window resolve it in this order:
 
 1. Nonempty `DEEPGRAM_API_KEY` in the process environment.
-2. The file explicitly named by `FOTW_ENV_FILE`, otherwise `.env` beside the app
-   bundle, then `.env` in the working directory.
-3. FlyOnTheWall's Keychain entry: service `com.flyonthewall.fotw`, account `apikey:deepgram`.
-
-Use `.env.example` as the schema for your local `.env`. If your file is elsewhere,
-specify its path with `FOTW_ENV_FILE`; contents are parsed as data, never executed.
-Secrets are never bundled or committed. Finder launches can read `.env` beside
-`Murmur.app`. Keychain may request permission for the app's signing identity.
-
-Murmur retains its original internal bundle identifier, `com.shipsystems.texttospeech`,
-for macOS permission continuity. Existing `TTS_SIGN_IDENTITY` configuration remains
-supported; `MURMUR_SIGN_IDENTITY` takes precedence. Ad-hoc rebuilds may still require
-permission renewal.
+2. The file named by `FOTW_ENV_FILE`, otherwise `.env` beside the app bundle,
+   then `.env` in the working directory.
+3. The Keychain item above.
 
 ```sh
-cargo run -- doctor  # shows credential source, never the value
+murmur doctor  # shows the credential source, never the value
 ```
 
 ## Behavior and limits
@@ -112,48 +81,23 @@ cargo run -- doctor  # shows credential source, never the value
 - Optional Deepgram-to-local fallback is explicit; Local Whisper never falls back to cloud. LLM cleanup is separately opt-in; Offline-all selects local speech and disables cleanup. No screen context, analytics or vendor relay.
 - The microphone adapter uses the default device. Device faults cancel the current
   dictation; bounded background checks can report when input metadata is stable
-  again. Start a new dictation deliberately. See [microphone recovery](docs/microphone-startup.md)
+  again. Start a new dictation deliberately. See [microphone recovery](../../docs/dictation/microphone-startup.md)
   for ownership limits and the physical-device checks still pending.
-- Experimental [RustDesk review mode](docs/rustdesk.md) keeps the transcript for
+- Experimental [RustDesk review mode](../../docs/dictation/rustdesk.md) keeps the transcript for
   explicit review and manual clipboard paste. Automatic remote insertion and the
   macOS/Linux acceptance matrix are not yet verified.
 
-See [architecture](docs/ARCHITECTURE.md), [provenance](docs/PROVENANCE.md),
-[QA](docs/QA.md) and [contributing](CONTRIBUTING.md).
+See [architecture](../../docs/dictation/ARCHITECTURE.md), [provenance](../../docs/dictation/PROVENANCE.md),
+[QA](../../docs/dictation/QA.md) and [contributing](../../docs/dictation/CONTRIBUTING.md).
 
-Local macOS paste behavior and recovery are documented in [local paste](docs/local-paste.md).
+Local macOS paste behavior and recovery are documented in [local paste](../../docs/dictation/local-paste.md).
 
-## Contributing and support
+## License
 
-Bug reports, documentation improvements, and pull requests are welcome. See
-[CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow, or
-[open an issue](https://github.com/nolanmak/Murmur/issues) with your macOS version,
-reproduction steps, and expected behavior. Use synthetic text and remove private
-data from logs and screenshots. See [SECURITY.md](SECURITY.md) for sensitive reports.
-
-## License and credits
-
-Murmur is licensed under [Apache 2.0](LICENSE). Reused FlyOnTheWall components
-are credited in [NOTICE](NOTICE) and [the provenance record](docs/PROVENANCE.md).
-Murmur is an independent project inspired by Wispr Flow, with no affiliation or
-claim of feature parity.
-
-### Start automatically after restart
-
-Launch the packaged `Murmur.app` once. It enables **Open at login** by default,
-so Murmur opens when you sign in after restarting macOS. The menu's **Open at
-login: On/Off** item controls this setting; Off persists across manual launches.
-Launching an unpackaged development executable does not register a login item.
-
-The app maintains `~/Library/LaunchAgents/com.shipsystems.texttospeech.login.plist`
-and updates its target when launched from a new location. Keep the installed app
-at a permanent path, not in a temporary build/worktree directory. If setup fails,
-the menu offers a retry; check write access to `~/Library/LaunchAgents` and
-`~/Library/Application Support/Murmur`. Registration does not bypass macOS login
-or system background-item restrictions. Quitting Murmur intentionally stops it
-for the current session; the next login starts it again if the setting is On.
-
-Native validation and restart acceptance steps: [login startup QA](docs/login-startup.md).
+Apache 2.0; see [LICENSE](../../LICENSE), [NOTICE](NOTICE) and
+[the provenance record](../../docs/dictation/PROVENANCE.md). Report bugs in
+the repository's issues, with synthetic text and no private data in logs or
+screenshots; sensitive reports go through [SECURITY.md](../../SECURITY.md).
 
 ## Local transcription
 
@@ -163,10 +107,10 @@ Two local engines work offline after an explicit model install:
   only, run by the bundled `fotw-speechd` helper with Silero VAD in front. Install
   its model with **Transcription → Install Parakeet model…** or
   `murmur speech install-parakeet`, then choose **Local Parakeet** or run
-  `murmur speech parakeet`. See [Local Parakeet](docs/local-parakeet.md).
+  `murmur speech parakeet`. See [Local Parakeet](../../docs/dictation/local-parakeet.md).
 - **Local Whisper**: the managed whisper.cpp engine, for languages other than
   English. Choose **Local Whisper** or run `murmur speech whisper`. See
-  [setup, privacy and acceptance evidence](docs/local-whisper.md).
+  [setup, privacy and acceptance evidence](../../docs/dictation/local-whisper.md).
 
 A settings file from before Parakeet keeps Whisper as its local engine until you
 choose Parakeet.
@@ -176,7 +120,7 @@ shows words in the indicator while Control is held and types the final text
 about 50 ms after release. Run `murmur speech install-streaming` once, then
 choose it in the Transcription menu, run `murmur speech streaming`, or say
 "Murmur, use streaming". It falls back to the default local engine (Local Parakeet on a new install)
-when it isn't ready, and never uses the cloud. See [local streaming](docs/local-streaming.md).
+when it isn't ready, and never uses the cloud. See [local streaming](../../docs/dictation/local-streaming.md).
 
 ### Wi-Fi resilience
 
@@ -227,7 +171,7 @@ then `murmur vocabulary import vocabulary.json` to apply it to the next utteranc
 Recognition hints are sent to Deepgram; local Whisper explicitly reports that
 those hints are unavailable. Exact whole-utterance cues such as “insert snippet
 sign off” expand locally with either provider. See [the versioned schema,
-limits and import/export commands](docs/vocabulary.md). Native vocabulary editing is available; real-model accuracy evaluation remains in progress.
+limits and import/export commands](../../docs/dictation/vocabulary.md). Native vocabulary editing is available; real-model accuracy evaluation remains in progress.
 
 Choose **Language** in the menu bar, or save it with `murmur language es`
 (English is `en`). It shares the per-utterance vocabulary snapshot and profile import/export.
@@ -235,11 +179,11 @@ Cloud support and local model capabilities are checked before recording. The
 managed runtime supports languages advertised by its loaded model. Default
 base.en is English-only; other languages require an explicitly imported
 multilingual model. Plain external whisper.cpp servers without capabilities
-remain English-only from Murmur's point of view. See [language behavior](docs/vocabulary.md#explicit-language-selection).
+remain English-only from Murmur's point of view. See [language behavior](../../docs/dictation/vocabulary.md#explicit-language-selection).
 
 ### Linux desktop controls
 
-See the [Linux support matrix](docs/linux-support.md) for capability checks and
+See the [Linux support matrix](../../docs/dictation/linux-support.md) for capability checks and
 native validation status.
 
 On a Linux graphical desktop, install Python 3 with PyGObject and the GTK 3

@@ -100,7 +100,7 @@ const README_TMP_FILE: &str = ".flyonthewall-archive-readme.tmp";
 pub const PLAINTEXT_WARNING: &str = "\
 This archive is NOT ENCRYPTED.
 
-Your FlyOnTheWall library database is encrypted; the audio files beside it are
+Your Murmur library database is encrypted; the audio files beside it are
 not. This directory is plain text: every transcript, every note and every
 summary in it can be read by anyone — or any program — that can read these
 files. That is deliberate, because an export another tool cannot open is not an
@@ -109,9 +109,9 @@ shared drive, a synced folder or a backup service.
 
 Two consequences worth stating outright:
 
-  * Deleting a meeting inside FlyOnTheWall does not reach into this directory.
+  * Deleting a meeting inside Murmur does not reach into this directory.
   * If you asked for audio, the recordings here are unchanged copies of the
-    audio files FlyOnTheWall keeps on disk, which are not encrypted either.
+    audio files Murmur keeps on disk, which are not encrypted either.
 
 library.json         the manifest, and the tables shared across meetings
 meetings/<id>.json   one meeting each, complete: segments, word timings,
@@ -464,7 +464,7 @@ impl Db {
         }
         if manifest.schema_version > LATEST_SCHEMA_VERSION {
             return Err(StoreError::InvalidArgument(format!(
-                "this archive was written by a newer version of FlyOnTheWall \
+                "this archive was written by a newer version of Murmur \
                  (schema v{}, this build understands up to v{LATEST_SCHEMA_VERSION}); \
                  upgrade the app to import it",
                 manifest.schema_version
@@ -865,7 +865,7 @@ fn prepare_destination(dest: &Path, resume: bool) -> Result<()> {
         return Ok(());
     }
     Err(StoreError::InvalidArgument(format!(
-        "{} is not empty and does not look like a FlyOnTheWall archive; \
+        "{} is not empty and does not look like a Murmur archive; \
          refusing to write into it",
         dest.display()
     )))

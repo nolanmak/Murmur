@@ -117,7 +117,7 @@ fn an_unbundled_binary_is_flagged_even_when_it_was_not_run_from_a_terminal() {
 #[test]
 fn a_bundled_binary_launched_from_a_shell_is_still_the_terminals_grant() {
     // The trap the justfile warns about in as many words: running
-    // `FlyOnTheWall.app/Contents/MacOS/fotwd` from a terminal makes the
+    // `Murmur.app/Contents/MacOS/fotwd` from a terminal makes the
     // *terminal* the responsible process, exactly as a bare binary does. The
     // bundle only helps when the bundle is what gets launched — `open -a`,
     // Finder, launchd. A trust rule that keyed off "is it in a bundle" would

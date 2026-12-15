@@ -12,9 +12,15 @@ fn main() {
     let embedded = menu_outline(true, dir.path()).unwrap();
     assert!(standalone.len() > 20, "the real menu was built");
 
-    // Every standalone item, in the same order, except exactly the two the
-    // host app owns.
-    let hosts = |text: &str| text == "Quit Murmur" || text.starts_with("Open at login");
+    // Every item, in the same order, except exactly the one the host app
+    // owns. Launch at login is not offered at all (D10).
+    let hosts = |text: &str| text == "Quit Murmur";
+    assert!(
+        standalone
+            .iter()
+            .all(|(_, id, text)| id != "open_at_login" && !text.contains("login")),
+        "no login item is built"
+    );
     let shape = |lines: &[(usize, String, String)]| -> Vec<(usize, String)> {
         lines
             .iter()
@@ -26,7 +32,7 @@ fn main() {
         .filter(|(_, _, text)| hosts(text))
         .map(|(_, id, _)| id.as_str())
         .collect();
-    assert_eq!(removed, ["open_at_login", "quit"]);
+    assert_eq!(removed, ["quit"]);
     let kept: Vec<_> = standalone
         .iter()
         .filter(|(_, _, text)| !hosts(text))

@@ -33,15 +33,16 @@ transcripts, timings and limitations are in [the JSON report](local-whisper-qa.j
 
 ## Reproduce the raw-engine benchmark
 
-Install runtime/model explicitly using the runtime guide first. Start an engine
-with networking restricted (use a free port and your model path):
+Install runtime/model explicitly using the runtime guide first. From
+`crates/murmur`, start an engine with networking restricted (use a free port
+and your model path):
 
 ```sh
 sandbox-exec -f scripts/local-whisper-offline.sb whisper-server \
   --host 127.0.0.1 --port 17865 -m /absolute/path/to/model.bin
 ```
 
-In another terminal:
+In another terminal, also from `crates/murmur`:
 
 ```sh
 sandbox-exec -f scripts/local-whisper-offline.sb python3 \
@@ -55,6 +56,10 @@ never downloads a model or submits anything to a native agent. This benchmark
 tests the raw engine; the app-specific adapter tests remain necessary.
 
 ## Remaining gates and limits
+
+The [native release checklist](QA.md#local-speech-release-gate-on-m4) records
+the M4 gates and links the later M4 evidence. The M3 measurements above remain
+the baseline for the fixed synthetic corpus.
 
 Physical microphone/permission checks, real Control hold/release and focused
 app insertion, sleep/wake, and browser hardware acceptance have **not** been

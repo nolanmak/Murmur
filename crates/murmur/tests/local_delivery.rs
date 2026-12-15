@@ -5,7 +5,6 @@ fn every_delivery_failure_has_an_actionable_bounded_message() {
         Failure::MissingTarget,
         Failure::TargetChanged,
         Failure::SecureTarget,
-        Failure::UnsupportedTarget,
         Failure::UnsupportedClipboard,
         Failure::ClipboardChanged,
         Failure::ClipboardWriteFailed,
@@ -110,4 +109,13 @@ fn delivery_recovery_accounts_for_transcript_availability_and_clipboard_restore(
         }
     }
     assert!(!Failure::SecureTarget.message().contains("Transcript ready"));
+}
+
+#[test]
+fn unsupported_target_preflight_explains_the_rejection_without_promising_a_transcript() {
+    let message = Failure::UnsupportedTarget.message();
+    assert!(message.contains("does not support dictation"), "{message}");
+    assert!(message.contains("choose an editable text field"));
+    assert!(!message.contains("Transcript ready"));
+    assert!(!message.contains("Copy Last Transcript"));
 }

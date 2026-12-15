@@ -202,7 +202,7 @@ Synthetic [desktop](speech-ui/saved-desktop.png) and
 [390px](speech-ui/saved-mobile.png) views show the real saved-history response.
 
 Startup native recovery and retry controls remain part of
-[#12](https://github.com/nolanmak/FlyOnTheWall/issues/12).
+[#12](https://github.com/nolanmak/Murmur/issues/12).
 
 ## Explicit model setup
 
@@ -468,7 +468,7 @@ accepts only checksum-verified public small.en weights and the public JFK WAV; i
 exercises both reconnect handoff and local restart without capture devices or paid
 provider calls. These checks do not prove signed-app device recovery, human speech
 quality, cold-start performance or contention between both apps. The roadmap in
-[#124](https://github.com/nolanmak/FlyOnTheWall/issues/124) retains those gates.
+[#124](https://github.com/nolanmak/Murmur/issues/124) retains those gates.
 
 ## Inspecting the live status UI
 

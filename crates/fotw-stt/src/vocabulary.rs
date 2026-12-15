@@ -1,5 +1,5 @@
 //! Versioned, credential-free vocabulary contract. No filesystem or provider IO.
-//! Adapted from nolanmak/Murmur at 9c6723f07e6996dd0aeca87919211cc5519cc7cc (Apache-2.0).
+//! Adapted from nolanmak/murmur-deprecated at 9c6723f07e6996dd0aeca87919211cc5519cc7cc (Apache-2.0).
 use crate::CustomVocabulary;
 use serde::{Deserialize, Serialize};
 /// Maximum serialized profile size, including whitespace.

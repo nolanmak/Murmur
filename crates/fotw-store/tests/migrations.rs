@@ -3,22 +3,8 @@
 //! binary (docs/REQUIREMENTS.md 9.1).
 
 use fotw_store::{Db, LATEST_SCHEMA_VERSION, SearchQuery, StoreError};
-use rusqlite::Connection;
-
 mod common;
-use common::{test_key, tmp_db};
-
-/// Open a raw connection the way [`Db`] does, to build "old" or "future"
-/// databases the public API deliberately cannot produce.
-fn raw(path: &std::path::Path) -> Connection {
-    let conn = Connection::open(path).unwrap();
-    conn.execute_batch(&format!(
-        "PRAGMA key = \"x'{}'\";PRAGMA cipher_page_size = 4096;",
-        "01".repeat(32)
-    ))
-    .unwrap();
-    conn
-}
+use common::{raw_fixture_db as raw, test_key, tmp_db};
 
 #[test]
 fn a_fresh_database_lands_on_the_latest_version() {

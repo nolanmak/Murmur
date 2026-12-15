@@ -4,13 +4,13 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="referrer" content="no-referrer" />
-    <title>FlyOnTheWall</title>
+    <title>Murmur</title>
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/assets/app.css" />
   </head>
   <body>
     <header>
-      <h1>FlyOnTheWall</h1>
+      <h1>Murmur</h1>
       <input
         id="search"
         aria-label="Search meetings, notes, and transcripts"
@@ -53,6 +53,16 @@
       <button id="capture-save" type="button" disabled>Save audio exclusions</button>
       <button id="capture-reload" type="button">Reload saved choice</button>
       <p id="capture-status" class="gh-note" role="status"></p>
+    </details>
+    <details id="retention-settings" class="gh-settings" hidden>
+      <summary id="retention-summary">Meeting retention: loading saved choice…</summary>
+      <p id="retention-disclosure" class="gh-note">How long to keep each new meeting. When it expires, the whole meeting is deleted: transcript, summary, notes, audio and its disclosure record. Recording is refused until this is set.</p>
+      <label class="gh-field">Keep meetings for (days)
+        <input id="retention-days" type="number" min="1" step="1" inputmode="numeric" placeholder="e.g. 30 or 1826 (5 years)" autocomplete="off" />
+      </label>
+      <p class="gh-note">Changes apply to meetings recorded after you save. Tell participants this period; the disclosure kit includes it.</p>
+      <button id="retention-save" type="button">Save meeting retention</button>
+      <p id="retention-status" class="gh-note" role="status"></p>
     </details>
     <details id="speech-settings" class="gh-settings speech-settings" hidden>
       <summary>Transcription</summary>

@@ -1,4 +1,4 @@
-# FlyOnTheWall build + packaging.
+# Murmur build + packaging.
 #
 # Deliberately hand-rolled rather than cargo-bundle / cargo-packager / cargo-dist:
 #   - cargo-dist cannot produce .app bundles at all
@@ -14,7 +14,7 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 bundle_id  := "com.flyonthewall.fotw"
-app_name   := "FlyOnTheWall"
+app_name   := "Murmur"
 build_dir  := "packaging/build"
 app        := build_dir / app_name + ".app"
 dev_cert   := env_var_or_default("FOTW_DEV_CERT_DIR", env_var("HOME") / ".fotw-dev-cert")
@@ -181,14 +181,17 @@ seam:
 
 # ---------------------------------------------------------------- bundle
 
-# Assemble FlyOnTheWall.app around the daemon binary.
+# Assemble Murmur.app around the daemon binary.
 bundle profile="release":
     #!/usr/bin/env bash
     set -euo pipefail
-    CARGO_BUILD_JOBS={{jobs}} cargo build -p fotwd {{ if profile == "release" { "--release" } else { "" } }}
+    CARGO_BUILD_JOBS={{jobs}} cargo build -p fotwd -p murmur {{ if profile == "release" { "--release" } else { "" } }}
     rm -rf "{{app}}"
     mkdir -p "{{app}}/Contents/MacOS" "{{app}}/Contents/Resources"
     cp "target/{{profile}}/fotwd" "{{app}}/Contents/MacOS/fotwd"
+    # The `murmur` CLI (agent voice, speech setup). Dictation itself runs in
+    # fotwd; `murmur run` from here only says so.
+    cp "target/{{profile}}/murmur" "{{app}}/Contents/MacOS/murmur"
     if [[ -n "{{speechd}}" ]]; then
         just speechd-helper
         mkdir -p "{{app}}/Contents/Helpers"
@@ -202,7 +205,7 @@ bundle profile="release":
     echo "✓ assembled {{app}}"
 
 # THIRD_PARTY_NOTICES.md holds the notices and license texts for what fotwd
-# links, plus the icon credit, and `bundle` copies it into the app. Run this
+# links, and `bundle` copies it into the app. Run this
 # after any Cargo.lock change and commit the result. The cargo-about config
 # and template live in packaging/licenses/.
 # Regenerate THIRD_PARTY_NOTICES.md from Cargo.lock.
@@ -336,6 +339,8 @@ verify-bundle:
             esac
         done < <(find "{{app}}/Contents/Helpers" -type f -perm +111)
     fi
+    # The CLI must be the same keychain principal as the app.
+    scripts/verify-bundle-cli.sh "{{app}}" "{{bundle_id}}" || fail=1
     if ! codesign --verify --deep --strict "{{app}}" 2>/dev/null; then
         echo "✗ codesign --verify --deep --strict fails" >&2; fail=1
     fi
@@ -489,6 +494,12 @@ dev-sign: (bundle "debug")
                 --sign "{{dev_ident}}" "$helper"
         done < <(find "{{app}}/Contents/Helpers" -type f -perm +111)
     fi
+    # The bundled CLI, before the bundle that seals it, and under the app's
+    # identifier: left to its file name it would be a second keychain
+    # principal (see the bare binaries below).
+    codesign --force --options runtime --timestamp=none -i "{{bundle_id}}" \
+        --entitlements packaging/entitlements.plist \
+        --sign "{{dev_ident}}" "{{app}}/Contents/MacOS/murmur"
     codesign --force --options runtime --timestamp=none \
         --entitlements packaging/entitlements.plist \
         --sign "{{dev_ident}}" "{{app}}"
@@ -508,7 +519,7 @@ dev-sign: (bundle "debug")
     # dialog -- invisible under launchd, in CI or over SSH, where it blocks
     # forever with no output. They are one product and share one library key,
     # so they get one identifier.
-    for bin in target/debug/fotwd target/debug/fotw target/debug/examples/*; do
+    for bin in target/debug/fotwd target/debug/fotw target/debug/murmur target/debug/examples/*; do
         # Skip cargo's hashed duplicates, debug info and dep files.
         case "$bin" in *.d|*.dSYM|*-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) continue ;; esac
         if [ -f "$bin" ] && [ -x "$bin" ]; then
@@ -663,6 +674,11 @@ release-sign identity:
           | xargs -0 -r -n1 codesign --force --options runtime --timestamp -i "{{speechd_id}}" \
                 --entitlements packaging/speechd-entitlements.plist --sign "{{identity}}"
     fi
+    # The bundled CLI sits directly in Contents/MacOS, which the find above
+    # skips, and needs the app's identifier rather than its file name.
+    codesign --force --options runtime --timestamp -i "{{bundle_id}}" \
+        --entitlements packaging/entitlements.plist \
+        --sign "{{identity}}" "{{app}}/Contents/MacOS/murmur"
     # --timestamp is not optional: omitting it passes local verification and is
     # rejected only after the round trip to Apple.
     codesign --force --options runtime --timestamp \

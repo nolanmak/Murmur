@@ -63,7 +63,7 @@ and cleanup, and never on Deepgram text, which already had the hints as
 keyterms. The progress label and completion message name the engine: "Local
 Parakeet: N vocabulary corrections available" (or "Local Whisper: …").
 Deterministic snippets still apply to the winning local transcript afterwards.
-See FlyOnTheWall `docs/VOCABULARY.md` for the exact rules.
+See `docs/VOCABULARY.md` for the exact rules.
 
 On the nolanmak/murmur-deprecated#118 synthetic technical-term clips with whisper large-v3-turbo, local
 term recall rose from 10/14 to 13/14 with those terms as hints, and WER fell
