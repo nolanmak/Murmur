@@ -2,7 +2,7 @@
 //! Verification and the native ABI are shared with the app's experimental
 //! backend (`fotw_pipeline::localvqe`), so both measure the same code.
 use super::*;
-use fotw_pipeline::localvqe::{self, PinnedModel, Runtime, StreamingBackend, V1_2, V1_4_AEC};
+use fotw_pipeline::localvqe::{self, PinnedModel, Runtime, V1_2, V1_4_AEC};
 use std::{ffi::OsString, path::Path};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -20,6 +20,14 @@ fn paths<'a>(
     // Validate the allowlisted model before loading any native code.
     let model = localvqe::verify(model_path, &EVALUATED)?;
     Ok((model, library, model_path))
+}
+
+/// Every load is pinned to the one model the report names, so a file swapped
+/// between cases cannot be measured under the first file's identity.
+fn load(library: &Path, model_path: &Path, model: &'static PinnedModel) -> Result<Runtime> {
+    // SAFETY: the operator explicitly supplies a runtime they built from the
+    // pinned LocalVQE revision (see README); only the model can be verified.
+    Ok(unsafe { Runtime::load(library, model_path, &[model], 2) }?)
 }
 
 pub(super) fn run(args: &[OsString]) -> Result<()> {
@@ -66,13 +74,13 @@ pub(super) fn run(args: &[OsString]) -> Result<()> {
                 let out = if backend == "passthrough" {
                     mic.clone()
                 } else {
-                    Runtime::load(library, model_path, &EVALUATED, 2)?
-                        .process_batch(&mic, reference)?
+                    load(library, model_path, model)?.process_batch(&mic, reference)?
                 };
+                let wall_ms = started.elapsed().as_secs_f64() * 1000.0;
                 if case == "near-only" {
                     lag = delay(&near, &out);
                 }
-                results.push(serde_json::json!({"backend":backend,"case":case,"metrics":metrics(clean,if case=="near-only" {&zero}else{&echo},&out,lag),"wall_ms_including_model_load":started.elapsed().as_secs_f64()*1000.0}));
+                results.push(serde_json::json!({"backend":backend,"case":case,"metrics":metrics(clean,if case=="near-only" {&zero}else{&echo},&out,lag),"wall_ms_including_model_load":wall_ms}));
             }
         }
         fixtures.push(serde_json::json!({"fixture":label,"far_seed":far_seed,"near_seed":near_seed,"room_taps":taps,"signal_qualification":quality_report(&results),"results":results}));
@@ -90,15 +98,15 @@ pub(super) fn run(args: &[OsString]) -> Result<()> {
 pub(super) fn run_clocked(args: &[OsString]) -> Result<()> {
     let (model, library, model_path) = paths(args, "--local-vqe-clocked-signals")?;
     // Load once up front so an unusable runtime fails before any fixture.
-    drop(Runtime::load(library, model_path, &EVALUATED, 2)?);
+    drop(load(library, model_path, model)?);
     let mut failure = None;
     let mut run = |far: &[f32],
                    mic: &[f32],
                    render: &[fotw_pipeline::ring::CaptureObservation],
                    capture: &[fotw_pipeline::ring::CaptureObservation]| {
-        match Runtime::load(library, model_path, &EVALUATED, 2) {
+        match load(library, model_path, model) {
             Ok(runtime) => clocked::run_backend(
-                StreamingBackend::new(runtime),
+                localvqe::StreamingBackend::new(runtime),
                 far,
                 mic,
                 render,
@@ -126,7 +134,7 @@ pub(super) fn run_clocked(args: &[OsString]) -> Result<()> {
     report["cpu_threads"] = 2.into();
     report["additional_noise_gate_enabled"] = false.into();
     report["streaming_hop_samples"] = localvqe::HOP_SAMPLES.into();
-    report["declared_delay_samples"] = StreamingBackend::<Runtime>::DELAY_SAMPLES.into();
+    report["declared_delay_samples"] = localvqe::StreamingBackend::<Runtime>::DELAY_SAMPLES.into();
     report["synthetic_near_is_not_speech"] = true.into();
     report["speech_retention_qualified"] = false.into();
     println!("{report}");
@@ -171,7 +179,7 @@ mod tests {
         let missing =
             std::env::temp_dir().join(format!("fotw-localvqe-absent-{}.gguf", std::process::id()));
         assert!(!missing.exists());
-        let error = Runtime::load(Path::new(&library), &missing, &EVALUATED, 2)
+        let error = load(Path::new(&library), &missing, &V1_4_AEC)
             .err()
             .expect("missing model must fail")
             .to_string();

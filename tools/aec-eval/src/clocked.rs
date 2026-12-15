@@ -348,6 +348,7 @@ pub(super) type Candidate<'a> = (
 );
 /// Compare a candidate with passthrough, the recovery control and the best
 /// native relearning profile from #207 on the unchanged fixtures and gates.
+#[cfg(feature = "local-vqe")]
 pub(super) fn candidate_probe(candidate: Candidate<'_>) -> serde_json::Value {
     probe_with_reference(true, false, Some(candidate))
 }
@@ -545,6 +546,15 @@ mod tests {
         );
         assert_eq!(out.len(), mic.len());
         assert_eq!(clocks["backend_failures"], 0);
+        // All-raw fallback would also match the microphone, so require that
+        // the hop-sized backend processed everything but the ~2 s of clock
+        // acquisition (the 160-sample native backend processes 285,824 here).
+        let processed = clocks["processed_samples"].as_u64().unwrap();
+        assert!(
+            processed >= mic.len() as u64 * 85 / 100,
+            "only {processed} of {} samples processed",
+            mic.len()
+        );
         // Delay compensation puts every processed sample back on the original
         // clock; raw fallback is already checked exactly inside the driver.
         let mismatched = out.iter().zip(&mic).filter(|(a, b)| a != b).count();
