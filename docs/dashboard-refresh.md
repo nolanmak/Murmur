@@ -243,3 +243,27 @@ This advances #123 without closing its full memory/accessibility/physical
 acceptance. No capture, provider, credential, clipboard, installed app or user
 library was used. Owned preview servers, temporary libraries and one-use URL
 files were removed; the fixture stores no real conversation data.
+
+## Library and reading surfaces
+
+The library has its own heading and search field above the scrolling meeting
+list. On narrow screens it sits above the reading pane. The Murmur header keeps
+the logo, recording state, elapsed time and Stop in reach above both panes.
+
+Notes stay above the summary, because they are the user's own words. Summary,
+notes, transcript and sharing all use the same surface, border, spacing and
+type tokens. When the reading column gets narrow, the transcript puts each
+line's metadata above its words.
+
+Loading and errors now show up where they happen. The library pane says when
+it is loading or searching, or when it cannot load. The detail pane says when a
+meeting is loading or cannot be opened. A list request that is still in flight
+can no longer replace newer search results, and a background library refresh
+leaves an active search alone. While a recording is starting or finishing,
+the header button still reads "Return to recording", so a failed saved-meeting
+load always leaves a way back. `crates/fotw-web/tests/ui/live-transcript.cjs`
+covers each of these.
+
+This rebuilds the work from #406 on the current Murmur UI, without the earlier
+pre-rename screenshots. Active-window keyboard and focus-ring checks, actual
+200% browser zoom and screen-reader acceptance remain open for #123.
