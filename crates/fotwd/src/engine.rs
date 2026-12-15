@@ -275,12 +275,28 @@ pub enum Engine {
 pub struct LocalEngine {
     config: crate::local_summary::RuntimeConfig,
     settings_version: fotw_store::SettingVersion,
+    /// A runtime the test already owns, used instead of launching one.
+    #[cfg(test)]
+    pub(crate) fixture: Option<std::sync::Arc<crate::local_summary::LocalAdapter>>,
 }
 
 #[cfg(target_os = "macos")]
 impl LocalEngine {
     pub(crate) fn config(&self) -> &crate::local_summary::RuntimeConfig {
         &self.config
+    }
+
+    /// An engine that serves every job from `adapter` and never shuts it down.
+    #[cfg(test)]
+    pub(crate) fn fixture(
+        adapter: std::sync::Arc<crate::local_summary::LocalAdapter>,
+        settings_version: fotw_store::SettingVersion,
+    ) -> Engine {
+        Engine::Local(Box::new(Self {
+            config: adapter.config().clone(),
+            settings_version,
+            fixture: Some(adapter),
+        }))
     }
 }
 
@@ -410,6 +426,8 @@ pub fn resolve_engine_detailed(store: &dyn KeyStore, db: &Db) -> EngineResolutio
             EngineResolution::Engine(Engine::Local(Box::new(LocalEngine {
                 config,
                 settings_version: version,
+                #[cfg(test)]
+                fixture: None,
             })))
         });
     }

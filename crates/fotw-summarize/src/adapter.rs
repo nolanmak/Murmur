@@ -203,11 +203,44 @@ pub trait LlmAdapter: Send + Sync {
     /// The model id, for logging and the meeting record. Not for branching.
     fn model_id(&self) -> &str;
 
+    /// Check a fully assembled request against the runtime's context limit.
+    /// Adapters without an exact tokenizer leave context planning to the caller.
+    fn check_context<'a>(
+        &'a self,
+        _request: &'a LlmRequest,
+    ) -> BoxFuture<'a, Result<(), SummarizeError>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Run one call.
     fn complete<'a>(
         &'a self,
         request: &'a LlmRequest,
     ) -> BoxFuture<'a, Result<LlmResponse, SummarizeError>>;
+}
+
+impl<T: LlmAdapter + ?Sized> LlmAdapter for std::sync::Arc<T> {
+    fn capabilities(&self) -> Capabilities {
+        (**self).capabilities()
+    }
+
+    fn model_id(&self) -> &str {
+        (**self).model_id()
+    }
+
+    fn check_context<'a>(
+        &'a self,
+        request: &'a LlmRequest,
+    ) -> BoxFuture<'a, Result<(), SummarizeError>> {
+        (**self).check_context(request)
+    }
+
+    fn complete<'a>(
+        &'a self,
+        request: &'a LlmRequest,
+    ) -> BoxFuture<'a, Result<LlmResponse, SummarizeError>> {
+        (**self).complete(request)
+    }
 }
 
 #[cfg(test)]

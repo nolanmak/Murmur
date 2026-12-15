@@ -485,6 +485,11 @@ async fn generate_with(
 ) -> Result<SharingDocument, String> {
     tokio::time::timeout(DEADLINE, async {
         let mut req = request(input, prefs, model);
+        let caps = adapter.capabilities();
+        req.max_output_tokens = req.max_output_tokens.min(caps.max_output_tokens);
+        if let Some(document) = &mut req.document {
+            document.cache_ttl = caps.clamp_ttl(document.cache_ttl);
+        }
         let first = complete_document(adapter, &req).await?;
         match decode(&first, input) {
             Ok(doc) => Ok(doc),
