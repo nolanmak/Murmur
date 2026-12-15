@@ -290,6 +290,4 @@ macOS 14.4+ first (Core Audio process taps, Developer ID, no Mac App Store). The
 
 Murmur is licensed under the Apache License 2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE). No GPL/AGPL code enters the tree, and `cargo deny check licenses` enforces the dependency license allowlist in CI.
 
-The app icon (`packaging/AppIcon.svg`, `packaging/AppIcon.icns`) and the dashboard favicon (`crates/fotw-web/ui/favicon.svg`) are derived from ["Fly"](https://game-icons.net/1x1/delapouite/fly.html) by Delapouite, licensed under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). The fly is recoloured green and set on a transparent background for the favicon, and on a rounded dark tile for the app icon.
-
 Notices and license texts for the third-party Rust crates and the C libraries compiled into the app (SQLCipher, SQLite, OpenSSL and libopus) are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), which `just licenses` regenerates.
