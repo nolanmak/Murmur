@@ -854,8 +854,11 @@ impl Shell {
                 .unwrap_or_else(|_| std::env::temp_dir().join("murmur-microphone-restarts")),
         );
         let (sender, input) = mpsc::sync_channel(128);
-        let tap = EventTap::new(sender.clone());
         let permissions = permission_snapshot(signed_ad_hoc());
+        let tap = permissions
+            .input_monitoring
+            .then(|| EventTap::new(sender.clone()))
+            .flatten();
         eprintln!("{}", permissions.report(tap.is_some()));
         let (completed, result) = mpsc::channel();
         Ok(Self {
@@ -1094,8 +1097,8 @@ impl Shell {
     fn now(&self) -> u64 {
         self.launched.elapsed().as_millis() as u64
     }
-    /// Re-reads every grant, walks launch onboarding and refreshes the named warning.
-    fn check_permissions(&mut self) {
+    /// Keep the cached permission status in sync for both polling and user actions.
+    fn refresh_permissions(&mut self) -> Snapshot {
         let snapshot = permission_snapshot(self.permissions.ad_hoc);
         if permissions::newly_granted(&self.permissions, &snapshot)
             .contains(&Grant::InputMonitoring)
@@ -1105,16 +1108,6 @@ impl Shell {
             self.tap = EventTap::new(self.sender.clone());
         }
         self.permissions = snapshot;
-        if self.onboarding.waiting() && self.prompted_at.elapsed() >= PROMPT_WAIT {
-            self.onboarding.expire_wait(&snapshot);
-        }
-        if self.core.phase == Phase::Idle
-            && self.microphone_startup.state() == crate::capture::MicrophoneState::Idle
-            && let Some(grant) = self.onboarding.next(&snapshot)
-        {
-            self.prompted_at = Instant::now();
-            perform(permissions::request(grant, &snapshot));
-        }
         let warning = snapshot.warning().or_else(|| {
             self.tap.is_none().then(|| {
                 format!(
@@ -1130,10 +1123,24 @@ impl Shell {
                 self.status(&self.ready());
             }
         }
+        snapshot
+    }
+    fn check_permissions(&mut self) {
+        let snapshot = self.refresh_permissions();
+        if self.onboarding.waiting() && self.prompted_at.elapsed() >= PROMPT_WAIT {
+            self.onboarding.expire_wait(&snapshot);
+        }
+        if self.core.phase == Phase::Idle
+            && self.microphone_startup.state() == crate::capture::MicrophoneState::Idle
+            && let Some(grant) = self.onboarding.next(&snapshot)
+        {
+            self.prompted_at = Instant::now();
+            perform(permissions::request(grant, &snapshot));
+        }
     }
     /// Refuses a dictation that cannot be delivered, naming the grant and opening its pane.
     fn permitted(&mut self, route: Route) -> bool {
-        let snapshot = permission_snapshot(self.permissions.ad_hoc);
+        let snapshot = self.refresh_permissions();
         let Err(grant) = snapshot.gate(route) else {
             return true;
         };
@@ -1227,7 +1234,12 @@ impl Shell {
             return;
         }
         self.recording_remote = route == Route::RemoteReview;
-        let focus = match self.preflight_focus() {
+        let focus = self.preflight_focus();
+        // Focus settling can outlast a grant change, even when it finds no target.
+        if !self.permitted(route) {
+            return;
+        }
+        let focus = match focus {
             Ok(focus) => focus,
             Err(reason) => {
                 self.cancel();
@@ -1235,10 +1247,6 @@ impl Shell {
                 return;
             }
         };
-        // Focus settling can outlast a grant change. Recheck before capture.
-        if !self.permitted(route) {
-            return;
-        }
         self.begin_attempt(focus, "◌ Starting microphone…");
         let control = self.control.clone();
         let completed = self.completed.clone();
@@ -1931,7 +1939,7 @@ impl Shell {
                 }
                 "setup" => {
                     self.cancel();
-                    let snapshot = permission_snapshot(self.permissions.ad_hoc);
+                    let snapshot = self.refresh_permissions();
                     match snapshot.missing().first() {
                         Some(&grant) => {
                             open_settings(grant);
