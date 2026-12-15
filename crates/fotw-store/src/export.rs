@@ -421,6 +421,28 @@ row_type!(
         /// an engine's own stderr.
         #[serde(default)]
         enrich_detail: Option<String>,
+        /// Final capture health. Older meeting@1 documents have no report.
+        #[serde(default)]
+        capture_status: Option<String>,
+        /// Per-leg capture degradation and shutdown warnings.
+        #[serde(default)]
+        capture_detail: Option<String>,
+        #[serde(default)]
+        delete_after_ms: Option<i64>,
+    }
+);
+
+row_type!(
+    /// A row of `meeting_disclosures`.
+    DisclosureRow, "meeting_disclosures",
+    pk = ["id"], exclusive = [], {
+        id: String,
+        meeting_id: String,
+        channel: String,
+        notice: String,
+        actor: String,
+        disclosed_at_ms: i64,
+        recorded_at_ms: i64,
     }
 );
 
@@ -540,6 +562,8 @@ row_type!(
         provider: String,
         model: String,
         prompt_hash: String,
+        #[serde(default)]
+        map_reduced: Option<bool>,
         body_md: String,
         coverage: Option<f64>,
         input_tokens: Option<i64>,
@@ -627,6 +651,9 @@ pub struct MeetingDoc {
     pub schema: String,
     /// The meeting row.
     pub meeting: MeetingRow,
+    /// Append-only attestations of disclosure and Start acknowledgement.
+    #[serde(default)]
+    pub disclosures: Vec<DisclosureRow>,
     /// Attendees.
     pub participants: Vec<ParticipantRow>,
     /// Tag links.
@@ -704,6 +731,7 @@ impl Db {
         Ok(MeetingDoc {
             schema: MEETING_SCHEMA.to_owned(),
             meeting,
+            disclosures: self.fetch_by_meeting("ORDER BY recorded_at_ms, id", meeting_id)?,
             participants: self.fetch_by_meeting("ORDER BY id", meeting_id)?,
             meeting_tags: self.fetch_by_meeting("ORDER BY tag_id", meeting_id)?,
             tags: self.fetch_where(
@@ -848,6 +876,7 @@ impl_table_row!(
     SpeechReceiptRow,
     PostPassJobRow,
     PostPassWindowRow,
+    DisclosureRow,
     NoteRow,
     NoteAnchorRow,
     SummaryRow,
@@ -1188,6 +1217,14 @@ impl MeetingDoc {
             out.push('\n');
         }
 
+        if let Some(detail) = &m.capture_detail {
+            out.push_str("## Capture diagnostics\n\n");
+            for warning in detail.lines() {
+                out.push_str(&format!("- {}\n", export_metadata(warning, true)));
+            }
+            out.push('\n');
+        }
+
         out.push_str(&self.speech_history_text(true));
         out.push_str(&self.versions_text(true));
         if !self.segments.is_empty() {
@@ -1213,6 +1250,11 @@ impl MeetingDoc {
             },
             iso_date(m.started_at_ms)
         ));
+        if let Some(detail) = &m.capture_detail {
+            out.push_str("Capture diagnostics\n\n");
+            out.push_str(detail);
+            out.push_str("\n\n");
+        }
         out.push_str(&self.speech_history_text(false));
         out.push_str(&self.versions_text(false));
         out.push_str(&self.transcript_lines(""));
@@ -1566,7 +1608,7 @@ pub fn parse_yaml_scalar(s: &str) -> String {
 }
 
 /// Eastern wall-clock labels derived from one recording's capture start.
-pub struct TranscriptClock(Option<jiff::Zoned>);
+pub struct TranscriptClock(Option<jiff::ZonedDateTime>);
 
 impl TranscriptClock {
     /// Anchor clock labels to the original UTC capture timestamp.
@@ -1593,7 +1635,7 @@ impl TranscriptClock {
         else {
             return elapsed;
         };
-        let at = at.to_zoned(start.time_zone().clone());
+        let at = at.to_zoned_datetime(start.time_zone().clone());
         let format = if at.date() == start.date() {
             "%-I:%M:%S %p %Z"
         } else {

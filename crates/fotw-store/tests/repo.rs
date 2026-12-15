@@ -670,6 +670,7 @@ fn needing_summary_offers_the_oldest_unsummarised_meetings_and_never_a_failed_on
                 provider: "claude-cli".to_owned(),
                 model: "claude-cli".to_owned(),
                 prompt_hash: "h".to_owned(),
+                map_reduced: None,
                 body_md: "## Decisions".to_owned(),
                 coverage: None,
                 input_tokens: None,

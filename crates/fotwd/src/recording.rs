@@ -15,7 +15,7 @@
 //! the bundle:
 //!
 //! ```text
-//! open -a /path/to/FlyOnTheWall.app --args serve --port 8765
+//! open -a /path/to/Murmur.app --args serve --port 8765
 //! ```
 //!
 //! [`DaemonRecorder::launched_as_app`] reports which of the two happened, so
@@ -65,7 +65,7 @@
 //! Opus encoding and streaming transcription.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use fotw_audio::clock::{Clock, HostClock};
@@ -140,7 +140,7 @@ pub type Finisher = Box<dyn Fn(&Path, &SessionOutcome) -> Option<String> + Send 
 
 // An intentional skip resolves the save obligation just like a saved meeting.
 type SessionFinisher =
-    Box<dyn Fn(&Path, &SessionOutcome) -> Result<Option<String>, ()> + Send + Sync>;
+    Box<dyn Fn(&Path, &SessionOutcome, Option<&str>) -> Result<Option<String>, ()> + Send + Sync>;
 
 /// How a session decides whether, and how, to transcribe.
 ///
@@ -223,6 +223,12 @@ impl ReadyTap {
     }
 }
 
+#[derive(Default)]
+struct DiscardCompletion {
+    result: Mutex<Option<Result<(), String>>>,
+    done: Condvar,
+}
+
 /// A recording in flight, or one still writing itself to disk.
 struct Live {
     speech: crate::speech_status::SpeechMonitor,
@@ -237,6 +243,8 @@ struct Live {
     /// holds the mutex around the slot, so an atomic would buy nothing and
     /// invite a caller to touch it without one.
     stopped_at_ms: Option<u64>,
+    discard: Option<Arc<DiscardCompletion>>,
+    finalization_claimed: bool,
     /// So `status()` can report a provider failure while the meeting is still
     /// running, rather than leaving it to be discovered in an empty file.
     errors: SttErrors,
@@ -307,6 +315,7 @@ pub struct DaemonRecorder {
     transcription: TranscriptionFactory,
     capture_scope: Box<dyn Fn() -> Result<fotw_audio::SystemScope, String> + Send + Sync>,
     finish: Arc<SessionFinisher>,
+    production_library: bool,
     ceiling: Duration,
     ready_deadline: Duration,
     /// How long a session's wind-down may take before it stops waiting on the
@@ -374,6 +383,16 @@ impl DaemonRecorder {
     pub fn shutdown_status(&self) -> crate::recorder_lifecycle::ShutdownStatus {
         let slot = self.live.lock().unwrap_or_else(|e| e.into_inner());
         self.lifecycle.status(slot.is_some())
+    }
+
+    /// Refuse new recordings because the process is about to restart, or
+    /// lift that refusal. Checked under the same lock as admission, so no
+    /// recording can start after a restart was permitted.
+    pub fn set_relaunching(&self, relaunching: bool) {
+        let _slot = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        self.lifecycle
+            .relaunching
+            .store(relaunching, std::sync::atomic::Ordering::Release);
     }
 
     /// Observe state for the native indicator without opening any capture.
@@ -452,6 +471,15 @@ impl DaemonRecorder {
                 "the app is shutting down; recording was not started".into(),
             ));
         }
+        if self
+            .lifecycle
+            .relaunching
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(RecorderError::Failed(
+                "the app is restarting; recording was not started".into(),
+            ));
+        }
         if cancel.is_stopped() {
             return Err(RecorderError::Failed(
                 "recording start cancelled before capture".into(),
@@ -480,6 +508,8 @@ impl DaemonRecorder {
             stop: stop.clone(),
             started_at_ms,
             stopped_at_ms: None,
+            discard: None,
+            finalization_claimed: false,
             errors: control.errors.clone(),
         });
         drop(slot);
@@ -506,6 +536,16 @@ impl DaemonRecorder {
         // audio buffer reaches disk without a user-initiated Start recorded
         // first. Written *before* the tap opens, so a crash during capture
         // still leaves the record of who asked.
+        let meeting_days = if self.production_library {
+            let db = crate::open_library(&self.root).map_err(RecorderError::Failed)?;
+            Some(crate::retention::configured_meeting_days(&db).map_err(RecorderError::Failed)?)
+        } else {
+            None
+        };
+        control.preflight = Some(crate::disclosure::Preflight {
+            acknowledged_at_ms: Some(fotw_store::now_ms()),
+            meeting_days,
+        });
         let audit = AuditLog::at(&self.root);
         audit
             .record(AuditKind::SessionStart {
@@ -577,6 +617,8 @@ impl DaemonRecorder {
             self.on_ready.clone(),
             pending.work.take().expect("accepted work owner"),
             self.post_pass.get().cloned(),
+            self.production_library,
+            detected.and_then(|meeting| meeting.conference_url),
         ));
         pending.armed = false;
 
@@ -592,7 +634,7 @@ impl DaemonRecorder {
             let error = if preparing {
                 "local backup model preparation timed out; capture was not started. Waiting for native preparation to release its resources."
             } else {
-                "recording setup timed out; waiting for native setup to release its resources before another Start. A blocked Core Audio HAL may require restarting coreaudiod and the app."
+                "Recording setup timed out. If Start stays unavailable, restart the app."
             }.to_owned();
             // Deadlines bound the caller, not an OS operation. Every mode keeps
             // its native owner until spawn_session actually completes cleanup.
@@ -630,7 +672,7 @@ impl DaemonRecorder {
         // builds the per-leg supervisors from this backend and clock, opening
         // the taps inside its own task; a machine with no input device still
         // records the far end because the mic leg is optional there too.
-        Self::assemble(
+        let mut recorder = Self::assemble(
             root,
             handle,
             on_segment,
@@ -640,11 +682,15 @@ impl DaemonRecorder {
                 clock: Arc::new(HostClock),
             },
             Box::new(move || configured_transcription(&transcription_root)),
-            Box::new(move |root, outcome| persist_and_promote(root, outcome, &finish_ready)),
+            Box::new(move |root, outcome, conference_url| {
+                persist_and_promote(root, outcome, &finish_ready, conference_url)
+            }),
             UI_CEILING,
             READY_DEADLINE,
         )
-        .with_capture_scope(move || crate::capture_settings::configured(&capture_root))
+        .with_capture_scope(move || crate::capture_settings::configured(&capture_root));
+        recorder.production_library = true;
+        recorder
     }
 
     /// [`DaemonRecorder::new`] with every dependency named, for tests.
@@ -672,7 +718,7 @@ impl DaemonRecorder {
             on_ready,
             CaptureMode::Prebuilt(Arc::new(open_taps)),
             transcription,
-            Box::new(move |root, outcome| finish(root, outcome).map(Some).ok_or(())),
+            Box::new(move |root, outcome, _| finish(root, outcome).map(Some).ok_or(())),
             ceiling,
             ready_deadline,
         )
@@ -699,6 +745,7 @@ impl DaemonRecorder {
             capture,
             transcription,
             capture_scope: Box::new(|| Ok(fotw_audio::SystemScope::DefaultOutputMix)),
+            production_library: false,
             finish: Arc::new(finish),
             ceiling,
             ready_deadline,
@@ -909,7 +956,11 @@ fn keychain_transcription() -> Transcription {
 /// Never fails the save: a calendar that is off, slow or broken costs the
 /// meeting its calendar name and nothing else. The log line never names the
 /// event.
-fn calendar_link(root: &Path, outcome: &SessionOutcome) -> Option<crate::calendar::CalendarLink> {
+pub(crate) fn calendar_review(
+    root: &Path,
+    outcome: &SessionOutcome,
+    foreground_url: Option<&str>,
+) -> Option<crate::calendar::CaptureReview> {
     let started = i64::try_from(outcome.started_at_ms)
         .ok()
         .filter(|&s| s > 0)?;
@@ -917,19 +968,19 @@ fn calendar_link(root: &Path, outcome: &SessionOutcome) -> Option<crate::calenda
         .capture_ended_at_ms
         .and_then(|e| i64::try_from(e).ok())
         .unwrap_or_else(fotw_store::now_ms);
-    // Only the signed `.app` holds the calendar grant. A bare binary run from
-    // a terminal could inherit the terminal's grant and name a test meeting
-    // after a real event.
     if !DaemonRecorder::launched_as_app() {
         return None;
     }
     let (calendar, deadline) = crate::calendar::for_library_root(root);
-    match crate::calendar::lookup_match(calendar, started, ended, deadline) {
-        Ok(Some(link)) => {
-            journal::record("calendar : named the meeting after its calendar event");
-            Some(link)
-        }
-        Ok(None) => None,
+    match crate::calendar::lookup_capture(
+        calendar,
+        started,
+        ended,
+        deadline,
+        foreground_url,
+        |events| crate::calendar::capture_gaps(&outcome.dir, started, ended, events),
+    ) {
+        Ok(review) => Some(review),
         Err(e) => {
             journal::record(&format!("calendar : {e}; using the usual title"));
             None
@@ -957,6 +1008,7 @@ fn persist_and_promote(
     root: &Path,
     outcome: &SessionOutcome,
     ready: &ReadyTap,
+    foreground_url: Option<&str>,
 ) -> Result<Option<String>, ()> {
     if !outcome.segments.is_empty()
         && let Err(e) = session::append_segments(&outcome.dir, &outcome.segments)
@@ -965,27 +1017,13 @@ fn persist_and_promote(
     }
 
     let data_root = root.parent().unwrap_or(root).to_path_buf();
-    // A dated placeholder, not an epoch second: enrichment replaces it within
-    // seconds when there is speech to name, and a meeting recorded in silence
-    // keeps this forever (#76, and #67's transcript-less acceptance).
-    //
-    // The date it carries is UTC and says so, which reads as wrong to anyone
-    // not on it. That is a constraint, not an oversight: the workspace has no
-    // timezone database at all, so UTC is the only clock it can name honestly,
-    // and rendering true local time is a dependency decision. Read
-    // `dated_fallback_title`'s doc before reaching for a conversion here (#89).
-    let title = crate::enrich::dated_fallback_title(fotw_store::now_ms());
-    let persist = |db: &mut fotw_store::Db| {
-        crate::persist::persist_live_session(db, outcome, &title, || calendar_link(root, outcome))
-    };
-
     // The session's capture lease is held until here (see
     // `session::CaptureLease`): start-up recovery cannot index this meeting
     // while it is being saved. Released once the save has returned, because
     // archiving takes the lease itself, and a failed save is left to recovery.
     let library = crate::open_library(root);
     let saved = library.map(|mut db| {
-        let saved = persist(&mut db);
+        let saved = crate::persist::persist_capture_for_review(&mut db, outcome, foreground_url);
         (db, saved)
     });
     outcome.capture_lease.release();
@@ -1031,13 +1069,76 @@ fn persist_and_promote(
 
 impl RecorderControl for DaemonRecorder {
     fn start(&self) -> Result<RecordingStatus, RecorderError> {
+        if self.production_library {
+            return Err(RecorderError::Failed(
+                "confirm that everyone consented before recording".into(),
+            ));
+        }
+        self.start_with_acknowledgement()
+    }
+
+    fn start_with_acknowledgement(&self) -> Result<RecordingStatus, RecorderError> {
         self.start_admitted(StartOrigin::WebUi, StopSignal::new(), None)
     }
 
     fn stop(&self) -> Result<RecordingStatus, RecorderError> {
-        let mut slot = self.live.lock().unwrap_or_else(|e| e.into_inner());
-        let live = slot.as_mut().ok_or(RecorderError::NotRecording)?;
-        Ok(stop_live(live))
+        let (outcome, session_id) = {
+            let mut slot = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            match slot.as_mut() {
+                Some(live) => (Ok(stop_live(live)), live.ready.session_id()),
+                None => (Err(RecorderError::NotRecording), None),
+            }
+        };
+        // Issue Stop before writing the audit event so the sink cannot
+        // delay signalling capture or hold the recorder slot during I/O.
+        if let Err(e) = AuditLog::at(&self.root).record(AuditKind::WebStopRequested {
+            active: outcome.is_ok(),
+            session_id,
+        }) {
+            diag!("  ! could not audit web Stop request: {e}");
+        }
+        outcome
+    }
+
+    fn object(&self, session_id: &str) -> Result<RecordingStatus, RecorderError> {
+        let completion = {
+            let mut slot = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            let live = slot.as_mut().ok_or(RecorderError::NotRecording)?;
+            if live.ready.session_id().as_deref() != Some(session_id) {
+                return Err(RecorderError::Failed(
+                    "This recording has changed or finished.".into(),
+                ));
+            }
+            if let Some(completion) = &live.discard {
+                Arc::clone(completion)
+            } else {
+                if live.finalization_claimed {
+                    return Err(RecorderError::Failed("This recording has finished.".into()));
+                }
+                let completion = Arc::new(DiscardCompletion::default());
+                live.discard = Some(Arc::clone(&completion));
+                stop_live(live);
+                // Finalization claims the attempt under this same mutex.
+                if let Err(error) = crate::disclosure::mark_objection(&self.root.join(session_id)) {
+                    diag!("  ! could not mark objected-to capture for recovery: {error}");
+                }
+                completion
+            }
+        };
+        let result = completion.result.lock().unwrap_or_else(|e| e.into_inner());
+        let (result, _) = completion
+            .done
+            .wait_timeout_while(result, Duration::from_secs(15), |result| result.is_none())
+            .unwrap_or_else(|e| e.into_inner());
+        match result.as_ref() {
+            Some(Ok(())) => Ok(self.status()),
+            Some(Err(error)) => Err(RecorderError::Failed(format!(
+                "Recording stopped. Deletion could not finish: {error}"
+            ))),
+            None => Err(RecorderError::Failed(
+                "Stop requested. Deletion has not been confirmed yet.".into(),
+            )),
+        }
     }
 
     fn retry_capture(
@@ -1114,6 +1215,8 @@ async fn spawn_session(
     on_ready: ReadyTap,
     mut work: crate::recorder_lifecycle::WorkLease,
     post_pass: Option<Arc<crate::post_pass::controller::Controller>>,
+    production_library: bool,
+    conference_url: Option<String>,
 ) {
     // Prebuilt taps run the session that hands them over pre-started; the
     // supervised backend runs the one that builds a per-leg supervisor and
@@ -1161,6 +1264,51 @@ async fn spawn_session(
     // must be available even if a model never returns. Keep the recording slot
     // while a measured worker still owns native state, so repeated
     // Start requests cannot multiply blocked model instances.
+    let discard = {
+        let mut slot = live.lock().unwrap_or_else(|e| e.into_inner());
+        slot.as_mut()
+            .filter(|active| active.ready.same_session(&ready))
+            .and_then(|active| {
+                active.finalization_claimed = true;
+                active.discard.clone()
+            })
+    };
+    if let Some(completion) = discard
+        && let Some(session_id) = ready.session_id()
+    {
+        work.require_save();
+        let dir = root.join(&session_id);
+        if let Ok(outcome) = outcome {
+            outcome.capture_lease.release();
+        }
+        let result = tokio::task::spawn_blocking(move || -> Result<(), String> {
+            if production_library {
+                crate::open_library(&root)?
+                    .discard_capture_notes(&session_id)
+                    .map_err(|error| error.to_string())?;
+            }
+            crate::disclosure::remove_capture(&dir).map_err(|error| error.to_string())?;
+            work.saved();
+            Ok(())
+        })
+        .await;
+        let result = result
+            .map_err(|error| error.to_string())
+            .and_then(|result| result);
+        if let Err(error) = &result {
+            diag!("  ! could not delete objected-to capture: {error}");
+        }
+        *completion.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+        completion.done.notify_all();
+        if speech.has_retained_native_worker() {
+            while speech.has_retained_native_worker() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+        clear_session_slot(&live, &ready);
+        return;
+    }
+
     if speech.has_retained_native_worker() {
         let live = Arc::clone(&live);
         let ready = ready.clone();
@@ -1214,7 +1362,7 @@ async fn spawn_session(
             // Blocking work — Opus encoding and SQLite — off the runtime.
             let root2 = root.clone();
             tokio::task::spawn_blocking(move || {
-                let persisted = (finish)(&root2, &outcome);
+                let persisted = (finish)(&root2, &outcome, conference_url.as_deref());
                 if persisted.is_ok() {
                     work.saved();
                 }
@@ -1323,8 +1471,12 @@ mod capture_retry_tests {
 
     #[tokio::test]
     async fn retry_is_fenced_by_session_identity_source_health_and_stop() {
+        // Stop writes an audit event beside the sessions root, so the root
+        // needs a parent this test owns.
+        let scratch = tempfile::tempdir().unwrap();
+        let sessions = scratch.path().join("sessions");
         let recorder = DaemonRecorder::with_parts(
-            PathBuf::from("unused-capture-health-fixture"),
+            sessions.clone(),
             tokio::runtime::Handle::current(),
             SegmentTap::default(),
             ReadyTap::default(),
@@ -1353,6 +1505,8 @@ mod capture_retry_tests {
             stop: StopSignal::new(),
             started_at_ms: 1000,
             stopped_at_ms: None,
+            discard: None,
+            finalization_claimed: false,
             errors: SttErrors::new(),
         });
         assert!(recorder.is_busy(), "a recording holds the recorder");
@@ -1386,6 +1540,20 @@ mod capture_retry_tests {
         assert!(
             !monitor.take_retry(CaptureSource::Mic),
             "Stop cancels a queued retry"
+        );
+        let audited: Vec<_> = AuditLog::at(&sessions)
+            .read()
+            .unwrap()
+            .into_iter()
+            .map(|event| event.kind)
+            .collect();
+        assert_eq!(
+            audited,
+            [AuditKind::WebStopRequested {
+                active: true,
+                session_id: Some("current-fixture".into()),
+            }],
+            "Stop is audited beside this test's sessions root"
         );
         assert!(
             recorder

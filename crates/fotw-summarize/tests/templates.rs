@@ -551,8 +551,35 @@ fn the_default_directory_is_the_dotfile_dir_issue_36_names() {
     // can `git init` this directory.
     let dir = default_templates_dir();
     let s = dir.to_string_lossy();
-    assert!(s.ends_with(".flyonthewall/templates"), "{s}");
+    assert!(
+        s.ends_with(".murmur/templates") || s.ends_with(".flyonthewall/templates"),
+        "{s}"
+    );
     assert!(Path::new(&*s).is_absolute() || s.starts_with('.'), "{s}");
+}
+
+/// A new user's templates live under the product's name. Someone who already
+/// keeps templates in the folder named before the rename keeps that folder,
+/// since it may be a git repository they share.
+#[test]
+fn a_new_user_gets_murmur_templates_and_an_existing_folder_is_kept() {
+    use fotw_summarize::template::templates_dir_in;
+    let home = tempfile::tempdir().unwrap();
+    assert_eq!(
+        templates_dir_in(None, Some(home.path())),
+        home.path().join(".murmur/templates")
+    );
+    std::fs::create_dir_all(home.path().join(".flyonthewall/templates")).unwrap();
+    assert_eq!(
+        templates_dir_in(None, Some(home.path())),
+        home.path().join(".flyonthewall/templates")
+    );
+    // The override wins either way, and no home means a relative folder.
+    assert_eq!(
+        templates_dir_in(Some("/srv/t".into()), Some(home.path())),
+        Path::new("/srv/t")
+    );
+    assert_eq!(templates_dir_in(None, None), Path::new(".murmur/templates"));
 }
 
 // ------------------------------------------- default per calendar event title

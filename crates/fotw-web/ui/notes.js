@@ -29,6 +29,11 @@
 
   function remapAnchors(before, after, anchors, selection) {
     if(before===after)return anchors;
+    // Textarea values and selection offsets use LF, even for imported CRLF notes.
+    if(before.includes('\r') && !after.includes('\r')) {
+      before=before.replace(/\r\n?/g,'\n');
+      anchors=anchors.map(a=>({...a,block_text:a.block_text.replace(/\r\n?/g,'\n')}));
+    }
     const old=blocks(before), next=blocks(after), used=new Set(), mapped=[];
     let start=0;
     while(start<before.length && start<after.length && before[start]===after[start])start++;
@@ -36,12 +41,14 @@
     while(oldEnd>start && newEnd>start && before[oldEnd-1]===after[newEnd-1]){oldEnd--;newEnd--;}
     // Native beforeinput provides the actual replaced range. Prefer it when it
     // explains the resulting text (not all IME/delete operations expose one).
+    let localEdit=false;
     if(selection && Number.isInteger(selection.start) && Number.isInteger(selection.end)
         && selection.start>=0 && selection.end>=selection.start && selection.end<=before.length) {
       const end=after.length-(before.length-selection.end);
       if(end>=selection.start && before.slice(0,selection.start)===after.slice(0,selection.start)
           && before.slice(selection.end)===after.slice(end)) {
         start=selection.start;oldEnd=selection.end;newEnd=end;
+        localEdit=start>0 || oldEnd<before.length;
       }
     }
     const delta=newEnd-oldEnd;
@@ -59,9 +66,10 @@
       if(index>=0)assign(anchor,index);else remaining.push(item);
     }
     const edited=[];
-    // A whole-document reorder can move a snapshot outside the inferred edit.
+    // Only fall back to snapshot matching when the edit could be a reorder.
+    // In a known local replacement a pasted copy must not steal an identity.
     for(const item of remaining) {
-      const index=next.findIndex((b,i)=>!used.has(i) && b.text===item.source.text);
+      const index=localEdit ? -1 : next.findIndex((b,i)=>!used.has(i) && b.text===item.source.text);
       if(index>=0)assign(item.anchor,index);else edited.push(item);
     }
     for(const {anchor,source} of edited) {
@@ -71,7 +79,7 @@
       if(!inside && !prefixSurvives && !suffixSurvives)continue;
       // A split retains the leading block's anchor; a merge retains the leading
       // surviving anchor. New saved-meeting blocks never acquire historic times.
-      const position=source.start<=start ? source.start : newEnd;
+      const position=prefixSurvives || !suffixSurvives ? source.start : newEnd;
       const index=next.findIndex((b,i)=>!used.has(i) && b.start<=position && b.end>position);
       if(index>=0)assign(anchor,index);
     }
@@ -100,27 +108,32 @@
     constructor(id, api, notify = () => {}, options = {}) {
       this.id=id; this.api=api; this.notify=notify;this.options=options;this.savedMeetingId=null;
       this.body=''; this.anchors=[]; this.revision=0; this.dirty=false;
+      this.savedBody='';this.discarding=false;this.discardFailed=false;
       this.status='loading'; this.version=0; this.pending=null; this.loaded=false;
       this.composing=false;this.view=null;this.captureElapsed=null;this.reading=0;this.readVersion=0;
     }
     path() { return '/api/'+(this.options.session?'sessions':'meetings')+'/'+encodeURIComponent(this.id)+'/notes'; }
-    document(response) {
+    document(response, retainDraft=true) {
       if(!this.options.session)return response;
       this.savedMeetingId=response.meeting_id || this.savedMeetingId;
-      if(this.savedMeetingId && Number.isFinite(response.elapsed_ms)) {
+      if(response.meeting_id && Number.isFinite(response.elapsed_ms)) {
         // A final status may arrive after typing. Preserve the text, but do not
         // pretend blocks typed beyond capture's end were spoken during it.
         this.captureElapsed=response.elapsed_ms;
-        const bounded=this.anchors.filter(a=>a.typed_at_ms<=this.captureElapsed);
-        if(bounded.length!==this.anchors.length) {this.anchors=bounded;this.version++;this.dirty=true;}
+        if(retainDraft) {
+          const bounded=this.anchors.filter(a=>a.typed_at_ms<=this.captureElapsed);
+          if(bounded.length!==this.anchors.length) {this.anchors=bounded;this.version++;this.dirty=true;}
+        }
       }
       if(this.savedMeetingId)linkSession(this.id,this.savedMeetingId);
       return response.note;
     }
     changed() { this.notify(this);trimDraft(this); }
-    async load() {
-      if (this.dirty || this.composing) return;
-      const version=this.version, previousStatus=this.status, readVersion=++this.readVersion;
+    async load(discard=false) {
+      if (this.discarding || this.composing || (this.dirty && !discard)) return;
+      const version=this.version, readVersion=++this.readVersion;
+      const conflicted=this.status==='conflict';
+      this.discarding=discard;this.discardFailed=false;
       this.reading++;
       this.status='loading';this.changed();
       try {
@@ -128,15 +141,23 @@
         // A remount may have started a newer read. Its body, revision and final
         // capture clock must not be replaced by an older request's snapshot.
         if(readVersion!==this.readVersion)return;
-        const d=this.document(response);
-        if(this.version!==version || this.dirty || this.composing) {
-          if(this.status==='loading')this.status=this.dirty?'unsaved':previousStatus;
+        const retainDraft=this.version!==version || this.composing;
+        const d=this.document(response,retainDraft);
+        if(retainDraft) {
+          if(this.status==='loading')this.status=conflicted?'conflict':'unsaved';
           this.changed();return;
         }
         this.body=d.body_md;this.revision=d.revision;this.anchors=d.anchors;
-        this.loaded=true;this.status='saved';
-      } catch (_) { if(readVersion===this.readVersion)this.status='error'; }
-      finally {this.reading--;trimDraft(this);}
+        this.savedBody=d.body_md;this.dirty=false;this.loaded=true;this.status='saved';
+      } catch (_) {
+        if(readVersion===this.readVersion) {
+          this.discardFailed=discard;
+          this.status=conflicted?'conflict':'error';
+        }
+      } finally {
+        if(discard)this.discarding=false;
+        this.reading--;trimDraft(this);
+      }
       this.changed();
     }
     edit(body, selection, checkpoint) {
@@ -188,7 +209,7 @@
         if(this.dirty && !this.composing && this.status==='unsaved')return this.flush();
         return;
       }
-      if (this.composing || !this.dirty || this.status==='conflict' || !this.loaded) return;
+      if (this.composing || this.discarding || !this.dirty || this.status==='conflict' || !this.loaded) return;
       this.pending=this.saveLoop();
       try { await this.pending; } finally { this.pending=null;this.changed(); }
     }
@@ -196,11 +217,12 @@
       while (this.dirty && !this.composing) {
         const version=this.version;
         const payload={revision:this.revision,body_md:this.body,anchors:this.anchors};
-        this.status='saving';this.changed();
+        this.discardFailed=false;this.status='saving';this.changed();
         try {
           const response=await this.api(this.path(), {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
           const saved=this.document(response);
           this.revision=saved.revision;
+          this.savedBody=saved.body_md;
           this.dirty=version!==this.version;
           this.status=this.dirty?'unsaved':'saved';
         } catch (e) {
@@ -212,7 +234,7 @@
     }
     async retrySave() {
       if(this.pending)await this.pending;
-      if(this.status==='conflict' || !this.dirty)return;
+      if(this.discarding || this.status==='conflict' || !this.dirty)return;
       if(this.options.session) {
         const readVersion=++this.readVersion;this.reading++;
         try {
@@ -241,7 +263,7 @@
     }
     async discard() {
       if(this.pending)return;
-      this.dirty=false;await this.load();
+      await this.load(true);
     }
   }
 
@@ -287,7 +309,14 @@
     const up=make('button','Move block up'), down=make('button','Move block down');
     for(const b of [up,down])b.type='button';
     for(const b of [retry,overwrite,reload,up,down])actions.appendChild(b);
-    section.appendChild(actions);parent.appendChild(section);
+    section.appendChild(actions);
+    let preview, previewBody, renderedBody;
+    if(options.renderMarkdown) {
+      preview=make('details');preview.appendChild(make('summary','Saved notes preview'));
+      previewBody=make('div');previewBody.className='note-body';
+      preview.appendChild(previewBody);section.appendChild(preview);
+    }
+    parent.appendChild(section);
     const key=(options.session?'session:':'meeting:')+id;
     drafts.get(key)?.view?.release();
     let draft=drafts.get(key);
@@ -301,19 +330,27 @@
     const selectedBlock=()=>blocks(draft.body).findIndex(b=>input.selectionStart>=b.start && input.selectionStart<=b.end);
     const updateMovement=()=>{
       const index=selectedBlock(), count=blocks(draft.body).length;
-      up.disabled=composing || !draft.loaded || index<=0;
-      down.disabled=composing || !draft.loaded || index<0 || index>=count-1;
+      up.disabled=composing || draft.discarding || !draft.loaded || index<=0;
+      down.disabled=composing || draft.discarding || !draft.loaded || index<0 || index>=count-1;
     };
     const labels={loading:'Loading notes…',saved:'Saved',unsaved:'Unsaved changes',saving:'Saving…',error:'Could not save or load notes. Your unsaved draft is kept in this tab.',conflict:'Another tab changed these notes. Your draft is kept; choose which version to use.'};
     draft.notify=()=>{
       if(!active())return;
       if(!composing && input.value!==draft.body)input.value=draft.body;
-      input.disabled=!draft.loaded;
+      input.disabled=!draft.loaded || draft.discarding;
       status.textContent=composing?'Composing… Your draft is kept in this tab until committed. '+(draft.status==='conflict'?labels.conflict:''):labels[draft.status];
+      if(draft.discardFailed)status.textContent='Could not reload saved notes. Your draft is still in this tab. '+(draft.status==='conflict'?labels.conflict:'');
       retry.disabled=composing||draft.status==='saving'||draft.status==='loading'||draft.status==='conflict';
       overwrite.hidden=draft.status!=='conflict';overwrite.disabled=composing;
       reload.hidden=!draft.dirty;
-      reload.disabled=composing||!!draft.pending;
+      reload.disabled=composing||draft.discarding||!!draft.pending;
+      if(preview) {
+        preview.hidden=!draft.savedBody.trim();
+        if(renderedBody!==draft.savedBody) {
+          renderedBody=draft.savedBody;previewBody.textContent='';
+          options.renderMarkdown(renderedBody,previewBody);
+        }
+      }
       updateMovement();
     };
     let selection=null;
@@ -343,6 +380,10 @@
       // contain text not yet reported by input; never resave an untouched field.
       if(composing && section.isConnected!==false)editVisible();
       selection=null;cancelTimers();
+    };
+    view.discard=()=>{
+      cancelTimers();composing=false;checkpoint=null;selection=null;
+      draft.composing=false;draft.view=null;input.value='';section.remove();
     };
     view.release=()=>{
       if(draft.view!==view)return;
@@ -459,7 +500,17 @@
     md.addEventListener('click',()=>download('md'));json.addEventListener('click',()=>download('json'));
     retry.addEventListener('click',load);load();return {load};
   }
-  root.FOTWNotes={Draft,RecordingClock,mount,flushAll,release,linkSession,finishSession,mountRecovery,mountRecovered,blocks,remapAnchors};
+  function discardSession(id) {
+    const key='session:'+id, draft=drafts.get(key);
+    if(!draft)return;
+    draft.view?.discard();
+    draft.readVersion++;
+    draft.body='';draft.anchors=[];draft.dirty=false;draft.loaded=false;
+    draft.notify=()=>{};
+    drafts.delete(key);
+  }
+
+  root.FOTWNotes={Draft,RecordingClock,mount,flushAll,release,linkSession,finishSession,discardSession,mountRecovery,mountRecovered,blocks,remapAnchors};
   if(typeof window!=='undefined' && window.addEventListener) {
     window.addEventListener('beforeunload',e=>{
       if([...drafts.values()].some(d=>d.dirty||d.pending||d.composing)) { e.preventDefault();e.returnValue=''; }

@@ -51,8 +51,8 @@ pub enum AdmissionError {
     MemoryPressure,
 }
 
-/// Maximum total private footprint of the owned runtime at this observation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Maximum working set of the owned runtime at this observation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct MemoryBudget {
     /// Headroom reserved for the OS and other work.
     pub reserve_bytes: u64,
@@ -148,10 +148,13 @@ pub struct ModelCandidate {
 }
 
 /// Why a catalog configuration cannot currently be offered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RejectionReason {
     /// Identity, evidence binding, resource estimate or ID is invalid.
     InvalidEvidence,
+    /// This artifact has no passing task-quality report.
+    MissingQualification,
     /// Duplicate configuration IDs make selection ambiguous.
     DuplicateId,
     /// Platform/runtime/language/context checks refused this configuration.
@@ -165,7 +168,7 @@ pub enum RejectionReason {
 }
 
 /// A declined candidate and actionable structured reason.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Rejection {
     /// Candidate configuration ID, as supplied by the trusted catalog.
     pub id: String,

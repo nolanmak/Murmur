@@ -22,7 +22,7 @@ impl Drop for InstanceOwner {
 pub enum InstanceError {
     /// Another process is starting or serving this library.
     #[error(
-        "another FlyOnTheWall process owns this library; reopen its dashboard or stop it before restarting"
+        "another Murmur process owns this library; reopen its dashboard or stop it before restarting"
     )]
     Busy,
     /// The lifetime lock could not safely be opened or acquired.
