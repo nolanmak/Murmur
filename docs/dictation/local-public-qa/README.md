@@ -17,9 +17,11 @@ hashes, runtime and adapter binary hashes, source commit, and environment are re
 [m4-small-en.json](m4-small-en.json). Audio and transcripts are not committed.
 The public clip contains human speech; it is not synthetic audio.
 
+From the workspace root:
+
 ```sh
-cargo build --locked --example local_transcribe
-python3 scripts/qa-public-local.py \
+cargo build --offline --locked -p murmur --example local_transcribe
+python3 crates/murmur/scripts/qa-public-local.py \
   --model /absolute/path/to/ggml-small.en.bin \
   --wav /absolute/path/to/jfk.wav \
   --vad-model /absolute/path/to/ggml-silero-v6.2.0.bin \
@@ -97,7 +99,7 @@ model suite remains explicit and opt-in.
 This is evidence for part of nolanmak/murmur-deprecated#60, not completion of nolanmak/murmur-deprecated#60 or nolanmak/murmur-deprecated#58. It does not
 validate real microphone input, physical network changes, reconnect after
 release, 120-second real dictation, target-app insertion, TCC, sleep/wake, a truly
-cold model, simultaneous FlyOnTheWall/Murmur usage, or paired Deepgram accuracy.
+cold model, simultaneous recorder and dictation usage, or paired Deepgram accuracy.
 A clean 11-second public clip cannot establish noisy-room, name, accent, or
 meeting quality. Existing synthetic arbitration/cancellation tests complement
 this measurement; they do not replace those native acceptance gates.

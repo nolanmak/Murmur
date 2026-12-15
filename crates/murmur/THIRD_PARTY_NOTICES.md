@@ -5,9 +5,9 @@ Murmur's own license is in `LICENSE` (Apache-2.0) and its attributions in
 
 ## The speech helper, fotw-speechd
 
-A Murmur bundle built with `MURMUR_SPEECHD=1` (nolanmak/murmur-deprecated#101) also contains
+A Murmur bundle built with `FOTW_SPEECHD=1` (nolanmak/murmur-deprecated#101) also contains
 `Contents/Helpers/fotw-speechd` (#243), a Swift executable that runs speech
-models with Core ML. It is built from FlyOnTheWall's `helpers/fotw-speechd` and the libraries
+models with Core ML. It is built from this repository's `helpers/fotw-speechd` and the libraries
 below; a bundle built without it contains none of this.
 
 ### Muesli

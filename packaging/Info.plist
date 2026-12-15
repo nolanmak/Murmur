@@ -3,9 +3,9 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
-	<string>FlyOnTheWall</string>
+	<string>Murmur</string>
 	<key>CFBundleDisplayName</key>
-	<string>FlyOnTheWall</string>
+	<string>Murmur</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.flyonthewall.fotw</string>
 	<key>CFBundleExecutable</key>
@@ -33,14 +33,14 @@
 	<!-- Drives the system-audio TCC grant. Not offered in Xcode's dropdown;
 	     it has to be typed. Without it the tap silently captures nothing. -->
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>FlyOnTheWall records meeting audio on this Mac so it can transcribe it with the API key you provide. Audio never leaves your machine except to the transcription service you configure.</string>
+	<string>Murmur records meeting audio on this Mac so it can transcribe it with the API key you provide. Audio never leaves your machine except to the transcription service you configure.</string>
 
 	<key>NSMicrophoneUsageDescription</key>
-	<string>FlyOnTheWall records your microphone so your own speech appears in the transcript, labelled separately from everyone else's.</string>
+	<string>Murmur uses your microphone to record your side of a meeting, labelled separately from everyone else's, and to hear what you dictate when dictation is on.</string>
 
 	<key>NSAppleEventsUsageDescription</key>
-	<string>FlyOnTheWall opens a Terminal window to start a Claude Code or Codex session about a meeting when you click Talk.</string>
+	<string>Murmur opens a Terminal window to start a Claude Code or Codex session about a meeting when you click Talk.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>FlyOnTheWall reads your calendar only on this Mac to identify meeting links, name recordings, and suggest speaker names. You can record and name meetings manually if you decline.</string>
+	<string>Murmur reads your calendar only on this Mac to identify meeting links, name recordings, and suggest speaker names. You can record and name meetings manually if you decline.</string>
 </dict>
 </plist>

@@ -4,10 +4,10 @@ fn main() {
     let desktop_help = if cfg!(target_os = "linux") {
         "run     Open the Murmur dictation window (Start, Stop, Cancel, Copy transcript)"
     } else {
-        "run     Launch the macOS menu-bar app (use the .app bundle)"
+        "run     On macOS dictation runs inside the Murmur app; open the app instead"
     };
     let desktop_controls = if cfg!(target_os = "macos") {
-        "\n\nHold Control to dictate; release to insert; Esc cancels.\nRun crates/murmur/scripts/build-app.sh and launch the resulting .app for capture."
+        "\n\nIn the Murmur app: hold Control to dictate; release to insert; Esc cancels."
     } else {
         ""
     };
@@ -37,20 +37,17 @@ fn main() {
         "review-preview" => murmur::platform::macos::preview_remote_review(),
         #[cfg(target_os = "linux")]
         "x11-insert" => x11_insert(),
+        // On macOS dictation runs inside the Murmur app's own process; there
+        // is no standalone shell to start (docs/specs/MURMUR_MERGE.md D14).
+        #[cfg(target_os = "macos")]
         "run" => {
-            #[cfg(target_os = "macos")]
-            {
-                murmur::platform::macos::run()
-            }
-            #[cfg(target_os = "linux")]
-            {
-                murmur::platform::linux::run()
-            }
-            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-            {
-                Err("Desktop dictation requires macOS or Linux".to_string())
-            }
+            println!("{}", murmur::bundle::RUN_IN_APP);
+            Ok(())
         }
+        #[cfg(target_os = "linux")]
+        "run" => murmur::platform::linux::run(),
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        "run" => Err("Desktop dictation requires macOS or Linux".into()),
         _ => Err("Unknown command; use --help".to_string()),
     };
     if let Err(error) = result {
@@ -215,6 +212,10 @@ fn doctor() -> Result<(), String> {
         murmur::vocabulary::VocabularyMatcher::new(&vocabulary).len()
     );
     let settings = murmur::speech::Settings::load(&murmur::speech::Settings::path()?)?;
+    match murmur::remote_session::current() {
+        Some(remote) => println!("Remote control: {}.", remote.message()),
+        None => println!("Remote control: none; dictation may start."),
+    }
     println!(
         "Selected language: {} (checked against provider/model before capture).",
         vocabulary.language

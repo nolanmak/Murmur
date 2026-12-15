@@ -270,14 +270,20 @@ fn startup_capabilities(
     line: &str,
     audio: impl FnOnce() -> Probe,
 ) -> Result<capabilities::Capabilities, String> {
-    let (display, bus, clipboard) = match line {
-        "display-missing" => (DisplayProbe::Missing, Probe::Missing, Probe::Unsupported),
+    let (display, bus, clipboard, indicator) = match line {
+        "display-missing" => (
+            DisplayProbe::Missing,
+            Probe::Missing,
+            Probe::Unsupported,
+            Probe::Unsupported,
+        ),
         _ => match line.split_whitespace().collect::<Vec<_>>().as_slice() {
             [
                 "ready",
                 backend @ ("x11" | "wayland"),
                 bus @ ("ready" | "missing" | "failed"),
                 clipboard @ ("ready" | "failed"),
+                indicator @ ("ready" | "failed"),
             ] => (
                 DisplayProbe::Connected(if *backend == "x11" {
                     Session::X11
@@ -289,20 +295,22 @@ fn startup_capabilities(
                     "missing" => Probe::Missing,
                     _ => Probe::Failed,
                 },
-                if *clipboard == "ready" {
-                    Probe::Ready
-                } else {
-                    Probe::Failed
-                },
+                ready_or_failed(clipboard),
+                ready_or_failed(indicator),
             ),
-            _ => (DisplayProbe::Failed, Probe::Unsupported, Probe::Unsupported),
+            _ => (
+                DisplayProbe::Failed,
+                Probe::Unsupported,
+                Probe::Unsupported,
+                Probe::Unsupported,
+            ),
         },
     };
     detect(display, || Probes {
         bus,
         audio: audio(),
         clipboard,
-        indicator: Probe::Ready,
+        indicator,
         ..Probes::default()
     })
     .map_err(|error| match error {
@@ -314,11 +322,25 @@ fn startup_capabilities(
     })
 }
 
-pub fn run() -> Result<(), String> {
-    run_frontend(Command::new("python3").args(["-u", "-c", include_str!("linux/window.py")]))
+fn ready_or_failed(status: &str) -> Probe {
+    if status == "ready" {
+        Probe::Ready
+    } else {
+        Probe::Failed
+    }
 }
 
-fn run_frontend(command: &mut Command) -> Result<(), String> {
+pub fn run() -> Result<(), String> {
+    run_frontend(
+        Command::new("python3").args(["-u", "-c", include_str!("linux/window.py")]),
+        || microphone::default_input().map(|_| ()),
+    )
+}
+
+fn run_frontend(
+    command: &mut Command,
+    probe_audio: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     let mut ui = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -328,6 +350,8 @@ fn run_frontend(command: &mut Command) -> Result<(), String> {
     let mut input = ui.stdin.take().expect("piped UI input");
     let output = ui.stdout.take().expect("piped UI output");
     let (send, receive) = mpsc::sync_channel(8);
+    // Once the receive end is dropped, the reader exits on the next line or
+    // EOF. Shutdown does not wait on stdout held open by a descendant.
     let reader = thread::Builder::new()
         .name("murmur-desktop-input".into())
         .spawn(move || {
@@ -337,16 +361,16 @@ fn run_frontend(command: &mut Command) -> Result<(), String> {
                 }
             }
         });
-    let Ok(reader) = reader else {
+    if reader.is_err() {
         let _ = ui.kill();
         let _ = ui.wait();
         return Err("Cannot start the Murmur window input handler.".into());
-    };
+    }
 
     let mut audio_issue = None;
     let startup = match receive.recv_timeout(Duration::from_secs(5)) {
         Ok(line) => startup_capabilities(&line, || {
-            audio_issue = microphone::default_input()
+            audio_issue = probe_audio()
                 .err()
                 .map(|error| format!("{error} Reopen Murmur after restoring microphone access."));
             if audio_issue.is_none() {
@@ -366,7 +390,6 @@ fn run_frontend(command: &mut Command) -> Result<(), String> {
             drop(receive);
             let _ = ui.kill();
             let _ = ui.wait();
-            let _ = reader.join();
             return Err(error);
         }
     };
@@ -404,12 +427,20 @@ fn run_frontend(command: &mut Command) -> Result<(), String> {
     drop(input);
     drop(receive);
     desktop.close();
-    let status = ui.wait().map_err(|_| UI_HELP.to_string())?;
-    let _ = reader.join();
-    if status.success() {
-        Ok(())
-    } else {
-        Err(UI_HELP.into())
+    // EOF asks GTK to exit. Bound the wait in case the frontend stopped
+    // servicing its input, and reap it before returning.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        match ui.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => return Err(UI_HELP.into()),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = ui.kill();
+                let _ = ui.wait();
+                return Err(UI_HELP.into());
+            }
+        }
     }
 }
 
@@ -439,8 +470,9 @@ mod tests {
         for (line, message) in [
             ("display-missing", "No graphical Linux session found"),
             ("display-failed", UI_HELP),
-            ("ready x11 bogus ready", UI_HELP),
-            ("ready unknown ready ready", UI_HELP),
+            ("ready x11 bogus ready ready", UI_HELP),
+            ("ready x11 ready ready unknown", UI_HELP),
+            ("ready unknown ready ready ready", UI_HELP),
         ] {
             let result = startup_capabilities(line, || panic!("audio probed without a display"));
             assert!(result.err().unwrap().starts_with(message));
@@ -448,14 +480,14 @@ mod tests {
 
         for (line, session, bus, audio, clipboard) in [
             (
-                "ready x11 missing ready",
+                "ready x11 missing ready ready",
                 Session::X11,
                 Probe::Missing,
                 Probe::Failed,
                 Probe::Ready,
             ),
             (
-                "ready wayland failed failed",
+                "ready wayland failed failed ready",
                 Session::Wayland,
                 Probe::Failed,
                 Probe::Ready,
@@ -474,15 +506,44 @@ mod tests {
     }
 
     #[test]
+    fn indicator_failure_leaves_manual_controls_available() {
+        for (backend, session) in [("x11", Session::X11), ("wayland", Session::Wayland)] {
+            let caps =
+                startup_capabilities(&format!("ready {backend} failed ready failed"), || {
+                    Probe::Ready
+                })
+                .unwrap();
+            assert_eq!(caps.session, session);
+            assert_eq!(caps.bus, Probe::Failed);
+            assert!(caps.audio.is_ready());
+            assert!(caps.clipboard.is_ready());
+            assert_eq!(caps.indicator, Probe::Failed);
+        }
+    }
+
+    #[test]
     fn headless_frontend_is_reaped_even_if_it_waits_for_input() {
         let result = run_frontend(
             Command::new("/bin/sh").args(["-c", "printf 'display-missing\\n'; read -r unused"]),
+            || panic!("audio probed in headless mode"),
         );
         assert!(
             result
                 .unwrap_err()
                 .starts_with("No graphical Linux session found")
         );
+    }
+
+    #[test]
+    fn frontend_that_disconnects_without_exiting_is_reaped() {
+        let result = run_frontend(
+            Command::new("/bin/sh").args([
+                "-c",
+                "printf 'ready x11 missing ready ready\n'; exec 1>&-; cat >/dev/null; exec sleep 5",
+            ]),
+            || Ok(()),
+        );
+        assert_eq!(result.unwrap_err(), UI_HELP);
     }
 
     #[test]
