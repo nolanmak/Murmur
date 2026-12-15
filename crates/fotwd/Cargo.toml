@@ -64,7 +64,7 @@ sha2 = "0.11"
 libc = "0.2"
 # Attendee release dates and times in the meeting's IANA zone (D9, 5.4). Reads
 # the system zoneinfo; the bundled database is only for platforms without one.
-jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+jiff = { version = "1.0", default-features = false, features = ["std", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 # The attendee release tables' compare-and-set statements (#331). The same
 # version fotw-store pins (its features unify), so no new supply chain.
 rusqlite = "0.40.2"
