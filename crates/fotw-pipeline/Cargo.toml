@@ -14,6 +14,13 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 opusic-sys = "0.7"
 ogg = "0.9"
+# EXPERIMENTAL LocalVQE echo cancellation; off by default, never in normal builds.
+libloading = { version = "=0.8.9", optional = true }
+sha2 = { version = "0.11", optional = true }
+
+[features]
+# Opt-in, unqualified: loads a caller-supplied runtime and a checksum-pinned model.
+localvqe = ["dep:libloading", "dep:sha2"]
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
