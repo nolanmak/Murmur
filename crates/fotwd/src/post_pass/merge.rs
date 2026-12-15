@@ -6,7 +6,8 @@
 //! 97e455794112126a896cae17f5c829e8ffa820c8.
 //!
 //! Muesli's rule is kept: **only the short shared boundary is reconciled, never
-//! the body of a window.** Its text-only suffix/prefix match is extended with
+//! the body of a window.** If only one window recognized words, it supplies
+//! the entire boundary. The text-only suffix/prefix match is extended with
 //! the word times Parakeet reports, because a text match alone duplicates a
 //! word the earlier window heard cut off at its edge:
 //!
@@ -110,11 +111,13 @@ pub fn merge_windows(windows: &[WindowWords]) -> Vec<TimedWord> {
             .filter(|w| !key(&w.text).is_empty())
             .cloned()
             .collect();
+        if words.is_empty() {
+            continue;
+        }
         // Words cut off by this window's end: the next window hears them whole.
-        if windows
-            .get(k + 1)
-            .is_some_and(|next| next.start_ms < window.end_ms)
-            && !estimated[k]
+        if windows.get(k + 1).is_some_and(|next| {
+            next.start_ms < window.end_ms && next.words.iter().any(|w| !key(&w.text).is_empty())
+        }) && !estimated[k]
             && !estimated[k + 1]
         {
             words.retain(|w| w.end_ms + EDGE_GUARD_MS < window.end_ms);
@@ -123,7 +126,7 @@ pub fn merge_windows(windows: &[WindowWords]) -> Vec<TimedWord> {
             out.extend(words);
             continue;
         };
-        if prev.end_ms <= window.start_ms {
+        if prev.end_ms <= window.start_ms || prev.words.iter().all(|w| key(&w.text).is_empty()) {
             out.extend(words);
             continue;
         }
@@ -379,6 +382,31 @@ mod tests {
             texts(&merge_windows(&windows)),
             ["so", "we", "ship", "today"]
         );
+    }
+
+    #[test]
+    fn an_empty_neighbor_does_not_discard_words_in_the_overlap() {
+        for word in [
+            TimedWord::new("before", 28_600, 29_000),
+            TimedWord::new("after", 29_500, 29_900),
+        ] {
+            for spoken_window in 0..2 {
+                let mut windows: Vec<_> = plan(58_000)
+                    .into_iter()
+                    .map(|(start_ms, end_ms)| WindowWords {
+                        start_ms,
+                        end_ms,
+                        words: Vec::new(),
+                    })
+                    .collect();
+                windows[spoken_window].words.push(word.clone());
+                assert_eq!(
+                    merge_windows(&windows).as_slice(),
+                    std::slice::from_ref(&word),
+                    "window {spoken_window} alone recognized {word:?}"
+                );
+            }
+        }
     }
 
     #[test]
