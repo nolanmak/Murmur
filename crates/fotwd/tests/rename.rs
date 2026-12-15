@@ -166,7 +166,10 @@ fn the_web_ui_is_titled_murmur_and_lists_meetings() {
         .and_then(|(_, rest)| rest.split_once("</h1>"))
         .map(|(inner, _)| inner)
         .expect("the page has a header heading");
-    assert!(heading.contains("Murmur"), "the heading names Murmur: {heading}");
+    assert!(
+        heading.contains("Murmur"),
+        "the heading names Murmur: {heading}"
+    );
     assert!(
         heading.contains(r#"src="/assets/favicon.svg""#),
         "the heading shows the Murmur logo: {heading}"
