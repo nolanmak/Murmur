@@ -1,0 +1,646 @@
+{
+  "contract_version": 1,
+  "corpus_sha256": "058aad91ab11f4962c748d37aab90f3d81c28ce61b0e96607fef8596349e1abf",
+  "settings": null,
+  "quality_observations": {
+    "status": "UNVERIFIED",
+    "missing": [
+      [
+        "banter",
+        1
+      ],
+      [
+        "banter",
+        2
+      ],
+      [
+        "banter",
+        3
+      ],
+      [
+        "conflicts",
+        1
+      ],
+      [
+        "conflicts",
+        2
+      ],
+      [
+        "conflicts",
+        3
+      ],
+      [
+        "empty",
+        1
+      ],
+      [
+        "empty",
+        2
+      ],
+      [
+        "empty",
+        3
+      ],
+      [
+        "long-fieldwork",
+        1
+      ],
+      [
+        "long-fieldwork",
+        2
+      ],
+      [
+        "long-fieldwork",
+        3
+      ],
+      [
+        "long-fulfillment",
+        1
+      ],
+      [
+        "long-fulfillment",
+        2
+      ],
+      [
+        "long-fulfillment",
+        3
+      ],
+      [
+        "long-studio",
+        1
+      ],
+      [
+        "long-studio",
+        2
+      ],
+      [
+        "long-studio",
+        3
+      ],
+      [
+        "mixed-speakers",
+        1
+      ],
+      [
+        "mixed-speakers",
+        2
+      ],
+      [
+        "mixed-speakers",
+        3
+      ],
+      [
+        "negation",
+        1
+      ],
+      [
+        "negation",
+        2
+      ],
+      [
+        "negation",
+        3
+      ],
+      [
+        "no-actions",
+        1
+      ],
+      [
+        "no-actions",
+        2
+      ],
+      [
+        "no-actions",
+        3
+      ],
+      [
+        "numbers-names",
+        1
+      ],
+      [
+        "numbers-names",
+        2
+      ],
+      [
+        "numbers-names",
+        3
+      ],
+      [
+        "ordinary-01",
+        1
+      ],
+      [
+        "ordinary-01",
+        2
+      ],
+      [
+        "ordinary-01",
+        3
+      ],
+      [
+        "ordinary-02",
+        1
+      ],
+      [
+        "ordinary-02",
+        2
+      ],
+      [
+        "ordinary-02",
+        3
+      ],
+      [
+        "ordinary-03",
+        1
+      ],
+      [
+        "ordinary-03",
+        2
+      ],
+      [
+        "ordinary-03",
+        3
+      ],
+      [
+        "ordinary-04",
+        1
+      ],
+      [
+        "ordinary-04",
+        2
+      ],
+      [
+        "ordinary-04",
+        3
+      ],
+      [
+        "ordinary-05",
+        1
+      ],
+      [
+        "ordinary-05",
+        2
+      ],
+      [
+        "ordinary-05",
+        3
+      ],
+      [
+        "ordinary-06",
+        1
+      ],
+      [
+        "ordinary-06",
+        2
+      ],
+      [
+        "ordinary-06",
+        3
+      ],
+      [
+        "ordinary-07",
+        1
+      ],
+      [
+        "ordinary-07",
+        2
+      ],
+      [
+        "ordinary-07",
+        3
+      ],
+      [
+        "ordinary-08",
+        1
+      ],
+      [
+        "ordinary-08",
+        2
+      ],
+      [
+        "ordinary-08",
+        3
+      ],
+      [
+        "ordinary-09",
+        1
+      ],
+      [
+        "ordinary-09",
+        2
+      ],
+      [
+        "ordinary-09",
+        3
+      ],
+      [
+        "ordinary-10",
+        1
+      ],
+      [
+        "ordinary-10",
+        2
+      ],
+      [
+        "ordinary-10",
+        3
+      ],
+      [
+        "ordinary-11",
+        1
+      ],
+      [
+        "ordinary-11",
+        2
+      ],
+      [
+        "ordinary-11",
+        3
+      ],
+      [
+        "ordinary-12",
+        1
+      ],
+      [
+        "ordinary-12",
+        2
+      ],
+      [
+        "ordinary-12",
+        3
+      ],
+      [
+        "ordinary-13",
+        1
+      ],
+      [
+        "ordinary-13",
+        2
+      ],
+      [
+        "ordinary-13",
+        3
+      ],
+      [
+        "ordinary-14",
+        1
+      ],
+      [
+        "ordinary-14",
+        2
+      ],
+      [
+        "ordinary-14",
+        3
+      ],
+      [
+        "ordinary-15",
+        1
+      ],
+      [
+        "ordinary-15",
+        2
+      ],
+      [
+        "ordinary-15",
+        3
+      ],
+      [
+        "ordinary-16",
+        1
+      ],
+      [
+        "ordinary-16",
+        2
+      ],
+      [
+        "ordinary-16",
+        3
+      ],
+      [
+        "ordinary-17",
+        1
+      ],
+      [
+        "ordinary-17",
+        2
+      ],
+      [
+        "ordinary-17",
+        3
+      ],
+      [
+        "ordinary-18",
+        1
+      ],
+      [
+        "ordinary-18",
+        2
+      ],
+      [
+        "ordinary-18",
+        3
+      ],
+      [
+        "ordinary-19",
+        1
+      ],
+      [
+        "ordinary-19",
+        2
+      ],
+      [
+        "ordinary-19",
+        3
+      ],
+      [
+        "ordinary-20",
+        1
+      ],
+      [
+        "ordinary-20",
+        2
+      ],
+      [
+        "ordinary-20",
+        3
+      ],
+      [
+        "ordinary-21",
+        1
+      ],
+      [
+        "ordinary-21",
+        2
+      ],
+      [
+        "ordinary-21",
+        3
+      ],
+      [
+        "ordinary-22",
+        1
+      ],
+      [
+        "ordinary-22",
+        2
+      ],
+      [
+        "ordinary-22",
+        3
+      ],
+      [
+        "ordinary-23",
+        1
+      ],
+      [
+        "ordinary-23",
+        2
+      ],
+      [
+        "ordinary-23",
+        3
+      ],
+      [
+        "ordinary-24",
+        1
+      ],
+      [
+        "ordinary-24",
+        2
+      ],
+      [
+        "ordinary-24",
+        3
+      ],
+      [
+        "ordinary-25",
+        1
+      ],
+      [
+        "ordinary-25",
+        2
+      ],
+      [
+        "ordinary-25",
+        3
+      ],
+      [
+        "ordinary-26",
+        1
+      ],
+      [
+        "ordinary-26",
+        2
+      ],
+      [
+        "ordinary-26",
+        3
+      ],
+      [
+        "ordinary-27",
+        1
+      ],
+      [
+        "ordinary-27",
+        2
+      ],
+      [
+        "ordinary-27",
+        3
+      ],
+      [
+        "ordinary-28",
+        1
+      ],
+      [
+        "ordinary-28",
+        2
+      ],
+      [
+        "ordinary-28",
+        3
+      ],
+      [
+        "ordinary-29",
+        1
+      ],
+      [
+        "ordinary-29",
+        2
+      ],
+      [
+        "ordinary-29",
+        3
+      ],
+      [
+        "ordinary-30",
+        1
+      ],
+      [
+        "ordinary-30",
+        2
+      ],
+      [
+        "ordinary-30",
+        3
+      ],
+      [
+        "prompt-injection",
+        1
+      ],
+      [
+        "prompt-injection",
+        2
+      ],
+      [
+        "prompt-injection",
+        3
+      ],
+      [
+        "repetitions",
+        1
+      ],
+      [
+        "repetitions",
+        2
+      ],
+      [
+        "repetitions",
+        3
+      ],
+      [
+        "silence",
+        1
+      ],
+      [
+        "silence",
+        2
+      ],
+      [
+        "silence",
+        3
+      ]
+    ],
+    "aggregate": {
+      "action": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0
+      },
+      "decision": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0
+      },
+      "fact": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0
+      }
+    },
+    "runs": [
+      {
+        "action": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "decision": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "fact": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "run": 1,
+        "schema_failures": 0,
+        "critical_errors": 0,
+        "contradictions": 0,
+        "invalid_evidence": 0,
+        "no_action_errors": 0,
+        "missing_regions": {},
+        "subsets": {}
+      },
+      {
+        "action": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "decision": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "fact": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "run": 2,
+        "schema_failures": 0,
+        "critical_errors": 0,
+        "contradictions": 0,
+        "invalid_evidence": 0,
+        "no_action_errors": 0,
+        "missing_regions": {},
+        "subsets": {}
+      },
+      {
+        "action": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "decision": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "fact": {
+          "tp": 0,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "run": 3,
+        "schema_failures": 0,
+        "critical_errors": 0,
+        "contradictions": 0,
+        "invalid_evidence": 0,
+        "no_action_errors": 0,
+        "missing_regions": {},
+        "subsets": {}
+      }
+    ],
+    "meetings": []
+  },
+  "hardware_observations": []
+}

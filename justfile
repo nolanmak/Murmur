@@ -18,7 +18,11 @@ app_name   := "Murmur"
 build_dir  := "packaging/build"
 app        := build_dir / app_name + ".app"
 dev_cert   := env_var_or_default("FOTW_DEV_CERT_DIR", env_var("HOME") / ".fotw-dev-cert")
-dev_ident  := "FlyOnTheWall Dev"
+# "Murmur Dev" on a new setup; a Mac that already signs with the identity
+# made before the rename, "FlyOnTheWall Dev", keeps it, because a new
+# certificate would make macOS ask for every permission again
+# (scripts/dev-identity.sh). FOTW_DEV_IDENT overrides both.
+dev_ident  := env_var_or_default("FOTW_DEV_IDENT", shell('scripts/dev-identity.sh "$1"', dev_cert))
 # Keep local builds off every core so an interactive machine stays usable.
 jobs       := env_var_or_default("CARGO_BUILD_JOBS", "3")
 # Opt-in: FOTW_SPEECHD=1 builds the FluidAudio speech helper (#243) and puts
@@ -44,6 +48,7 @@ test:
     CARGO_BUILD_JOBS={{jobs}} cargo test -p fotwd --test live_aec_session --features experimental-aec
     node --test crates/fotw-web/tests/ui/*.cjs
     python3 -m unittest discover -s tools/speech-eval/tests
+    python3 -m unittest discover -s tools/summary-eval/tests
     python3 crates/murmur/scripts/check-repo.py
     cd crates/murmur && python3 -m unittest discover -s tests -p 'test_x11_insertion.py'
     cd crates/murmur && python3 -m unittest discover -s scripts -p 'test_local_whisper.py'
@@ -52,6 +57,12 @@ test:
     CARGO_BUILD_JOBS={{jobs}} cargo test --locked -p fotw-stt --example local_whisper_smoke
     if [[ "$(uname -s)" == Darwin ]]; then env -u FOTW_FLUIDAUDIO_SOURCE swift run --package-path tools/speech-eval/parakeet -j {{jobs}} parakeet-protocol-check; fi
     if [[ "$(uname -s)" == Darwin ]]; then just speechd-check; fi
+    if [[ "$(uname -s)" == Darwin ]]; then just packaging-check; fi
+
+# Exercise macOS assembly and notarization ordering with local fixtures.
+packaging-check:
+    bash tests/packaging/bundle-manifest.sh
+    bash tests/packaging/notarize.sh
 
 # The §9.4 search budget (#262). Wall-clock, so not part of `just test`:
 # run it in the release profile on an idle machine.
@@ -185,7 +196,7 @@ seam:
 bundle profile="release":
     #!/usr/bin/env bash
     set -euo pipefail
-    CARGO_BUILD_JOBS={{jobs}} cargo build -p fotwd -p murmur {{ if profile == "release" { "--release" } else { "" } }}
+    CARGO_BUILD_JOBS={{jobs}} cargo build --locked --target-dir target -p fotwd -p murmur {{ if profile == "release" { "--release" } else { "" } }}
     rm -rf "{{app}}"
     mkdir -p "{{app}}/Contents/MacOS" "{{app}}/Contents/Resources"
     cp "target/{{profile}}/fotwd" "{{app}}/Contents/MacOS/fotwd"
@@ -201,11 +212,11 @@ bundle profile="release":
     cp packaging/AppIcon.icns "{{app}}/Contents/Resources/AppIcon.icns"
     cp THIRD_PARTY_NOTICES.md "{{app}}/Contents/Resources/THIRD_PARTY_NOTICES.md"
     printf 'APPL????' > "{{app}}/Contents/PkgInfo"
-    plutil -lint "{{app}}/Contents/Info.plist"
+    bash scripts/verify-bundle-manifest.sh "{{app}}" "{{bundle_id}}" "{{speechd}}"
     echo "✓ assembled {{app}}"
 
 # THIRD_PARTY_NOTICES.md holds the notices and license texts for what fotwd
-# links, plus the icon credit, and `bundle` copies it into the app. Run this
+# links, and `bundle` copies it into the app. Run this
 # after any Cargo.lock change and commit the result. The cargo-about config
 # and template live in packaging/licenses/.
 # Regenerate THIRD_PARTY_NOTICES.md from Cargo.lock.
@@ -383,7 +394,7 @@ dev-sign: (bundle "debug")
     # on this machine, trusted by this user account only, and never signs a
     # release, which `release-sign` does with a Developer ID identity.
 
-    # Whether the keychain holds a "FlyOnTheWall Dev" certificate together with
+    # Whether the keychain holds the "{{dev_ident}}" certificate together with
     # its private key, trusted or not. Captured before matching; see the
     # pipefail NOTE in verify-bundle.
     has_identity() {
@@ -665,6 +676,7 @@ run: dev-sign
 release-sign identity:
     #!/usr/bin/env bash
     set -euo pipefail
+    bash scripts/verify-bundle-manifest.sh "{{app}}" "{{bundle_id}}" "{{speechd}}"
     find "{{app}}/Contents/MacOS" -type f -perm +111 -mindepth 2 -print0 \
       | xargs -0 -r -n1 codesign --force --options runtime --timestamp \
             --entitlements packaging/entitlements.plist --sign "{{identity}}"
@@ -690,6 +702,7 @@ release-sign identity:
 notarize keychain_profile:
     #!/usr/bin/env bash
     set -euo pipefail
+    codesign --verify --deep --strict "{{app}}"
     zip="{{build_dir}}/{{app_name}}.zip"
     staging=$(mktemp -d "{{build_dir}}/.notarize.XXXXXX")
     trap 'rm -rf "$staging"' EXIT
