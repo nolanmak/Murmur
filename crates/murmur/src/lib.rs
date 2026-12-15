@@ -18,6 +18,7 @@ pub mod resample;
 pub mod space_hotkey;
 pub mod streaming;
 pub mod transcript;
+pub mod x11_shortcut;
 
 pub mod engine_command;
 pub mod fallback;

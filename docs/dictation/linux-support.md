@@ -15,7 +15,7 @@ remain open.
 | Window indicator | Requires a mapped GTK status label | Same | Unsupported |
 | Session bus | Reports missing, failed or ready independently | Reports missing, failed or ready independently | Desktop probes skipped |
 | Manual dictation audio | Requires successful PulseAudio input preflight | Same | Unavailable through desktop entry point |
-| Global shortcut | Unsupported | Optional portal-managed chord. Native acceptance open. | Unsupported |
+| Global shortcut | Hold Control on XI2 2.1+ | Optional portal-managed chord. Native acceptance open. | Unsupported |
 | Automatic insertion | Unsupported | Unsupported | Unsupported |
 | Clipboard copy | Requires GTK clipboard and selection notification support | Same | Unsupported |
 
@@ -87,3 +87,45 @@ reported 17 passing shared lifecycle tests.
 Keep native evidence to product and version labels, availability results and
 synthetic fixture outcomes. Omit display addresses, bus addresses, device
 identifiers, hostnames, paths, personal audio and transcript text.
+
+### X11 Control shortcut validation
+
+The X11 frontend uses XI2 2.1 or later and the distribution's `libX11.so.6`
+and `libXi.so.6` (`libx11-6` and `libxi6` on Ubuntu). A hold starts after
+350 ms. Releasing both Control keys stops capture and opens transcript review.
+Escape or another key pressed during the hold cancels the shortcut capture.
+The observer takes no keyboard grab, so the same keystrokes reach the focused
+application. It cannot detect another application independently observing
+the same hold. When registration fails, the window reports the failure and
+offers manual Start and Stop. Native Wayland windows are outside the X11
+observer's scope.
+
+The frontend checks focus and the server keymap on each poll. A focus change,
+a discrepancy with the event stream, or a polling gap discards the shortcut
+attempt and requires a fresh Control press after both keys are up. The Rust
+controller disables the shortcut for the current run if the frontend stops
+reporting keyboard state for 500 ms. Reopen Murmur to retry registration.
+
+| Shortcut criterion | Regression coverage | Native status |
+| --- | --- | --- |
+| Hold threshold, left/right Control, overlap, repeat and one stop | [Fake-clock sequences](../../crates/murmur/tests/x11_shortcut.rs) and [XI2 smoke test](../../crates/murmur/tests/linux_x11_shortcut.py) | Open |
+| Quick taps and chords pass through. Escape discards the result | Fake-clock sequences and XI2 smoke test | Terminal, editor and browser checks open |
+| Focus/session loss, missing release and shutdown | Fake-clock sequences, XI2 focus case and [desktop lifecycle tests](../../crates/murmur/src/platform/linux.rs) | Open |
+| Registration failure remains visible and manual capture remains available | Desktop capability and lifecycle tests | Open |
+| macOS hotkey behavior | Existing `control_key`, `space_hotkey`, `hotkey` and `sleep_shortcut` tests | Native macOS input checks open |
+
+Before the adapter existed, a temporary harness imported the shared hold
+module and included the fake-clock tests.
+`rustc --edition 2024 --test /tmp/murmur-x11-policy.rs -o /tmp/murmur-x11-policy`
+reported `error[E0432]: unresolved import murmur::x11_shortcut`.
+After implementation, `cargo test --offline --locked -p murmur --test x11_shortcut`
+reported five passed and zero failed.
+
+On a disposable Xorg desktop, run
+`python3 crates/murmur/tests/linux_x11_shortcut.py` with `xdotool` installed.
+This sends synthetic X11 press and release events and checks observer output
+and delivery to a focused GTK window. It requires neither root nor access to
+input devices. Repeat the tap, chord, left/right hold, overlap, Escape and
+focus-switch cases with a disposable terminal, editor and local browser field.
+Use synthetic capture input and verify one review result on release and none
+on cancellation. The existing Linux transcript review and Copy flow applies.
