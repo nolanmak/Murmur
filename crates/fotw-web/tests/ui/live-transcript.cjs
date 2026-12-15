@@ -696,7 +696,9 @@ test('an experimental canceller is labelled while recording and cleared when idl
   h.ctx.renderRecording({state:'recording',session_id:'B',started_at_ms:1000,experimental_processing:'EXPERIMENTAL echo cancellation (LocalVQE v1.4, unqualified)'});
   assert.equal(note.hidden,false);
   assert.match(note.textContent,/EXPERIMENTAL echo cancellation/);
-  assert.match(note.textContent,/original audio is kept/i);
+  assert.match(note.textContent,/is on/);
+  assert.doesNotMatch(note.textContent,/is cleaning/,'admission is not proof that intervals were processed');
+  assert.match(note.textContent,/original/i);
   h.ctx.renderRecording({state:'finishing',session_id:'B',started_at_ms:1000,experimental_processing:'EXPERIMENTAL echo cancellation'});
   assert.equal(note.hidden,false,'still named while the meeting finishes');
   h.ctx.refreshLibrary=()=>{};h.ctx.renderRecording({state:'idle'});

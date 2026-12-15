@@ -1421,7 +1421,7 @@ function paintExperimentalProcessing(body) {
   el.experimentalProcessing.hidden = label === "";
   el.experimentalProcessing.textContent = label === ""
     ? ""
-    : label + " is cleaning microphone audio for transcription. The original audio is kept unchanged.";
+    : label + " is on for microphone audio sent to transcription. Intervals it cannot process use the original audio, and the original recording is kept unchanged.";
 }
 
 function renderRecording(body) {

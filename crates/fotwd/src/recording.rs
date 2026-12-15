@@ -528,26 +528,6 @@ impl DaemonRecorder {
             work: Some(work),
         };
 
-        // EXPERIMENTAL, unqualified echo cancellation: only an explicit
-        // FOTW_EXPERIMENTAL_AEC opt-in in an experimental-aec build loads
-        // anything. Off (the default) leaves `processing` unset, so the
-        // recording takes exactly the default path. A refused opt-in records
-        // without it rather than blocking the meeting.
-        #[cfg(feature = "experimental-aec")]
-        {
-            let admission = crate::live_aec::experimental::admit(|key| std::env::var_os(key));
-            if let Some(notice) = &admission.notice {
-                eprintln!("fotwd: {notice}");
-            }
-            // Named in status (and the dashboard) only when it actually loaded.
-            if admission.processing.is_some()
-                && let Some(live) = self.live.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
-            {
-                live.experimental.clone_from(&admission.notice);
-            }
-            control.processing = admission.processing;
-        }
-
         // CON-05: the gate runs before anything is captured. The HTTP layer
         // or native admission has already refused a start with no acknowledgement,
         // so reaching here means a human ticked the box; what is recorded here is *what
@@ -620,6 +600,28 @@ impl DaemonRecorder {
             ));
         }
         ready.set_preparing(transcription.needs_preparation());
+
+        // EXPERIMENTAL, unqualified echo cancellation: only an explicit
+        // FOTW_EXPERIMENTAL_AEC opt-in in an experimental-aec build loads
+        // anything. Off (the default) leaves `processing` unset, so the
+        // recording takes exactly the default path. A refused opt-in records
+        // without it rather than blocking the meeting. Admitted last, with no
+        // fallible step before dispatch, so the session always takes native
+        // ownership and the slot stays reserved until its teardown finishes.
+        #[cfg(feature = "experimental-aec")]
+        {
+            let admission = crate::live_aec::experimental::admit(|key| std::env::var_os(key));
+            if let Some(notice) = &admission.notice {
+                eprintln!("fotwd: {notice}");
+            }
+            // Named in status (and the dashboard) only when it actually loaded.
+            if admission.processing.is_some()
+                && let Some(live) = self.live.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+            {
+                live.experimental.clone_from(&admission.notice);
+            }
+            control.processing = admission.processing;
+        }
 
         let root = self.root.clone();
         let live = Arc::clone(&self.live);
