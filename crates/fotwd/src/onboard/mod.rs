@@ -115,7 +115,8 @@ impl CodeSignature {
             return Self::AdHoc;
         };
         // A self-signed identity has exactly one authority line and no Apple
-        // chain above it. `just dev-sign` produces "FlyOnTheWall Dev".
+        // chain above it. `just dev-sign` produces "Murmur Dev"
+        // (or "FlyOnTheWall Dev" on a Mac set up before the rename).
         let chained = codesign_output
             .lines()
             .filter(|l| l.trim_start().starts_with("Authority="))
