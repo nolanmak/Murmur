@@ -640,6 +640,7 @@ impl fotw_web::RecorderControl for SpeechPreview {
             epoch: Some(0),
             from_ms: Some(0),
             switch_reason: None,
+            from_provider: None,
             pending_audio_ms: Some(3200),
             word_timestamps_supported: Some(true),
             diarization_supported: Some(true),
@@ -654,6 +655,7 @@ impl fotw_web::RecorderControl for SpeechPreview {
         mic.state = SpeechState::Local;
         mic.epoch = Some(1);
         mic.switch_reason = Some("auth".into());
+        mic.from_provider = Some("deepgram".into());
         mic.pending_audio_ms = Some(0);
         mic.word_timestamps_supported = Some(false);
         mic.diarization_supported = Some(false);
@@ -662,6 +664,7 @@ impl fotw_web::RecorderControl for SpeechPreview {
             system.model = "fixture-small.en".into();
             system.state = SpeechState::Incomplete;
             system.epoch = Some(1);
+            system.from_provider = Some("deepgram".into());
             system.from_ms = Some(17_000);
             system.switch_reason = Some("transport_budget".into());
             system.word_timestamps_supported = Some(false);

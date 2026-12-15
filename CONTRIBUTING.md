@@ -63,7 +63,7 @@ This runs the core workspace checks on your machine, in the order below.
 | Recipe | What it runs |
 |---|---|
 | `just lint` | Format check, workspace Clippy on all targets, then daemon Clippy with experimental echo-cancellation hooks enabled. Both lint passes deny warnings. |
-| `just test` | Workspace Rust tests, targeted experimental echo-cancellation tests, Node UI tests, Python speech-evaluation tests, and the model-free smoke-example tests. macOS also runs the Swift protocol and fake-helper checks. |
+| `just test` | Workspace Rust tests, targeted experimental echo-cancellation tests, Node UI tests, Python speech-evaluation tests, and the model-free smoke-example tests. macOS also runs the Swift protocol, fake-helper, and packaging fixture checks. |
 | `just deny` | Dependency license, ban and source checks. Prints a skip message if cargo-deny is missing. |
 | `just seam` | Windows cross-check for `fotw-audio` when the Rust target is installed, plus a check that macOS audio types stay inside the macOS platform module. |
 | `just lockfiles` | Resolves the standalone `tools/aec-eval` workspace using its checked-in lockfile, without compiling it. |
@@ -84,6 +84,13 @@ tests and native dialog examples.
 
 The recipes build with 3 parallel cargo jobs so the machine stays usable; set
 `CARGO_BUILD_JOBS` to change that.
+
+While iterating on the `fotwd` CLI runner, run just the integration test target
+in `crates/fotwd/tests/cli_runner.rs` from the repository root.
+
+```sh
+cargo test -p fotwd --test cli_runner
+```
 
 ### Experimental echo cancellation
 
@@ -276,8 +283,10 @@ So:
    (mode 700), and dev-unsign removes the files dev-sign put there and then the
    folder itself if nothing else is in it. It holds:
    - `fotw-dev.keychain-db`, a keychain containing a self-signed code-signing
-     certificate named "FlyOnTheWall Dev" (RSA 2048, valid for 10 years) and
-     its private key. It locks after six hours and when the Mac sleeps;
+     certificate named "Murmur Dev" (RSA 2048, valid for 10 years) and
+     its private key. A keychain made before the rename holds
+     "FlyOnTheWall Dev" instead and keeps using it, so the Mac's permissions
+     stay granted. It locks after six hours and when the Mac sleeps;
      dev-sign unlocks it on every run.
    - `cert.pem`, the public certificate.
    - possibly a zero-length `.fl` lock file, which the Security framework
