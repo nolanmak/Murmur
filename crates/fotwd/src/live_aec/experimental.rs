@@ -97,8 +97,11 @@ pub fn processing(setting: &Setting) -> Result<Option<Processing>, String> {
     };
     // Only the pinned v1.4 echo-only file is admitted; v1.2 lost near-end
     // words in evaluation. Verification runs before the runtime is opened.
-    let runtime =
-        Runtime::load(library, model, &[&localvqe::V1_4_AEC], 2).map_err(|e| e.to_string())?;
+    // SAFETY: the runtime path comes only from the user's explicit opt-in
+    // (FOTW_EXPERIMENTAL_AEC_LIBRARY, absolute); the documented contract is a
+    // LocalVQE build at the pinned revision that they trust to load.
+    let runtime = unsafe { Runtime::load(library, model, &[&localvqe::V1_4_AEC], 2) }
+        .map_err(|e| e.to_string())?;
     let descriptor = Descriptor {
         backend: "localvqe".into(),
         version: "7f61cd05095d".into(),
