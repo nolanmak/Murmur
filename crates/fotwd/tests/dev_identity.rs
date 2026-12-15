@@ -67,3 +67,61 @@ fn a_keychain_already_on_murmur_dev_stays_on_it() {
     let listing = "  1) ABCDEF \"Murmur Dev\"\n     1 identities found";
     assert_eq!(identity(dir.path(), Some(listing)), "Murmur Dev");
 }
+
+/// `just --set dev_cert <dir> dev-sign` must name the identity in that
+/// folder's keychain. Asking about a different folder would answer "Murmur
+/// Dev" for a keychain that holds "FlyOnTheWall Dev", and dev-sign would then
+/// delete that keychain.
+#[test]
+fn the_justfile_asks_about_the_dev_cert_folder_it_signs_with() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let justfile = std::fs::read_to_string(root.join("justfile")).unwrap();
+    let line = justfile
+        .lines()
+        .find(|line| line.starts_with("dev_ident"))
+        .expect("the justfile defines dev_ident");
+    assert!(
+        line.contains("dev-identity.sh") && line.contains("dev_cert)"),
+        "dev_ident must pass the resolved dev_cert to dev-identity.sh: {line}"
+    );
+
+    // CI has no `just`; where it is installed, check the real evaluation too.
+    let Some(just) = which_just() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("fotw-dev.keychain-db"), "").unwrap();
+    // An empty HOME, so the default folder has no keychain at all.
+    let home = tempfile::tempdir().unwrap();
+    let bin = tempfile::tempdir().unwrap();
+    let fake = bin.path().join("security");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\ncase \"$1\" in find-identity) echo '  1) ABCDEF \"FlyOnTheWall Dev\"';; esac\nexit 0\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = Command::new(just)
+        .current_dir(&root)
+        .arg("--set")
+        .arg("dev_cert")
+        .arg(dir.path())
+        .args(["--evaluate", "dev_ident"])
+        .env_remove("FOTW_DEV_IDENT")
+        .env_remove("FOTW_DEV_CERT_DIR")
+        .env("HOME", home.path())
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.path().display()))
+        .output()
+        .expect("just runs");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "FlyOnTheWall Dev");
+}
+
+fn which_just() -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join("just"))
+        .find(|candidate| candidate.is_file())
+}

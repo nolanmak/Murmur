@@ -22,7 +22,7 @@ dev_cert   := env_var_or_default("FOTW_DEV_CERT_DIR", env_var("HOME") / ".fotw-d
 # made before the rename, "FlyOnTheWall Dev", keeps it, because a new
 # certificate would make macOS ask for every permission again
 # (scripts/dev-identity.sh). FOTW_DEV_IDENT overrides both.
-dev_ident  := env_var_or_default("FOTW_DEV_IDENT", `scripts/dev-identity.sh "${FOTW_DEV_CERT_DIR:-$HOME/.fotw-dev-cert}"`)
+dev_ident  := env_var_or_default("FOTW_DEV_IDENT", shell('scripts/dev-identity.sh "$1"', dev_cert))
 # Keep local builds off every core so an interactive machine stays usable.
 jobs       := env_var_or_default("CARGO_BUILD_JOBS", "3")
 # Opt-in: FOTW_SPEECHD=1 builds the FluidAudio speech helper (#243) and puts
