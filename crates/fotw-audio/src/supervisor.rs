@@ -1078,16 +1078,27 @@ impl CaptureSupervisor {
     /// optional source's timeline. The snapshot does not schedule recovery.
     #[must_use]
     pub fn pending_startup_gap(&self) -> Option<CaptureGap> {
+        self.pending_recovery_gaps()[1].filter(|gap| gap.reason == GapReason::InitiallyUnavailable)
+    }
+
+    /// Snapshot the current recovery's silent and unwritten intervals, in
+    /// recording order. Take this before stopping and apply it after draining
+    /// the retiring generation. This does not schedule another attempt.
+    #[must_use]
+    pub fn pending_recovery_gaps(&self) -> [Option<CaptureGap>; 2] {
         let recovery = match &self.state {
             State::Recovering(recovery) | State::Abandoned(recovery) => recovery,
-            _ => return None,
+            _ => return [None, None],
         };
-        (recovery.reason == GapReason::InitiallyUnavailable).then(|| CaptureGap {
-            start_ns: recovery.unwritten_start_ns,
-            end_ns: self.clock.now_ns(),
-            kind: GapKind::Unwritten,
-            reason: recovery.reason,
-        })
+        [
+            recovery.silent_gap,
+            Some(CaptureGap {
+                start_ns: recovery.unwritten_start_ns,
+                end_ns: self.clock.now_ns(),
+                kind: GapKind::Unwritten,
+                reason: recovery.reason,
+            }),
+        ]
     }
 
     /// Queue an explicit user retry after exhaustion. No device work happens
@@ -1489,7 +1500,6 @@ impl CaptureSupervisor {
             let sink = self.observing_sink();
             let admission = Arc::clone(&self.callback_admission);
             let clock = Arc::clone(&self.clock);
-            let after_wake = recovery.reason == GapReason::SleepWake;
             let (send, receive) = mpsc::sync_channel(0);
             std::thread::spawn(move || {
                 let mut restart_ns = now;
@@ -1498,9 +1508,10 @@ impl CaptureSupervisor {
                         return Err(TapError::NotRunning);
                     }
                     let mut tap = open()?;
-                    if after_wake {
-                        restart_ns = clock.now_ns();
-                    }
+                    // Start can synchronously deliver the replacement's first
+                    // PCM. Opening the tap cannot, so that time belongs to the
+                    // outage.
+                    restart_ns = clock.now_ns();
                     if admission.load(Ordering::Acquire) & CALLBACK_CLOSED != 0 {
                         return Err(TapError::NotRunning);
                     }
@@ -1530,12 +1541,13 @@ impl CaptureSupervisor {
         let mut restart_ns = now;
         let open = self.open.as_mut().expect("recovery has an opener");
         let started = open().and_then(|mut tap| {
-            if recovery.reason == GapReason::SleepWake {
-                restart_ns = self.clock.now_ns();
-            }
+            // Start can synchronously deliver the replacement's first PCM.
+            // Opening the tap cannot, so that time belongs to the outage.
+            restart_ns = self.clock.now_ns();
             let format = self.start_observed(&mut *tap, &|| false)?;
             Ok((tap, format))
         });
+        let now = self.clock.now_ns();
 
         self.finish_rebuild(now, recovery, restart_ns, started)
     }
