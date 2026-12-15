@@ -1231,3 +1231,41 @@ async fn native_preference_audit_failure_is_visible_and_quit_requires_acknowledg
     .await;
     assert_eq!(opened.load(Ordering::SeqCst), 0);
 }
+
+/// Dictation's permitted restart leaves through the app's quit path, so the
+/// library and runtime shut down cleanly (docs/specs/MURMUR_MERGE.md D11).
+#[cfg(all(target_os = "macos", feature = "dictation"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_dictation_was_permitted_goes_through_the_quit_path() {
+    use fotw_shell::{Monotonic, SurfaceHost};
+    let root = tempfile::tempdir().unwrap();
+    let gate = RenderGate::new(Duration::from_secs(3));
+    let rec = recorder(root.path(), &gate, Arc::new(AtomicU64::new(0)));
+    let mut host = native_host(rec.clone(), gate).with_dictation(fotwd::dictation_macos::Config {
+        enabled: false,
+        gate: Arc::new(fotwd::quiescence::Quiescence::new(rec.clone())),
+        root: root.path().to_owned(),
+    });
+    until(|| {
+        host.tick(Monotonic::ZERO);
+        host.view().menu.record.enabled
+    })
+    .await;
+    assert!(!rec.shutdown_status().closing, "nothing asked to quit yet");
+
+    fotwd::dictation_macos::request_quit();
+    host.tick(Monotonic::from_secs(1));
+    assert!(
+        rec.shutdown_status().closing,
+        "the quit path closed admission"
+    );
+    until(|| {
+        host.tick(Monotonic::from_secs(2));
+        host.should_exit()
+    })
+    .await;
+    assert!(
+        !fotwd::dictation_macos::take_quit(),
+        "the request is read once"
+    );
+}

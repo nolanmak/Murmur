@@ -12,7 +12,7 @@ cat > "$fixture/bin/ditto" <<'MOCK'
 #!/usr/bin/env bash
 set -eu
 [[ $# == 5 && $1 == -c && $2 == -k && $3 == --keepParent ]]
-[[ $4 == packaging/build/FlyOnTheWall.app ]]
+[[ $4 == packaging/build/Murmur.app ]]
 if [[ -f stapled ]]; then
     session=stapled
 else
@@ -26,7 +26,7 @@ set -eu
 case "$1 $2" in
     'notarytool submit')
         [[ $(cat "$3") == unstapled ]]
-        [[ $(cat packaging/build/FlyOnTheWall.zip) == previous ]]
+        [[ $(cat packaging/build/Murmur.zip) == previous ]]
         ;;
     'stapler staple') touch stapled ;;
     'stapler validate') [[ -f stapled ]] ;;
@@ -35,7 +35,7 @@ esac
 MOCK
 cat > "$fixture/bin/codesign" <<'MOCK'
 #!/usr/bin/env bash
-[[ -f stapled && "$*" == "--verify --deep --strict packaging/build/FlyOnTheWall.app" ]]
+[[ -f stapled && "$*" == "--verify --deep --strict packaging/build/Murmur.app" ]]
 MOCK
 cat > "$fixture/bin/spctl" <<'MOCK'
 #!/usr/bin/env bash
@@ -45,7 +45,7 @@ MOCK
 chmod +x "$fixture/bin/"*
 cd "$fixture"
 export PATH="$fixture/bin:$PATH"
-zip=packaging/build/FlyOnTheWall.zip
+zip=packaging/build/Murmur.zip
 printf 'previous\n' > "$zip"
 
 if FAIL_ASSESSMENT=1 just notarize fixture; then

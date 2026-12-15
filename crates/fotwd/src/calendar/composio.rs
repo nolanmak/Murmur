@@ -494,7 +494,7 @@ pub fn ensure_auth_config(http: &dyn ComposioHttp, key: &str) -> Result<String, 
             "/auth_configs",
             json!({
                 "toolkit": {"slug": TOOLKIT},
-                "auth_config": {"type": "use_composio_managed_auth", "name": "FlyOnTheWall"},
+                "auth_config": {"type": "use_composio_managed_auth", "name": "Murmur"},
             }),
         ),
     )?;

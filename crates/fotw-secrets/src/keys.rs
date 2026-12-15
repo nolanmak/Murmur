@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-/// The keychain *service* every FlyOnTheWall credential lives under.
+/// The keychain *service* every Murmur credential lives under.
 ///
 /// One service, one entry per account. A reverse-DNS identifier because that
 /// is what macOS Keychain Access shows the user in its list — "fotw" would be
@@ -80,7 +80,7 @@ impl fmt::Display for Provider {
 
 /// Which secret, of the fixed set this app stores.
 ///
-/// An enum rather than a free-form string so that "what does FlyOnTheWall keep
+/// An enum rather than a free-form string so that "what does Murmur keep
 /// in your keychain?" has an answer that is checked by the compiler.
 /// docs/REQUIREMENTS.md 10 also anticipates `plugin:<id>:<key>` entries; those
 /// are deliberately absent until the plugin interface (EXP-08) exists, because

@@ -2,13 +2,17 @@
 //! meeting's invitees, and Google contacts, merged and ranked.
 
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::time::Duration;
 
 use fotw_web::share::{Person, Suggestion, Suggestions};
 
-use crate::release::mail::{MailConfig, resolve_gws, run_group};
+use crate::release::mail::MailConfig;
+#[cfg(unix)]
+use crate::release::mail::{resolve_gws, run_group};
 
 /// How long one People call may take.
+#[cfg(unix)]
 const PEOPLE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The most suggestions returned.
 pub const MAX_SUGGESTIONS: usize = 10;
@@ -111,6 +115,7 @@ pub fn parse_people(stdout: &[u8]) -> Result<Vec<Person>, &'static str> {
 }
 
 impl PeopleLookup for GwsPeople {
+    #[cfg(unix)]
     fn search(&self, config: &MailConfig, query: &str) -> Result<Vec<Person>, &'static str> {
         let program = resolve_gws(config.binary.as_deref()).ok_or("contacts_unavailable")?;
         let mut people = Vec::new();
@@ -132,6 +137,10 @@ impl PeopleLookup for GwsPeople {
             Some(code) if people.is_empty() => Err(code),
             _ => Ok(people),
         }
+    }
+    #[cfg(windows)]
+    fn search(&self, _: &MailConfig, _: &str) -> Result<Vec<Person>, &'static str> {
+        Err("contacts_unavailable")
     }
 }
 
@@ -229,6 +238,15 @@ mod tests {
             address: a.into(),
             name: n.map(Into::into),
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn gws_people_refuses_contact_lookup_on_windows() {
+        assert_eq!(
+            GwsPeople.search(&MailConfig::default(), "example"),
+            Err("contacts_unavailable")
+        );
     }
 
     #[test]

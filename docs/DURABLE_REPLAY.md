@@ -3,7 +3,7 @@
 `fotw_pipeline::replay` stores an append-only copy of the exact mono 16 kHz
 PCM16 stream handed to transcription. It supplements the native-format capture
 WAL. It does not implement automatic provider switching or enable any new
-recording mode by itself. FlyOnTheWall #12 remains open.
+recording mode by itself. Murmur #12 remains open.
 
 ## Integration contract
 
