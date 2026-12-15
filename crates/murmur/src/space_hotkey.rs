@@ -81,6 +81,7 @@ impl HoldSpace {
                     self.state = PassThrough;
                     Action {
                         replay: true,
+                        command: matches!(key, Key::Escape).then_some(Command::Cancel),
                         ..Action::default()
                     }
                 }

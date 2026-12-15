@@ -12,6 +12,8 @@ publish = false
 [features]
 # Native C++ comparison is evaluation-only and opt-in; the app is unaffected.
 native-webrtc = ["dep:webrtc-audio-processing"]
+# Explicitly supplied runtime and checksum-pinned weights only; never downloads.
+local-vqe = ["fotw-pipeline/localvqe"]
 # Uses only explicitly supplied, checksum-verified public fixtures/local weights.
 speech-retention = ["dep:fotw-stt", "dep:fotw-audio", "dep:sha2"]
 

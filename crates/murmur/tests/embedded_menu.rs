@@ -40,6 +40,15 @@ fn main() {
         .collect();
     assert_eq!(shape(&embedded), shape(&kept));
 
+    for name in ["cancel", "copy", "setup", "shortcut_help"] {
+        assert!(
+            embedded
+                .iter()
+                .any(|(_, id, _)| id == &format!("{PREFIX}{name}")),
+            "missing embedded menu item {name}"
+        );
+    }
+
     // Every embedded id carries the prefix the host forwards on, and is
     // otherwise the id the handlers match. Standalone ids are unchanged.
     for ((_, id, text), (_, plain, _)) in embedded.iter().zip(&kept) {

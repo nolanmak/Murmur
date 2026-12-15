@@ -52,6 +52,7 @@ fn reference(
 
 struct NativeBackend {
     processor: webrtc_audio_processing::Processor,
+    profile: NativeRelearning,
 }
 impl Backend for NativeBackend {
     type Error = ();
@@ -75,7 +76,30 @@ impl Backend for NativeBackend {
             .map_err(|_| ())
     }
     fn reset(&mut self) -> Result<(), ()> {
-        self.processor = native_processor(true);
+        if matches!(
+            self.profile,
+            NativeRelearning::DrainHistory
+                | NativeRelearning::DrainNoiseMasking
+                | NativeRelearning::BoundedDrainNoiseMasking
+        ) {
+            let zero = [0.0; FRAME];
+            let mut discarded = [0.0; FRAME];
+            // Pinned 16 kHz configuration: 100 transfer frames (1s),
+            // 186 delay blocks (744ms), 128ms filter plus 8ms FFT support.
+            // Two seconds exceeds this serial-history bound. The original
+            // three-second control remains separate for comparison.
+            let frames = if matches!(self.profile, NativeRelearning::BoundedDrainNoiseMasking) {
+                200
+            } else {
+                300
+            };
+            for _ in 0..frames {
+                self.analyze_render(&zero)?;
+                self.process_capture(&zero, &mut discarded)?;
+            }
+            return Ok(());
+        }
+        self.processor = native_processor_initial(true, self.profile);
         Ok(())
     }
 }
@@ -97,6 +121,54 @@ fn run_with_reference(
     bandlimited: bool,
     timestamp_recovery: bool,
 ) -> (Vec<f32>, serde_json::Value) {
+    run_with_initial(
+        far,
+        mic,
+        render_trace,
+        mic_trace,
+        bandlimited,
+        timestamp_recovery,
+        NativeRelearning::Default,
+    )
+}
+
+fn run_with_initial(
+    far: &[f32],
+    mic: &[f32],
+    render_trace: &[CaptureObservation],
+    mic_trace: &[CaptureObservation],
+    bandlimited: bool,
+    timestamp_recovery: bool,
+    profile: NativeRelearning,
+) -> (Vec<f32>, serde_json::Value) {
+    run_backend(
+        NativeBackend {
+            processor: native_processor_initial(true, profile),
+            profile,
+        },
+        far,
+        mic,
+        render_trace,
+        mic_trace,
+        bandlimited,
+        timestamp_recovery,
+    )
+}
+
+/// Drive any loaded backend through the same clocked fixture path. The
+/// backend's own frame and delay set the adapter shape; for the native 10 ms
+/// backend these equal the original constants exactly.
+pub(super) fn run_backend<B: Backend>(
+    backend: B,
+    far: &[f32],
+    mic: &[f32],
+    render_trace: &[CaptureObservation],
+    mic_trace: &[CaptureObservation],
+    bandlimited: bool,
+    timestamp_recovery: bool,
+) -> (Vec<f32>, serde_json::Value) {
+    let (frame, delay) = (backend.frame_samples(), backend.delay_samples());
+    let unit = frame.max(FRAME);
     let reference_config = ReferenceConfig {
         render_rate_hz: RATE as u32,
         capacity_frames: RATE / 4,
@@ -127,14 +199,12 @@ fn run_with_reference(
     assert_eq!(render_trace.len(), mic.len() / FRAME);
     assert_eq!(render_trace.len(), mic_trace.len());
     let mut adapter = Adapter::new(
-        NativeBackend {
-            processor: native_processor(true),
-        },
+        backend,
         AdapterConfig {
-            frame_samples: FRAME,
-            delay_samples: 128,
-            max_wait_samples: FRAME * 2,
-            max_reference_samples: FRAME * 4,
+            frame_samples: frame,
+            delay_samples: delay,
+            max_wait_samples: unit * 2,
+            max_reference_samples: unit * 4,
         },
         1,
         0,
@@ -226,7 +296,7 @@ fn run_with_reference(
         if aligned.is_none() {
             adapter.flush_reference_wait(&mut blocks);
         }
-        assert!(adapter.buffered_samples() <= 128 + FRAME * 7);
+        assert!(adapter.buffered_samples() <= delay + unit * 7);
     }
     adapter.finish(&mut blocks);
     let stats = adapter.stats();
@@ -257,12 +327,36 @@ fn run_with_reference(
 }
 
 pub(super) fn probe() -> serde_json::Value {
-    probe_with_reference(false)
+    probe_with_reference(false, false, None)
 }
 pub(super) fn bandlimited_probe() -> serde_json::Value {
-    probe_with_reference(true)
+    probe_with_reference(true, false, None)
 }
-fn probe_with_reference(bandlimited: bool) -> serde_json::Value {
+pub(super) fn relearning_probe() -> serde_json::Value {
+    probe_with_reference(true, true, None)
+}
+/// One additional streaming backend, run through the identical bandlimited,
+/// timestamp-recovering clocked path as the native controls.
+pub(super) type Candidate<'a> = (
+    &'static str,
+    &'a mut dyn FnMut(
+        &[f32],
+        &[f32],
+        &[CaptureObservation],
+        &[CaptureObservation],
+    ) -> (Vec<f32>, serde_json::Value),
+);
+/// Compare a candidate with passthrough, the recovery control and the best
+/// native relearning profile from #207 on the unchanged fixtures and gates.
+#[cfg(feature = "local-vqe")]
+pub(super) fn candidate_probe(candidate: Candidate<'_>) -> serde_json::Value {
+    probe_with_reference(true, false, Some(candidate))
+}
+fn probe_with_reference(
+    bandlimited: bool,
+    compare_initial: bool,
+    mut candidate: Option<Candidate<'_>>,
+) -> serde_json::Value {
     let mut fixtures = Vec::new();
     for (label, ppm, fault) in [
         ("nominal", 0.0, false),
@@ -282,9 +376,23 @@ fn probe_with_reference(bandlimited: bool) -> serde_json::Value {
             "native-webrtc-2.1.0-conservative",
             "native-webrtc-2.1.0-clocked-eval",
         ];
-        if bandlimited {
+        if let Some((name, _)) = candidate.as_ref() {
+            backends = vec![
+                "passthrough",
+                "native-webrtc-2.1.0-recovery-eval",
+                "native-webrtc-2.1.0-drain-noise-eval",
+                name,
+            ];
+        } else if bandlimited {
             backends.push("native-webrtc-2.1.0-bandlimited-eval");
             backends.push("native-webrtc-2.1.0-recovery-eval");
+            if compare_initial {
+                backends.push("native-webrtc-2.1.0-steady-initial-eval");
+                backends.push("native-webrtc-2.1.0-noise-masking-eval");
+                backends.push("native-webrtc-2.1.0-drain-history-eval");
+                backends.push("native-webrtc-2.1.0-drain-noise-eval");
+                backends.push("native-webrtc-2.1.0-bounded-drain-eval");
+            }
         }
         for backend in backends {
             let mut lag = 0;
@@ -301,6 +409,60 @@ fn probe_with_reference(bandlimited: bool) -> serde_json::Value {
                 let start = Instant::now();
                 let (out, clocks) = if backend == "passthrough" {
                     (mic.clone(), serde_json::Value::Null)
+                } else if let Some((_, run)) =
+                    candidate.as_mut().filter(|(name, _)| *name == backend)
+                {
+                    run(render, &mic, &r, &m)
+                } else if backend.ends_with("steady-initial-eval") {
+                    run_with_initial(
+                        render,
+                        &mic,
+                        &r,
+                        &m,
+                        true,
+                        true,
+                        NativeRelearning::SteadyInitial,
+                    )
+                } else if backend.ends_with("noise-masking-eval") {
+                    run_with_initial(
+                        render,
+                        &mic,
+                        &r,
+                        &m,
+                        true,
+                        true,
+                        NativeRelearning::NoiseMasking,
+                    )
+                } else if backend.ends_with("drain-history-eval") {
+                    run_with_initial(
+                        render,
+                        &mic,
+                        &r,
+                        &m,
+                        true,
+                        true,
+                        NativeRelearning::DrainHistory,
+                    )
+                } else if backend.ends_with("drain-noise-eval") {
+                    run_with_initial(
+                        render,
+                        &mic,
+                        &r,
+                        &m,
+                        true,
+                        true,
+                        NativeRelearning::DrainNoiseMasking,
+                    )
+                } else if backend.ends_with("bounded-drain-eval") {
+                    run_with_initial(
+                        render,
+                        &mic,
+                        &r,
+                        &m,
+                        true,
+                        true,
+                        NativeRelearning::BoundedDrainNoiseMasking,
+                    )
                 } else if backend.ends_with("recovery-eval") {
                     run_with_reference(render, &mic, &r, &m, true, true)
                 } else if backend.ends_with("bandlimited-eval") {
@@ -328,12 +490,119 @@ fn probe_with_reference(bandlimited: bool) -> serde_json::Value {
         "candidate_selected_for_app":false,"bandlimited_resampling_qualified":false,"physical_clock_alignment_qualified":false,
         "bandlimited_reference_evaluated":bandlimited,
         "native_reference_diagnostics":if bandlimited {Some(crate::reference_probe::run())}else{None},
-        "native_conservative_parameters":native_profile_description()})
+        "native_conservative_parameters":native_profile_description(),
+        "relearning_comparison":if compare_initial {Some(serde_json::json!({
+            "steady_initial":"initial filter coefficients use refined/coarse steady settings",
+            "noise_masking_emr_scale":CONSERVATIVE_ENR_SCALE,
+            "noise_masking_definition":"echo-to-estimated-noise ratio, not microphone mixture",
+            "history_drain_10ms_frames":[300,200],
+            "history_drain_safety_qualified":false,
+            "physical_acceptance":false
+        }))}else{None}})
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Identity backend with LocalVQE's hop and one-hop delay.
+    struct HopIdentity {
+        held: Vec<f32>,
+    }
+    impl Backend for HopIdentity {
+        type Error = ();
+        fn frame_samples(&self) -> usize {
+            256
+        }
+        fn delay_samples(&self) -> usize {
+            256
+        }
+        fn analyze_render(&mut self, _: &[f32]) -> Result<(), ()> {
+            Ok(())
+        }
+        fn process_capture(&mut self, frame: &[f32], output: &mut [f32]) -> Result<(), ()> {
+            output.copy_from_slice(&self.held);
+            self.held.copy_from_slice(frame);
+            Ok(())
+        }
+        fn reset(&mut self) -> Result<(), ()> {
+            self.held.fill(0.0);
+            Ok(())
+        }
+    }
+    #[test]
+    fn the_generic_driver_aligns_a_hop_sized_delayed_backend_through_a_timing_fault() {
+        let far = signal(217);
+        let mic = signal(501);
+        let (out, clocks) = run_backend(
+            HopIdentity {
+                held: vec![0.0; 256],
+            },
+            &far,
+            &mic,
+            &trace(80.0, true),
+            &trace(0.0, false),
+            true,
+            true,
+        );
+        assert_eq!(out.len(), mic.len());
+        assert_eq!(clocks["backend_failures"], 0);
+        // All-raw fallback would also match the microphone, so require that
+        // the hop-sized backend processed everything but the ~2 s of clock
+        // acquisition (the 160-sample native backend processes 285,824 here).
+        let processed = clocks["processed_samples"].as_u64().unwrap();
+        assert!(
+            processed >= mic.len() as u64 * 85 / 100,
+            "only {processed} of {} samples processed",
+            mic.len()
+        );
+        // Delay compensation puts every processed sample back on the original
+        // clock; raw fallback is already checked exactly inside the driver.
+        let mismatched = out.iter().zip(&mic).filter(|(a, b)| a != b).count();
+        assert!(mismatched < 2 * 256, "{mismatched} samples misaligned");
+    }
+    #[test]
+    fn silent_history_drain_rejects_a_prior_capture_marker() {
+        for profile in [
+            NativeRelearning::DrainHistory,
+            NativeRelearning::BoundedDrainNoiseMasking,
+        ] {
+            let mut backend = NativeBackend {
+                processor: native_processor_initial(true, profile),
+                profile,
+            };
+            let zero = [0.0; FRAME];
+            let marker = [0.5; FRAME];
+            let mut out = [0.0; FRAME];
+            for _ in 0..32 {
+                backend.analyze_render(&zero).unwrap();
+                backend.process_capture(&marker, &mut out).unwrap();
+            }
+            backend.analyze_render(&zero).unwrap();
+            backend.process_capture(&zero, &mut out).unwrap();
+            assert!(
+                out.iter().copied().map(f32::abs).fold(0.0, f32::max) > 0.1,
+                "control must expose unflushed native capture history"
+            );
+            for _ in 0..3 {
+                backend.analyze_render(&zero).unwrap();
+                backend.process_capture(&marker, &mut out).unwrap();
+            }
+            let started = Instant::now();
+            backend.reset().unwrap();
+            let elapsed = started.elapsed();
+            let mut peak = 0.0_f32;
+            for _ in 0..20 {
+                backend.analyze_render(&zero).unwrap();
+                backend.process_capture(&zero, &mut out).unwrap();
+                peak = peak.max(out.iter().copied().map(f32::abs).fold(0.0, f32::max));
+            }
+            eprintln!("native silent drain: elapsed={elapsed:?}, post-reset marker peak={peak}");
+            assert!(
+                peak < 1.0 / 32768.0,
+                "prior capture must not emerge above one original-PCM quantization step: {peak}"
+            );
+        }
+    }
     #[test]
     fn native_worker_compensates_delay_and_drains_a_partial_stop_on_the_original_clock() {
         use fotw_pipeline::aec_worker::{Config, Worker};
@@ -341,6 +610,7 @@ mod tests {
         let mut worker = Worker::new(
             NativeBackend {
                 processor: native_processor(true),
+                profile: NativeRelearning::Default,
             },
             Config {
                 adapter: AdapterConfig {

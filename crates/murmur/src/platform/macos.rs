@@ -174,7 +174,8 @@ impl Focus {
             .and_then(|app| app.bundleIdentifier())
             .map(|id| id.to_string())
             .unwrap_or_default();
-        let editable = crate::insertion::native_paste_surface(&bundle, &role, &subrole);
+        let editable = !crate::remote_review::rustdesk_bundle(&bundle)
+            && crate::insertion::native_paste_surface(&bundle, &role, &subrole);
         eprintln!("focus role={role} editable={editable} secure={secure} paste={editable}");
         let window = attribute(element.0, "AXWindow");
         let target = Target {
@@ -228,6 +229,11 @@ fn focused_app_pid() -> i32 {
         unsafe { AXUIElementGetPid(app.0, &mut pid) };
     }
     pid
+}
+fn is_rustdesk_app(pid: i32) -> bool {
+    NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+        .and_then(|app| app.bundleIdentifier())
+        .is_some_and(|id| crate::remote_review::rustdesk_bundle(&id.to_string()))
 }
 fn paste_text(
     text: &str,
@@ -578,8 +584,18 @@ impl Pill {
         }
     }
     fn render(&mut self, look: Look, now: u64) {
+        if look != Look::Live
+            && let Some(label) = look.activity_label()
+        {
+            self.set_text(label);
+        }
         if look != self.look {
             self.look = look;
+            self.label.setLineBreakMode(if look == Look::Live {
+                NSLineBreakMode::ByTruncatingMiddle
+            } else {
+                NSLineBreakMode::ByTruncatingTail
+            });
             self.paint();
             self.content = false;
             for view in self.bars.iter().chain(&self.dots) {
@@ -610,7 +626,8 @@ impl Pill {
             Look::Listening => self.bars.iter().for_each(|bar| bar.setHidden(false)),
             Look::Starting | Look::Processing => {
                 let pitch = indicator::DOT_SIZE + indicator::DOT_GAP;
-                let left = (width - indicator::DOTS as f64 * pitch + indicator::DOT_GAP) / 2.0;
+                let left = width - indicator::NOTICE_PADDING - indicator::DOTS as f64 * pitch
+                    + indicator::DOT_GAP;
                 for (i, dot) in self.dots.iter().enumerate() {
                     let x = left + i as f64 * pitch;
                     dot.setFrame(NSRect::new(
@@ -621,17 +638,18 @@ impl Pill {
                     dot.setHidden(false);
                 }
             }
-            Look::Warning | Look::Notice | Look::Live => {
-                // The label cell insets its text by 2pt on each side.
-                let inset = indicator::NOTICE_PADDING - 2.0;
-                let line = self.label.intrinsicContentSize().height.ceil();
-                self.label.setFrame(NSRect::new(
-                    NSPoint::new(inset, ((height - line) / 2.0).round()),
-                    NSSize::new(width - 2.0 * inset, line),
-                ));
-                self.label.setHidden(false);
-            }
             _ => {}
+        }
+        if self.look.activity_label().is_some() || matches!(self.look, Look::Warning | Look::Notice)
+        {
+            // The label cell insets its text by 2pt on each side.
+            let inset = indicator::NOTICE_PADDING - 2.0;
+            let line = self.label.intrinsicContentSize().height.ceil();
+            self.label.setFrame(NSRect::new(
+                NSPoint::new(inset, ((height - line) / 2.0).round()),
+                NSSize::new(width - 2.0 * inset - self.look.animation_width(), line),
+            ));
+            self.label.setHidden(false);
         }
     }
     fn animate(&self, now: u64) {
@@ -639,8 +657,8 @@ impl Pill {
         match self.look {
             Look::Listening => {
                 let pitch = indicator::BAR_WIDTH + indicator::BAR_GAP;
-                let left =
-                    (width - indicator::BARS as f64 * pitch + indicator::BAR_GAP).round() / 2.0;
+                let left = width - indicator::NOTICE_PADDING - indicator::BARS as f64 * pitch
+                    + indicator::BAR_GAP;
                 for (i, bar) in self.bars.iter().enumerate() {
                     let bar_height = indicator::bar_height(i, now);
                     bar.setFrame(NSRect::new(
@@ -726,11 +744,10 @@ struct Shell {
     recording_remote: bool,
     /// The dictation being finished was Control+Option.
     recording_speak: bool,
-    recording_remote_target: Option<RustDeskWindow>,
     remote_toggle: MenuItem,
     remote_profile: MenuItem,
-    /// Present only when launched from an app bundle; `cargo run` never installs.
-    profile: crate::remote::Profile,
+    /// Selected by the user before the first remote review.
+    profile: Option<crate::remote::Profile>,
     review: crate::remote_review::Review,
     clipboard_lease: crate::remote_clipboard::Lease,
     local_lease: LocalLease,
@@ -849,8 +866,11 @@ impl Shell {
                 .unwrap_or_else(|_| std::env::temp_dir().join("murmur-microphone-restarts")),
         );
         let (sender, input) = mpsc::sync_channel(128);
-        let tap = EventTap::new(sender.clone());
         let permissions = permission_snapshot(signed_ad_hoc());
+        let tap = permissions
+            .input_monitoring
+            .then(|| EventTap::new(sender.clone()))
+            .flatten();
         eprintln!("{}", permissions.report(tap.is_some()));
         let (completed, result) = mpsc::channel();
         Ok(Self {
@@ -914,10 +934,9 @@ impl Shell {
             remote_mode: remote_fixture,
             recording_remote: remote_fixture,
             recording_speak: false,
-            recording_remote_target: None,
             remote_toggle,
             remote_profile,
-            profile: crate::remote::Profile::Mac,
+            profile: None,
             review: Default::default(),
             clipboard_lease: Default::default(),
             local_lease: LocalLease::default(),
@@ -1090,8 +1109,8 @@ impl Shell {
     fn now(&self) -> u64 {
         self.launched.elapsed().as_millis() as u64
     }
-    /// Re-reads every grant, walks launch onboarding and refreshes the named warning.
-    fn check_permissions(&mut self) {
+    /// Keep the cached permission status in sync for both polling and user actions.
+    fn refresh_permissions(&mut self) -> Snapshot {
         let snapshot = permission_snapshot(self.permissions.ad_hoc);
         if permissions::newly_granted(&self.permissions, &snapshot)
             .contains(&Grant::InputMonitoring)
@@ -1101,16 +1120,6 @@ impl Shell {
             self.tap = EventTap::new(self.sender.clone());
         }
         self.permissions = snapshot;
-        if self.onboarding.waiting() && self.prompted_at.elapsed() >= PROMPT_WAIT {
-            self.onboarding.expire_wait(&snapshot);
-        }
-        if self.core.phase == Phase::Idle
-            && self.microphone_startup.state() == crate::capture::MicrophoneState::Idle
-            && let Some(grant) = self.onboarding.next(&snapshot)
-        {
-            self.prompted_at = Instant::now();
-            perform(permissions::request(grant, &snapshot));
-        }
         let warning = snapshot.warning().or_else(|| {
             self.tap.is_none().then(|| {
                 format!(
@@ -1126,10 +1135,24 @@ impl Shell {
                 self.status(&self.ready());
             }
         }
+        snapshot
+    }
+    fn check_permissions(&mut self) {
+        let snapshot = self.refresh_permissions();
+        if self.onboarding.waiting() && self.prompted_at.elapsed() >= PROMPT_WAIT {
+            self.onboarding.expire_wait(&snapshot);
+        }
+        if self.core.phase == Phase::Idle
+            && self.microphone_startup.state() == crate::capture::MicrophoneState::Idle
+            && let Some(grant) = self.onboarding.next(&snapshot)
+        {
+            self.prompted_at = Instant::now();
+            perform(permissions::request(grant, &snapshot));
+        }
     }
     /// Refuses a dictation that cannot be delivered, naming the grant and opening its pane.
     fn permitted(&mut self, route: Route) -> bool {
-        let snapshot = permission_snapshot(self.permissions.ad_hoc);
+        let snapshot = self.refresh_permissions();
         let Err(grant) = snapshot.gate(route) else {
             return true;
         };
@@ -1164,11 +1187,15 @@ impl Shell {
                 }
                 _ => message.into(),
             },
-            None if self.remote_mode => "Hold Control to record for remote review".into(),
+            None if self.remote_mode => "Choose Start dictation for remote review".into(),
             None => "Hold Control to dictate".into(),
         }
     }
     fn cancel(&mut self) {
+        if let Some(tap) = &self.tap {
+            tap._context.space.borrow_mut().suspend();
+        }
+        self.indicator.disarm();
         self.microphone_readiness.cancel();
         self.review.cancel();
         self.control.store(2, Ordering::Release);
@@ -1179,13 +1206,21 @@ impl Shell {
     }
     fn start(&mut self) {
         // Gate both shortcut and menu starts before focus preflight or capture.
-        let remote_target = RustDeskWindow::selected();
-        let route = if remote_target.is_some() {
-            Route::RustDesk
-        } else if self.remote_mode {
-            Route::RemoteReview
-        } else {
-            Route::Local
+        // A remote desktop forwards its Control key here; dictating then would
+        // only spend speech credits on this Mac's microphone.
+        if let Some(remote) = crate::remote_session::current() {
+            self.last.begin();
+            self.cancel();
+            self.show(remote.message());
+            return;
+        }
+        let Some(route) = crate::remote_review::recording_destination(
+            self.remote_mode,
+            is_rustdesk_app(focused_app_pid()),
+        ) else {
+            self.cancel();
+            self.show("Enable Remote review mode to dictate for RustDesk");
+            return;
         };
         if !self.permitted(route) {
             return;
@@ -1214,10 +1249,13 @@ impl Shell {
             self.show(hold);
             return;
         }
-        self.recording_remote =
-            crate::remote_review::recording_destination(self.remote_mode, remote_target.is_some());
-        self.recording_remote_target = remote_target;
-        let focus = match self.preflight_focus() {
+        self.recording_remote = route == Route::RemoteReview;
+        let focus = self.preflight_focus();
+        // Focus settling can outlast a grant change, even when it finds no target.
+        if !self.permitted(route) {
+            return;
+        }
+        let focus = match focus {
             Ok(focus) => focus,
             Err(reason) => {
                 self.cancel();
@@ -1225,10 +1263,6 @@ impl Shell {
                 return;
             }
         };
-        // Focus settling can outlast a grant change. Recheck before capture.
-        if !self.permitted(route) {
-            return;
-        }
         self.begin_attempt(focus, "◌ Starting microphone…");
         let control = self.control.clone();
         let completed = self.completed.clone();
@@ -1360,9 +1394,6 @@ impl Shell {
         });
     }
     fn preflight_focus(&mut self) -> Result<Option<Focus>, DeliveryFailure> {
-        if self.recording_remote_target.is_some() {
-            return Ok(None);
-        }
         let focus = if self.remote_mode {
             Focus::current().ok()
         } else {
@@ -1712,11 +1743,13 @@ impl Shell {
                 self.microphone_readiness.cancel();
             }
             match event {
-                Input::HotkeyDown => {
+                Input::HotkeyDown if !self.remote_mode => {
                     let now = self.now();
                     self.indicator.arm(now)
                 }
                 Input::HotkeyAbort => self.indicator.disarm(),
+                Input::HotkeyDown => {}
+                Input::Flags(..) if self.remote_mode => {}
                 Input::Flags(down, other) => match self.core.flags(down, other) {
                     Some("start") => self.start(),
                     Some("finish") => {
@@ -1818,6 +1851,7 @@ impl Shell {
                         continue;
                     }
                     self.cancel();
+                    self.core.flags(false, false);
                     self.remote_mode = !self.remote_mode;
                     self.remote_toggle.set_text(if self.remote_mode {
                         "Remote review mode: On"
@@ -1825,7 +1859,7 @@ impl Shell {
                         "Remote review mode: Off"
                     });
                     if self.remote_mode {
-                        self.show("Hold Control to record for remote review");
+                        self.show("Choose Start dictation for remote review");
                     } else {
                         self.indicator.clear();
                         self.status(&self.ready());
@@ -1833,15 +1867,14 @@ impl Shell {
                 }
                 "remote_profile" => {
                     use crate::remote::Profile;
-                    self.profile = match self.profile {
-                        Profile::Mac => Profile::Linux,
-                        Profile::Linux => Profile::LinuxTerminal,
-                        Profile::LinuxTerminal => Profile::Mac,
+                    let profile = match self.profile {
+                        None | Some(Profile::LinuxTerminal) => Profile::Mac,
+                        Some(Profile::Mac) => Profile::Linux,
+                        Some(Profile::Linux) => Profile::LinuxTerminal,
                     };
-                    self.remote_profile.set_text(format!(
-                        "Remote paste shortcut: {}",
-                        profile_name(self.profile)
-                    ));
+                    self.profile = Some(profile);
+                    self.remote_profile
+                        .set_text(format!("Remote paste shortcut: {}", profile_name(profile)));
                 }
                 "remote_review" if self.core.phase == Phase::Idle && self.recording_remote => {
                     self.review_remote()
@@ -1922,7 +1955,7 @@ impl Shell {
                 }
                 "setup" => {
                     self.cancel();
-                    let snapshot = permission_snapshot(self.permissions.ad_hoc);
+                    let snapshot = self.refresh_permissions();
                     match snapshot.missing().first() {
                         Some(&grant) => {
                             open_settings(grant);
@@ -1939,7 +1972,7 @@ impl Shell {
                 }
                 // Embedded, the process is the host's to end.
                 "quit" if !embed::embedded() => {
-                    self.control.store(2, Ordering::Release);
+                    self.unmount();
                     std::process::exit(0)
                 }
                 _ => {}
@@ -1994,12 +2027,21 @@ impl Shell {
                         text.chars().count()
                     );
                     self.last.set(text.clone());
-                    if !self.recording_remote && text.contains('\n') {
+                    let snapshot = permission_snapshot(self.permissions.ad_hoc);
+                    if let Err(grant) = snapshot.gate(Route::Local) {
+                        let recovery = if self.recording_remote {
+                            "Restore access to review for RustDesk"
+                        } else {
+                            "Use Copy Last Transcript"
+                        };
+                        self.show(&format!(
+                            "{} off. {recovery}. Use Set up permissions in the Dictation menu",
+                            grant.name()
+                        ));
+                    } else if !self.recording_remote && text.contains('\n') {
                         self.show(&self.speech_progress.stage().completion_message(
                             "Formatted text ready · choose Copy Last Transcript",
                         ));
-                    } else if self.recording_remote_target.is_some() {
-                        self.copy_automatic_remote(&text);
                     } else if self.recording_remote {
                         self.show(&self.speech_progress.stage().completion_message(&format!(
                             "Transcript ready · Review for RustDesk…{cleanup_suffix}"
@@ -2094,11 +2136,13 @@ impl Shell {
                 self.indicator
                     .look_live(now, self.core.phase, receiving, self.warning.is_some());
             if look == Look::Live {
+                let label = look.activity_label().unwrap_or_default();
+                let text = format!("{label} · {}", indicator::live_text(&text));
                 if self.pill.look == Look::Live {
-                    self.pill.set_live_text(&indicator::live_text(&text));
+                    self.pill.set_live_text(&text);
                 } else {
                     // Entering Live: the next render lays the label out.
-                    self.pill.set_text(&indicator::live_text(&text));
+                    self.pill.set_text(&text);
                 }
             }
         }
@@ -2138,9 +2182,7 @@ impl RustDeskWindow {
         let app = attribute(system.0, "AXFocusedApplication")?;
         let mut process = 0;
         unsafe { AXUIElementGetPid(app.0, &mut process) };
-        let bundle = NSRunningApplication::runningApplicationWithProcessIdentifier(process)?
-            .bundleIdentifier()?;
-        if !crate::remote_review::rustdesk_bundle(&bundle.to_string()) {
+        if !is_rustdesk_app(process) {
             return None;
         }
         let element = attribute(app.0, "AXFocusedWindow")?;
@@ -2173,21 +2215,7 @@ impl RustDeskWindow {
     }
 }
 impl Shell {
-    fn copy_automatic_remote(&mut self, text: &str) {
-        let Some(target) = self.recording_remote_target.take() else {
-            return;
-        };
-        if target.revalidate() != Some(target.token) {
-            self.show("Transcript ready · RustDesk focus changed. Review for RustDesk");
-            return;
-        }
-        let message = self
-            .speech_progress
-            .stage()
-            .completion_message("Fresh transcript copied · paste in RustDesk");
-        self.copy_remote(text, &message);
-    }
-    fn copy_remote(&mut self, text: &str, success_message: &str) {
+    fn copy_remote(&mut self, text: &str) {
         let mtm = MainThreadMarker::new().expect("shell main thread");
         let mut clipboard =
             super::macos_clipboard::MacClipboard::new(NSPasteboard::generalPasteboard(), mtm);
@@ -2197,7 +2225,7 @@ impl Shell {
             .expect("remote copy counter exhausted");
         let attempt = crate::remote::Attempt(self.remote_copy_generation);
         match self.clipboard_lease.share(&mut clipboard, attempt, text) {
-            Ok(()) => self.show(success_message),
+            Ok(()) => self.show("Copied · paste manually in RustDesk"),
             Err(reason) => self.show_remote_copy_failure(reason),
         }
     }
@@ -2228,6 +2256,14 @@ impl Shell {
     }
     fn review_remote(&mut self) {
         use crate::remote_review::Error;
+        if !self.remote_mode {
+            self.show("Enable Remote review mode to review this transcript");
+            return;
+        }
+        let Some(profile) = self.profile else {
+            self.show("Choose a Remote paste shortcut before reviewing");
+            return;
+        };
         self.observe_remote_window();
         let selected = self.selected_remote.take();
         let id = match self
@@ -2249,7 +2285,7 @@ impl Shell {
         };
         let selected = selected.expect("review validated selected window");
         let mtm = MainThreadMarker::new().expect("shell main thread");
-        let Some(confirmed) = review_dialog(&selected.title, &self.last, self.profile, mtm) else {
+        let Some(confirmed) = review_dialog(&selected.title, &self.last, profile, mtm) else {
             self.review.cancel();
             self.show("Remote copy cancelled");
             return;
@@ -2266,7 +2302,7 @@ impl Shell {
                 return;
             }
         };
-        self.copy_remote(&text, "Copied · paste manually in RustDesk");
+        self.copy_remote(&text);
     }
     fn restore_local_clipboard(&mut self) {
         if !self.local_lease.pending() {
@@ -2339,9 +2375,7 @@ fn remote_selection_diagnostic() {
     }
     let mut pid = 0;
     unsafe { AXUIElementGetPid(app.0, &mut pid) };
-    let rustdesk = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
-        .and_then(|app| app.bundleIdentifier())
-        .is_some_and(|id| crate::remote_review::rustdesk_bundle(&id.to_string()));
+    let rustdesk = is_rustdesk_app(pid);
     let window = attribute(app.0, "AXFocusedWindow");
     let supported_title = window
         .as_ref()
@@ -2695,6 +2729,12 @@ impl Items {
             Root::Bar(Menu::new())
         };
         let status = MenuItem::with_id(embed::id("status"), "Hold Control to dictate", false, None);
+        let shortcut_help = MenuItem::with_id(
+            embed::id("shortcut_help"),
+            "Space shortcuts (Spotlight, input sources) · use Control alone or Start dictation",
+            false,
+            None,
+        );
         let transcription_menu = super::macos_transcription::TranscriptionMenu::new()?;
         let language_menu = super::macos_language::LanguageMenu::new(paths.profile.clone())?;
         let vocabulary_menu = super::macos_vocabulary::VocabularyMenu::new(paths.profile)?;
@@ -2708,10 +2748,11 @@ impl Items {
         let quit = item("quit", "Quit Murmur");
         let remote_toggle = item("remote_mode", "Remote review mode: Off");
         let remote_review = item("remote_review", "Review for RustDesk…");
-        let remote_profile = item("remote_profile", "Remote paste shortcut: macOS ⌘V");
+        let remote_profile = item("remote_profile", "Remote paste shortcut: Choose…");
         let restore = item("remote_restore", "Restore previous clipboard…");
         let local_restore = item("local_restore", "Restore clipboard from local paste…");
         root.append(&status)?;
+        root.append(&shortcut_help)?;
         root.append(&transcription_menu.menu)?;
         root.append(&language_menu.menu)?;
         root.append(&vocabulary_menu.menu)?;

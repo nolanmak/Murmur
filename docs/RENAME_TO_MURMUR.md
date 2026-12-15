@@ -26,8 +26,13 @@ The app's identity is the same, so nothing has to be migrated:
   keychain prompt.
 - Dictation's own files in `~/Library/Application Support/Murmur/` (settings,
   vocabulary, models).
-- Command names (`fotwd`, `fotw`, `murmur`), the `flyonthewall` MCP server
-  name, environment variables (`FOTW_*`, `MURMUR_*`) and `fotwd.log`.
+- Command names (`fotwd`, `fotw`, `murmur`), environment variables
+  (`FOTW_*`, `MURMUR_*`) and `fotwd.log`.
+- Your local signing certificate. A Mac set up before the rename keeps
+  "FlyOnTheWall Dev"; only a new setup creates "Murmur Dev", so no permission
+  has to be granted again.
+- Your templates folder: `~/.flyonthewall/templates` stays in use where it
+  exists. A new install uses `~/.murmur/templates`.
 
 ## Permissions
 
@@ -71,8 +76,11 @@ change `FlyOnTheWall.app` to `Murmur.app` in it:
   other than the old Murmur app. A symlink into the old Murmur app is
   repointed for you when the new app starts.
 
-These correct themselves: Talk's `flyonthewall.mcp.json`, which is rewritten
-on every Talk, and the commands in the README and `just run`.
+These correct themselves: Talk's MCP config, which is rewritten on every Talk
+(the meeting MCP server is now called `murmur-meetings`), and the commands in
+the README and `just run`. An agent config you wrote by hand that names the
+server `flyonthewall` keeps working: tool names come from your entry, not
+from the server.
 
 After building the new bundle you can delete the old
 `packaging/build/FlyOnTheWall.app`. Quit it first if it is still running.

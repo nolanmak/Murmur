@@ -76,3 +76,13 @@ fn native_editor_discards_pending_shortcut_and_requires_a_fresh_hold_after_relea
         assert_eq!(hold.tick(20_000 + HOLD_MS).command, Some(Command::Start));
     }
 }
+
+#[test]
+fn escape_during_a_pending_hold_also_cancels_a_menu_started_recording() {
+    let mut hold = HoldSpace::default();
+    hold.key(Key::Down, 0);
+    let escape = hold.key(Key::Escape, 100);
+    assert_eq!(escape.command, Some(Command::Cancel));
+    assert_eq!(hold.tick(HOLD_MS).command, None);
+    assert_eq!(hold.key(Key::Up, HOLD_MS + 1).command, None);
+}

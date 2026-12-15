@@ -17,6 +17,7 @@ pub const BAR_MAX: f64 = 12.0;
 pub const DOTS: usize = 3;
 pub const DOT_SIZE: f64 = 4.0;
 pub const DOT_GAP: f64 = 4.0;
+pub const ACTIVITY_ANIMATION_WIDTH: f64 = 42.0;
 pub const EASE: f64 = 0.4;
 pub const SNAP: f64 = 0.5;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,18 +34,32 @@ pub enum Look {
     Live,
 }
 impl Look {
+    pub fn activity_label(self) -> Option<&'static str> {
+        match self {
+            Self::Starting => Some("Starting microphone…"),
+            Self::Listening | Self::Live => Some("Recording"),
+            Self::Processing => Some("Finishing"),
+            _ => None,
+        }
+    }
+
+    pub fn animation_width(self) -> f64 {
+        match self {
+            Self::Starting | Self::Listening | Self::Processing => ACTIVITY_ANIMATION_WIDTH,
+            _ => 0.0,
+        }
+    }
+
     /// Target (width, height); `text_width` sizes the labeled warning and notice pills.
     pub fn size(self, text_width: f64) -> (f64, f64) {
         match self {
             Look::Idle => (36.0, 6.0),
             Look::Armed | Look::Success => (44.0, 8.0),
-            Look::Starting | Look::Processing => (50.0, 20.0),
-            Look::Listening => (64.0, 22.0),
             // A partial changes several times a second; a fixed width keeps
             // the pill from easing (and hiding its text) on each one.
             Look::Live => (NOTICE_MAX_WIDTH, NOTICE_HEIGHT),
-            Look::Warning | Look::Notice => (
-                (text_width + 2.0 * NOTICE_PADDING)
+            Look::Starting | Look::Listening | Look::Processing | Look::Warning | Look::Notice => (
+                (text_width + 2.0 * NOTICE_PADDING + self.animation_width())
                     .ceil()
                     .clamp(44.0, NOTICE_MAX_WIDTH),
                 NOTICE_HEIGHT,

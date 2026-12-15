@@ -88,6 +88,8 @@ pub(crate) mod fake {
         pub started: Arc<AtomicUsize>,
         /// Hang forever on this call (1-based), if set.
         pub hang_on: Option<usize>,
+        /// Simulate a recognizer that estimates its word timings.
+        pub estimated_times: bool,
         /// Report no diarizer.
         pub no_diarizer: bool,
         /// Cross-track bleed suppression the job should run.
@@ -158,7 +160,13 @@ pub(crate) mod fake {
                 self.heard
                     .fetch_add(pcm.iter().filter(|&&x| x != 0).count(), Ordering::SeqCst);
                 self.transcribed.fetch_add(1, Ordering::SeqCst);
-                Ok(words(pcm))
+                let mut words = words(pcm);
+                if self.estimated_times {
+                    for word in &mut words {
+                        word.estimated = true;
+                    }
+                }
+                Ok(words)
             })
         }
 
