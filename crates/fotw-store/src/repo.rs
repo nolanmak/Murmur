@@ -5,7 +5,7 @@
 //! method here, wrapped in one transaction, so a caller cannot forget the
 //! second half.
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::db::Db;
 use crate::error::{Result, StoreError};
@@ -36,6 +36,11 @@ const AWAITING_ENRICHMENT: &str = "EXISTS (SELECT 1 FROM segments s WHERE s.meet
      AND (m.enrich_status IS NULL
           OR m.enrich_status IN ('no_engine', 'engine_unresolvable'))";
 
+/// The `summaries.provider` an agent session's `save_summary` writes (#372
+/// D11). Generated output never replaces a current summary with this
+/// provider; see [`MeetingRepo::insert_summary_if_setting`].
+pub const AGENT_SESSION_PROVIDER: &str = "agent-session";
+
 /// The `app_meta` namespace holding each meeting's newest enrichment pass
 /// token (#335). Local concurrency state: archive export skips it and import
 /// drops it, the same as `summary_input_epoch:`.
@@ -58,6 +63,55 @@ pub struct MeetingRepo<'a> {
 }
 
 impl Db {
+    /// Insert one derived capture with its transcript and tracks. The caller
+    /// commits both parts and the split receipt under one write transaction.
+    ///
+    /// # Errors
+    /// The caller has no write transaction, or a library write fails.
+    pub fn insert_capture_part(
+        &self,
+        meeting: NewMeeting,
+        ended_at_ms: i64,
+        transcript: Option<(&str, &str, &[NewSegment])>,
+        tracks: &[crate::NewRecording],
+    ) -> Result<String> {
+        let conn = self.conn();
+        if conn.is_autocommit() {
+            return Err(StoreError::InvalidArgument(
+                "capture split requires a transaction".into(),
+            ));
+        }
+        let id = insert_meeting(conn, meeting)?;
+        conn.execute(
+            "UPDATE meetings SET ended_at_ms = ?2, duration_ms = ?2 - started_at_ms WHERE id = ?1",
+            params![id, ended_at_ms],
+        )?;
+        if let Some((provider, model, segments)) = transcript {
+            let transcript_id = insert_transcript(conn, &id, provider, model, true)?;
+            insert_segments(conn, &transcript_id, segments)?;
+        }
+        for track in tracks {
+            crate::media::upsert_recording(conn, &id, track)?;
+        }
+        Ok(id)
+    }
+
+    /// The primary transcript id, distinguishing absence from a failed read.
+    ///
+    /// # Errors
+    ///
+    /// Propagates store failures.
+    pub fn primary_transcript_id(&self, meeting_id: &str) -> Result<Option<String>> {
+        self.conn()
+            .query_row(
+                "SELECT id FROM transcripts WHERE meeting_id = ?1 AND is_primary = 1",
+                params![meeting_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     /// Meeting-scoped reads and writes.
     pub fn meetings(&mut self) -> MeetingRepo<'_> {
         MeetingRepo { db: self }
@@ -92,20 +146,40 @@ impl MeetingRepo<'_> {
     }
 
     /// Append a generated summary only while its settings are current.
+    ///
+    /// Refuses with [`StoreError::SupersededByAgent`] when the current summary
+    /// was written by an agent session ([`AGENT_SESSION_PROVIDER`]). The check
+    /// runs inside the write's transaction, so a generation that started
+    /// before the steered save and finished after it cannot demote it.
     pub fn insert_summary_if_setting(
         &mut self,
         meeting_id: &str,
         summary: NewSummary,
         version: &crate::SettingVersion,
     ) -> Result<Summary> {
-        self.insert_summary_checked(meeting_id, summary, Some(version))
+        self.insert_summary_checked(meeting_id, summary, Some(version), true)
+    }
+
+    /// [`Self::insert_summary_if_setting`] for an explicit, human-started
+    /// regeneration (`fotwd summarize <id>`), which may supersede a summary
+    /// steered in an agent session.
+    pub fn insert_summary_if_setting_over_agent(
+        &mut self,
+        meeting_id: &str,
+        summary: NewSummary,
+        version: &crate::SettingVersion,
+    ) -> Result<Summary> {
+        self.insert_summary_checked(meeting_id, summary, Some(version), false)
     }
 
     // ------------------------------------------------------------ meetings
 
     /// Insert a meeting and return its id.
     pub fn create(&mut self, m: NewMeeting) -> Result<String> {
-        insert_meeting(self.db.conn(), m)
+        let tx = self.db.conn_mut().transaction()?;
+        let id = insert_meeting(&tx, m)?;
+        tx.commit()?;
+        Ok(id)
     }
 
     /// Fetch one meeting.
@@ -226,20 +300,8 @@ impl MeetingRepo<'_> {
     /// possibly successful report with a local failure. The column is derived
     /// state that happens to live on the row.
     ///
-    /// # It also rewrites the title's FTS entry, and that is left alone
-    ///
-    /// `meetings_fts_au` is `AFTER UPDATE ON meetings` for *any* column, so
-    /// this statement — which touches neither `title` nor `rowid` — costs a
-    /// full FTS delete-and-reinsert of an unchanged title. Correct, just
-    /// redundant, and deliberately not fixed (#89): scoping the trigger to
-    /// `AFTER UPDATE OF title` means a migration 0004, and a bumped
-    /// [`LATEST_SCHEMA_VERSION`](crate::LATEST_SCHEMA_VERSION) makes every
-    /// already-shipped binary refuse the library on sight — see
-    /// `migrations::migrate`'s refusal and why it is not optional. Paying that
-    /// to save three redundant index writes an hour is the wrong trade, and a
-    /// mis-scoped trigger on an external-content index desynchronises search
-    /// silently rather than loudly. Worth revisiting only alongside a migration
-    /// that is earning its keep some other way.
+    /// This update leaves both the indexed title and the rowid intact, so the
+    /// amended `meetings_fts_au` trigger skips reindexing.
     ///
     /// # Errors
     ///
@@ -437,26 +499,37 @@ impl MeetingRepo<'_> {
         Ok(id)
     }
 
+    /// Create a transcript and insert its segments in one transaction.
+    /// When `make_primary` is set, the primary switch commits with the segments.
+    /// Either everything supplied commits or nothing does; an empty
+    /// `segments` creates a transcript with no segments.
+    pub fn create_transcript_with_segments(
+        &mut self,
+        meeting_id: &str,
+        provider: &str,
+        model: &str,
+        make_primary: bool,
+        segments: &[NewSegment],
+    ) -> Result<String> {
+        let tx = self.db.conn_mut().transaction()?;
+        let id = insert_transcript(&tx, meeting_id, provider, model, make_primary)?;
+        insert_segments(&tx, &id, segments)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
     /// The primary transcript for a meeting, if it has one.
     ///
     /// `Ok(None)` means no transcript of the meeting is marked primary. Usually
     /// it has none yet — a normal state, since recording without a provider
-    /// configured is supported — but `create_transcript(.., false)` can leave
-    /// it with transcripts and no primary, and then search finds none of them. A
-    /// real SQLite failure stays an `Err`: two callers previously hand-rolled
+    /// configured is supported — but either `create_transcript` or
+    /// `create_transcript_with_segments` with `make_primary = false` can leave it with
+    /// transcripts and no primary, and then search finds none of them.
+    /// A real SQLite failure stays an `Err`: two callers previously hand-rolled
     /// this query with `.ok()`, which rendered a database error as "no
     /// transcript" and would have shown an empty meeting instead of a fault.
     pub fn primary_transcript_id(&self, meeting_id: &str) -> Result<Option<String>> {
-        use rusqlite::OptionalExtension;
-        self.db
-            .conn()
-            .query_row(
-                "SELECT id FROM transcripts WHERE meeting_id = ?1 AND is_primary = 1",
-                params![meeting_id],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(Into::into)
+        self.db.primary_transcript_id(meeting_id)
     }
 
     /// Promote a transcript to primary, demoting the incumbent atomically.
@@ -675,7 +748,7 @@ impl MeetingRepo<'_> {
     /// a caller that reimplemented this badly would get an error instead of
     /// two current summaries.
     pub fn insert_summary(&mut self, meeting_id: &str, s: NewSummary) -> Result<Summary> {
-        self.insert_summary_checked(meeting_id, s, None)
+        self.insert_summary_checked(meeting_id, s, None, false)
     }
 
     fn insert_summary_checked(
@@ -683,86 +756,94 @@ impl MeetingRepo<'_> {
         meeting_id: &str,
         s: NewSummary,
         version: Option<&crate::SettingVersion>,
+        yield_to_agent: bool,
     ) -> Result<Summary> {
-        let id = new_id();
-        let now = now_ms();
-
-        let tx = self.db.conn_mut().transaction()?;
+        let tx = self
+            .db
+            .conn_mut()
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(version) = version {
             version.ensure_for_meeting(&tx, meeting_id)?;
         }
-
-        // Guard explicitly: a summary for a nonexistent meeting would
-        // otherwise surface as an opaque FK violation.
-        let exists: bool = tx
-            .query_row(
-                "SELECT 1 FROM meetings WHERE id = ?1",
-                params![meeting_id],
-                |_| Ok(true),
-            )
-            .optional()?
-            .unwrap_or(false);
-        if !exists {
-            return Err(StoreError::NotFound {
-                kind: "meeting",
-                id: meeting_id.to_owned(),
-            });
+        ensure_summary_meeting(&tx, meeting_id)?;
+        if yield_to_agent {
+            let steered: bool = tx
+                .query_row(
+                    "SELECT 1 FROM summaries
+                      WHERE meeting_id = ?1 AND is_current = 1 AND provider = ?2",
+                    params![meeting_id, AGENT_SESSION_PROVIDER],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if steered {
+                return Err(StoreError::SupersededByAgent);
+            }
         }
-
-        let version: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(version), 0) + 1 FROM summaries WHERE meeting_id = ?1",
-            params![meeting_id],
-            |r| r.get(0),
-        )?;
-
-        tx.execute(
-            "UPDATE summaries SET is_current = 0 WHERE meeting_id = ?1 AND is_current = 1",
-            params![meeting_id],
-        )?;
-
-        tx.execute(
-            "INSERT INTO summaries (
-                 id, meeting_id, version, template_id, transcript_id,
-                 provider, model, prompt_hash, body_md, coverage,
-                 input_tokens, output_tokens, cost_micros,
-                 is_current, created_at, origin_device_id
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14, ?15)",
-            params![
-                id,
-                meeting_id,
-                version,
-                s.template_id,
-                s.transcript_id,
-                s.provider,
-                s.model,
-                s.prompt_hash,
-                s.body_md,
-                s.coverage,
-                s.input_tokens,
-                s.output_tokens,
-                s.cost_micros,
-                now,
-                s.origin_device_id,
-            ],
-        )?;
-
-        let sql = format!("SELECT {} FROM summaries WHERE id = ?1", Summary::COLUMNS);
-        let out = tx.query_row(&sql, params![id], |r| Ok(Summary::from_row(r)))??;
+        let out = append_summary(&tx, meeting_id, s)?;
         tx.commit()?;
         Ok(out)
     }
 
+    /// Append a correction when the current summary's body changes.
+    ///
+    /// A no-op only reads. A possible append acquires the writer before
+    /// rereading the current summary and reapplies the transform if the body
+    /// changed. The transform must be deterministic and have no side effects.
+    pub fn correct_current_summary(
+        &mut self,
+        meeting_id: &str,
+        mut correct: impl FnMut(&str) -> String,
+    ) -> Result<()> {
+        let conn = self.db.conn();
+        ensure_summary_meeting(conn, meeting_id)?;
+        let Some(observed) = read_current_summary(conn, meeting_id)? else {
+            return Ok(());
+        };
+        let corrected = correct(&observed.body_md);
+        if corrected == observed.body_md {
+            return Ok(());
+        }
+
+        let tx = self
+            .db
+            .conn_mut()
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure_summary_meeting(&tx, meeting_id)?;
+        if let Some(current) = read_current_summary(&tx, meeting_id)? {
+            let body_md = if current.body_md == observed.body_md {
+                corrected
+            } else {
+                correct(&current.body_md)
+            };
+            if body_md != current.body_md {
+                append_summary(
+                    &tx,
+                    meeting_id,
+                    NewSummary {
+                        body_md,
+                        origin_device_id: "local".into(),
+                        provider: current.provider,
+                        model: current.model,
+                        prompt_hash: current.prompt_hash,
+                        map_reduced: current.map_reduced,
+                        template_id: current.template_id,
+                        transcript_id: current.transcript_id,
+                        coverage: current.coverage,
+                        input_tokens: None,
+                        output_tokens: None,
+                        cost_micros: None,
+                    },
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The summary the UI should show, if there is one.
     pub fn current_summary(&self, meeting_id: &str) -> Result<Option<Summary>> {
-        let sql = format!(
-            "SELECT {} FROM summaries WHERE meeting_id = ?1 AND is_current = 1",
-            Summary::COLUMNS
-        );
-        self.db
-            .conn()
-            .query_row(&sql, params![meeting_id], |r| Ok(Summary::from_row(r)))
-            .optional()?
-            .transpose()
+        read_current_summary(self.db.conn(), meeting_id)
     }
 
     /// Every summary version, newest first. The history is the point of the
@@ -803,6 +884,82 @@ impl MeetingRepo<'_> {
     }
 }
 
+fn ensure_summary_meeting(conn: &Connection, meeting_id: &str) -> Result<()> {
+    // Guard explicitly: a summary for a nonexistent meeting would
+    // otherwise surface as an opaque FK violation.
+    let exists: bool = conn
+        .query_row(
+            "SELECT 1 FROM meetings WHERE id = ?1",
+            params![meeting_id],
+            |_| Ok(true),
+        )
+        .optional()?
+        .unwrap_or(false);
+    if !exists {
+        return Err(StoreError::NotFound {
+            kind: "meeting",
+            id: meeting_id.to_owned(),
+        });
+    }
+
+    Ok(())
+}
+
+fn append_summary(conn: &Transaction<'_>, meeting_id: &str, s: NewSummary) -> Result<Summary> {
+    let id = new_id();
+    let now = now_ms();
+    let version: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) + 1 FROM summaries WHERE meeting_id = ?1",
+        params![meeting_id],
+        |r| r.get(0),
+    )?;
+
+    conn.execute(
+        "UPDATE summaries SET is_current = 0 WHERE meeting_id = ?1 AND is_current = 1",
+        params![meeting_id],
+    )?;
+
+    conn.execute(
+        "INSERT INTO summaries (
+                 id, meeting_id, version, template_id, transcript_id,
+                 provider, model, prompt_hash, body_md, coverage,
+                 input_tokens, output_tokens, cost_micros,
+                 is_current, created_at, origin_device_id, map_reduced
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14, ?15, ?16)",
+        params![
+            id,
+            meeting_id,
+            version,
+            s.template_id,
+            s.transcript_id,
+            s.provider,
+            s.model,
+            s.prompt_hash,
+            s.body_md,
+            s.coverage,
+            s.input_tokens,
+            s.output_tokens,
+            s.cost_micros,
+            now,
+            s.origin_device_id,
+            s.map_reduced,
+        ],
+    )?;
+
+    let sql = format!("SELECT {} FROM summaries WHERE id = ?1", Summary::COLUMNS);
+    conn.query_row(&sql, params![id], |r| Ok(Summary::from_row(r)))?
+}
+
+fn read_current_summary(conn: &Connection, meeting_id: &str) -> Result<Option<Summary>> {
+    let sql = format!(
+        "SELECT {} FROM summaries WHERE meeting_id = ?1 AND is_current = 1",
+        Summary::COLUMNS
+    );
+    conn.query_row(&sql, params![meeting_id], |r| Ok(Summary::from_row(r)))
+        .optional()?
+        .transpose()
+}
+
 pub(crate) fn insert_meeting(conn: &rusqlite::Connection, m: NewMeeting) -> Result<String> {
     let id = new_id();
     let now = now_ms();
@@ -811,8 +968,8 @@ pub(crate) fn insert_meeting(conn: &rusqlite::Connection, m: NewMeeting) -> Resu
                  id, title, started_at_ms, tz, folder_id, template_id,
                  calendar_uid, calendar_source, meeting_url, app_hint,
                  state, language, disclosed,
-                 created_at, updated_at, lamport, origin_device_id
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, 0, ?15)",
+                 created_at, updated_at, lamport, origin_device_id, capture_status, capture_detail, delete_after_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, 0, ?15, ?16, ?17, ?18)",
         params![
             id,
             m.title,
@@ -829,13 +986,19 @@ pub(crate) fn insert_meeting(conn: &rusqlite::Connection, m: NewMeeting) -> Resu
             i64::from(m.disclosed),
             now,
             m.origin_device_id,
+            m.capture_status,
+            m.capture_detail,
+            m.delete_after_ms,
         ],
     )?;
+    if let Some(at) = m.disclosure_acknowledged_at_ms {
+        crate::disclosure::record_acknowledgement(conn, &id, &m.origin_device_id, at)?;
+    }
     Ok(id)
 }
 
 pub(crate) fn insert_transcript(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &Connection,
     meeting_id: &str,
     provider: &str,
     model: &str,
@@ -881,7 +1044,7 @@ pub(crate) fn insert_transcript(
 }
 
 pub(crate) fn insert_segments(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &Connection,
     transcript_id: &str,
     segments: &[NewSegment],
 ) -> Result<()> {

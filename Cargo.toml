@@ -13,6 +13,7 @@ members = [
   "crates/fotw-shell",
   "crates/fotwd",
   "crates/fotw",
+  "crates/murmur",
 ]
 
 [workspace.package]
@@ -20,7 +21,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
-repository = "https://github.com/nolanmak/FlyOnTheWall"
+repository = "https://github.com/nolanmak/Murmur"
 
 [workspace.dependencies]
 # Keep every third-party version in one place. Pin exactly where the crate has
@@ -34,7 +35,7 @@ ulid = "1"
 # explicit at the call site, and over crossbeam because ArrayQueue is MPMC
 # with per-slot atomics and no bulk-memcpy path -- the wrong shape for audio
 # blocks. See docs/REQUIREMENTS.md 5.1.
-rtrb = "0.3"
+rtrb = "0.4"
 # Shared by the STT transport and (soon) the daemon's HTTP/WS server, so the
 # version lives here. tokio-tungstenite stays local to fotw-stt: it is the only
 # crate that opens a socket to a provider, and its TLS choice is load-bearing

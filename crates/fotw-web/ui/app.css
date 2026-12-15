@@ -331,7 +331,7 @@ button, summary { min-height: 36px; }
    page instead of stepping in and out as the timestamps change width. */
 .segment {
   display: grid;
-  grid-template-columns: 3.5rem 2.5rem 1fr;
+  grid-template-columns: 12rem 2.5rem minmax(0, 1fr);
   gap: 0 8px;
   margin: 0 0 6px;
   align-items: baseline;
@@ -986,3 +986,52 @@ button, summary { min-height: 36px; }
 .release-match .release-confirm { flex-basis: 100%; }
 .release-match .release-confirm button { margin-right: 8px; }
 .release-match .gh-note:empty { display: none; }
+
+/* Share by email (#372). */
+.share-composer {
+  margin: 12px 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  display: grid;
+  gap: 10px;
+}
+.share-composer h3 { margin: 0; }
+.share-input, .share-body {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+}
+.share-body { resize: vertical; min-height: 12em; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+.share-to { position: relative; display: grid; gap: 6px; }
+.share-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.share-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 4px 2px 10px; border-radius: 999px;
+  background: var(--selected); font-size: 13px;
+}
+.share-chip-bad { outline: 2px solid var(--caution); }
+.share-chip-x { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 15px; padding: 0 6px; }
+.share-suggestions {
+  list-style: none; margin: 0; padding: 4px; position: absolute; top: 100%; left: 0; right: 0; z-index: 5;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 18px rgb(0 0 0 / 0.12);
+}
+.share-suggestion {
+  width: 100%; text-align: left; border: 0; background: transparent; color: var(--fg);
+  padding: 6px 8px; border-radius: 6px; cursor: pointer; display: flex; justify-content: space-between; gap: 8px; font: inherit;
+}
+.share-suggestion:hover, .share-suggestion:focus { background: var(--selected); }
+.share-source { color: var(--muted); font-size: 12px; }
+.share-include { border: 0; padding: 0; margin: 0; display: flex; gap: 16px; flex-wrap: wrap; }
+.share-include legend { color: var(--muted); font-size: 13px; padding: 0; margin-bottom: 4px; }
+.share-note, .share-changed { color: var(--caution); }
+.share-confirm { border-left: 3px solid var(--caution); padding-left: 10px; }
+.share-confirm ul { margin: 4px 0 8px; }
+.share-history { margin: 8px 0; color: var(--muted); font-size: 14px; }
+.share-history ul { margin: 6px 0 0; padding-left: 18px; }

@@ -1,9 +1,10 @@
 //! Forward-only schema migrations, and the refusal that protects a library
-//! from an older binary.
+//! from an older binary. Compatible DDL amendments follow
+//! [the schema migration policy](../../../docs/SCHEMA_MIGRATIONS.md).
 
 use std::path::{Path, PathBuf};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 use rusqlite_migration::{M, Migrations};
 
 use crate::error::{Result, StoreError};
@@ -14,7 +15,7 @@ use crate::key::DbKey;
 ///
 /// Bump this in the same commit that appends to [`migration_set`]; the two
 /// drifting apart is what [`crate::Db::open`]'s refusal is guarding against.
-pub const LATEST_SCHEMA_VERSION: usize = 14;
+pub const LATEST_SCHEMA_VERSION: usize = 19;
 
 /// Every migration, oldest first. Append only — a released migration is
 /// immutable, because editing one changes the schema of databases that already
@@ -74,6 +75,18 @@ fn migration_set(new_library: bool) -> Migrations<'static> {
         .comment("a transcript's rows belong to the transcript's meeting"),
         M::up(include_str!("schema/0014_release_event_times.sql"))
             .comment("matched event times on release rows and the wrong_event decision"),
+        M::up(include_str!("schema/0015_shares.sql"))
+            .comment("device-local share-by-email rows and recipient ledger"),
+        M::up_with_hook(
+            include_str!("schema/0016_summary_template_provenance.sql"),
+            |tx| check_references(tx, &["summaries", "action_items"]),
+        )
+        .comment("summary template provenance from file slugs"),
+        M::up(include_str!("schema/0017_summary_map_reduce.sql"))
+            .comment("summary map-reduce provenance"),
+        M::up(include_str!("schema/0018_capture_report.sql")).comment("capture report on meetings"),
+        M::up(include_str!("schema/0019_disclosures.sql"))
+            .comment("disclosure evidence and meeting expiry"),
     ])
 }
 
@@ -163,7 +176,8 @@ pub(crate) fn user_version(conn: &Connection) -> Result<usize> {
 }
 
 /// Bring `conn` up to [`LATEST_SCHEMA_VERSION`], refusing to touch anything
-/// newer and taking a backup first when there is something to lose.
+/// newer and backing up existing data before numbered migrations. Also apply
+/// compatible amendments at the current version.
 ///
 /// # Why the refusal is not optional
 ///
@@ -197,7 +211,7 @@ pub(crate) fn migrate(
     }
 
     if found == LATEST_SCHEMA_VERSION {
-        return Ok(());
+        return amend_meetings_fts_update(conn);
     }
 
     // Back up whenever there is anything to lose. Keying off `found > 0` would
@@ -213,7 +227,7 @@ pub(crate) fn migrate(
         backup_before_migration(conn, path, found, key)?;
     }
 
-    // Table-rebuild migrations (0013) drop and recreate tables that others
+    // Table-rebuild migrations drop and recreate tables that others
     // reference. With enforcement on, that DROP runs an implicit DELETE whose
     // ON DELETE CASCADE would empty every child table. SQLite's documented
     // procedure is to switch enforcement off for the rebuild, which has to
@@ -224,6 +238,31 @@ pub(crate) fn migrate(
     let migrated = migration_set(new_library).to_latest(conn);
     conn.pragma_update(None, "foreign_keys", true)?;
     migrated?;
+    amend_meetings_fts_update(conn)
+}
+
+/// Skip reindexing when neither the indexed title nor its document id changes.
+fn amend_meetings_fts_update(conn: &mut Connection) -> Result<()> {
+    const TRIGGER_DDL: &str = include_str!("schema/amendments/meetings_fts_update.sql");
+    const INSTALLED: &str = "SELECT EXISTS(
+        SELECT 1 FROM sqlite_schema
+        WHERE type = 'trigger' AND name = 'meetings_fts_au' AND sql = ?1
+    )";
+
+    // SQLite stores the definition without the terminating semicolon.
+    let definition = TRIGGER_DDL.trim_end().trim_end_matches(';');
+    let installed =
+        |conn: &Connection| conn.query_row(INSTALLED, [definition], |row| row.get::<_, bool>(0));
+    if installed(conn)? {
+        return Ok(());
+    }
+
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !installed(&tx)? {
+        tx.execute_batch("DROP TRIGGER meetings_fts_au")?;
+        tx.execute_batch(TRIGGER_DDL)?;
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -295,7 +334,44 @@ mod tests {
 
     use rusqlite::Connection;
 
-    use super::{LATEST_SCHEMA_VERSION, OWNERSHIP_REBUILT_TABLES, migration_set};
+    use super::{OWNERSHIP_REBUILT_TABLES, migration_set};
+
+    #[test]
+    fn shipped_v16_gets_the_compatible_trigger_amendment_once() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migration_set(true).to_version(&mut conn, 16).unwrap();
+        conn.execute(
+            "INSERT INTO meetings (rowid, id, title, started_at_ms, tz, state, created_at, updated_at, origin_device_id)
+             VALUES (42, 'm1', 'planning', 0, 'UTC', 'ready', 0, 0, 'local')",
+            [],
+        )
+        .unwrap();
+        let schema_cookie = |conn: &Connection| {
+            conn.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        let before = schema_cookie(&conn);
+
+        super::amend_meetings_fts_update(&mut conn).unwrap();
+        assert_eq!(super::user_version(&conn).unwrap(), 16);
+        let amended = schema_cookie(&conn);
+        assert!(amended > before);
+
+        super::amend_meetings_fts_update(&mut conn).unwrap();
+        assert_eq!(schema_cookie(&conn), amended);
+
+        // A shipped v16 writer can still update the same indexed row.
+        conn.execute("UPDATE meetings SET title = 'roadmap' WHERE rowid = 42", [])
+            .unwrap();
+        let matched: i64 = conn
+            .query_row(
+                "SELECT rowid FROM meetings_fts WHERE meetings_fts MATCH 'roadmap'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(matched, 42);
+    }
 
     /// Every trigger, index and column on the tables 0013 rebuilds.
     fn shape(conn: &Connection) -> BTreeSet<String> {
@@ -360,6 +436,41 @@ mod tests {
         );
     }
 
+    #[test]
+    fn summary_template_provenance_preserves_existing_summaries_and_search() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migration_set(true).to_version(&mut conn, 15).unwrap();
+        conn.execute_batch(
+            "INSERT INTO meetings (id, title, started_at_ms, tz, state, created_at, updated_at, origin_device_id)
+               VALUES ('m1', 'Planning', 0, 'UTC', 'ready', 0, 0, 'local');
+             INSERT INTO summaries (rowid, id, meeting_id, version, provider, model, prompt_hash,
+                                    body_md, created_at, origin_device_id)
+               VALUES (42, 's1', 'm1', 1, 'cli', 'model', 'hash', 'milestone', 0, 'local');
+             INSERT INTO action_items (id, meeting_id, summary_id, text, created_at, updated_at, origin_device_id)
+               VALUES ('a1', 'm1', 's1', 'Set a date', 0, 0, 'local');",
+        )
+        .unwrap();
+
+        super::migrate(&mut conn, None, None).unwrap();
+        let (template_id, map_reduced): (Option<String>, Option<bool>) = conn
+            .query_row(
+                "SELECT s.template_id, s.map_reduced FROM summaries_fts
+                 JOIN summaries s ON s.rowid = summaries_fts.rowid
+                 JOIN action_items a ON a.summary_id = s.id
+                 WHERE summaries_fts MATCH 'milestone' AND a.id = 'a1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((template_id, map_reduced), (None, None));
+
+        conn.execute(
+            "UPDATE summaries SET template_id = 'custom-planning' WHERE id = 's1'",
+            [],
+        )
+        .unwrap();
+    }
+
     /// 0014: a release row created before it keeps its data and gains NULL
     /// event times; the decision log keeps every row, gains `wrong_event`,
     /// and is still append-only and still refuses an unknown decision.
@@ -389,7 +500,10 @@ mod tests {
         );
 
         migrations.to_latest(&mut conn).unwrap();
-        assert_eq!(LATEST_SCHEMA_VERSION, 14);
+        assert_eq!(
+            super::user_version(&conn).unwrap(),
+            super::LATEST_SCHEMA_VERSION
+        );
 
         let (title, start, end): (String, Option<i64>, Option<i64>) = conn
             .query_row(

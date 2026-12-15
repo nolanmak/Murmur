@@ -72,7 +72,9 @@ use crate::probe::ShellProbe;
 use crate::prompt::{DetectedMeeting, PromptChoice};
 use crate::runtime::{ShellHost, ShellRuntime};
 use crate::state::{ShellCore, ShellInput};
-use crate::surface::{FrameAdmission, SurfaceEvent, SurfaceHost, render_surface};
+use crate::surface::{
+    FrameAdmission, MenuRoute, SurfaceEvent, SurfaceHost, render_surface, route_menu,
+};
 use crate::view::MenuAction;
 
 /// How often the run loop drains the event channels and advances the clock.
@@ -279,7 +281,7 @@ pub fn probe_runloop_stop() -> Result<std::time::Duration, String> {
 fn show_startup_error(error: &str, mtm: MainThreadMarker) {
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&objc2_foundation::NSString::from_str(
-        "FlyOnTheWall could not start",
+        "Murmur could not start",
     ));
     alert.setInformativeText(&objc2_foundation::NSString::from_str(error));
     let _ = alert.addButtonWithTitle(&objc2_foundation::NSString::from_str("Close"));
@@ -299,6 +301,14 @@ pub fn probe_indicator_frame(
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     let mut pill = Pill::new(mtm);
+    pill.render(Some(view), mtm);
+    if !pill.visible_on_screen(mtm) {
+        return Err("owned indicator did not appear on a display".into());
+    }
+    pill.displace_for_probe(mtm);
+    if pill.visible_on_screen(mtm) {
+        return Err("could not displace the owned indicator".into());
+    }
     pill.render(Some(view), mtm);
     let result = pill.capture_frame(path, mtm);
     pill.render(None, mtm);
@@ -568,6 +578,15 @@ fn probe_meeting() -> DetectedMeeting {
         )
 }
 
+/// What a host gets on its main-thread turn (`SurfaceHost::tick_native`).
+pub struct NativeContext<'a> {
+    /// Proof of the AppKit main thread.
+    pub mtm: MainThreadMarker,
+    /// A submenu in the tray menu that the host owns: its title and items
+    /// are the host's to set. It is shown while it has items.
+    pub extension: &'a muda::Submenu,
+}
+
 struct MacShell<H: SurfaceHost> {
     runtime: H,
     tray: Tray,
@@ -616,10 +635,15 @@ impl<H: SurfaceHost> MacShell<H> {
             }
         }
 
-        // Menu clicks.
+        // Menu clicks. This is the process's only reader of them: a host
+        // that adds items to the tray gets its clicks forwarded.
         while let Ok(event) = MenuEvent::receiver().try_recv() {
-            if let Some(action) = MenuAction::from_id(&event.id.0) {
-                self.runtime.on_event(SurfaceEvent::Menu(action), now);
+            match route_menu(&event.id.0) {
+                MenuRoute::Action(action) => {
+                    self.runtime.on_event(SurfaceEvent::Menu(action), now);
+                }
+                MenuRoute::Foreign(id) => self.runtime.on_foreign_menu(id),
+                MenuRoute::Ignored => {}
             }
         }
 
@@ -646,6 +670,11 @@ impl<H: SurfaceHost> MacShell<H> {
         }
 
         self.runtime.tick(now);
+        self.runtime.tick_native(&NativeContext {
+            mtm: self.mtm,
+            extension: self.tray.extension(),
+        });
+        self.tray.sync_extension();
         self.render();
     }
 
@@ -661,7 +690,10 @@ impl<H: SurfaceHost> MacShell<H> {
         } = self;
         let _ = render_surface(runtime, |view| {
             tray.render(&view.tray, &view.menu);
-            pill.render(view.pill.as_ref(), *mtm);
+            if pill.render(view.pill.as_ref(), *mtm) {
+                // Give the new position a full AppKit pump before admitting capture.
+                *frames = FrameAdmission::default();
+            }
             prompt.render(view.prompt.as_ref(), *mtm);
             if frames.observe(view.pill.as_ref(), pill.visible_on_screen(*mtm)) {
                 Ok(())

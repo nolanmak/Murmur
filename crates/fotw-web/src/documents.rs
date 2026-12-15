@@ -186,6 +186,11 @@ pub struct DocumentState {
     pub revision: i64,
     /// Global automatic draft preference.
     pub automatic: bool,
+    /// When the background pass that writes this meeting's summary and
+    /// automatic draft started, while it is running and no draft exists yet.
+    /// The UI waits for that draft instead of starting a second engine call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preparing_since_ms: Option<i64>,
 }
 
 /// Daemon-owned generation and persistence; the web crate owns no engine or key.

@@ -185,6 +185,10 @@ fn routes(state: AppState) -> Router {
         .route("/api/meetings", get(api::list_meetings))
         .route("/api/meetings/{id}", get(api::get_meeting))
         .route(
+            "/api/meetings/{id}/calendar",
+            get(crate::calendar::review_get).post(crate::calendar::review_post),
+        )
+        .route(
             "/api/meetings/{id}/speech-recovery",
             get(crate::speech_recovery::read),
         )
@@ -239,6 +243,7 @@ fn routes(state: AppState) -> Router {
         .route("/api/recording/transcript", get(api::recording_transcript))
         .route("/api/recording/start", post(api::recording_start))
         .route("/api/recording/stop", post(api::recording_stop))
+        .route("/api/recording/object", post(api::recording_object))
         .route("/api/recording/retry", post(api::recording_retry))
         .route(
             "/api/settings/github",
@@ -251,6 +256,10 @@ fn routes(state: AppState) -> Router {
         .route(
             "/api/settings/capture",
             get(crate::capture::get).post(crate::capture::post),
+        )
+        .route(
+            "/api/settings/retention",
+            get(crate::retention::get).post(crate::retention::post),
         )
         .route(
             "/api/settings/calendar",
@@ -273,6 +282,24 @@ fn routes(state: AppState) -> Router {
             get(api::release_settings).post(api::release_set_settings),
         )
         .route("/api/meetings/{id}/release", get(api::meeting_release))
+        // Talk to this meeting (#372 D12), inside `routes()` for the guard.
+        .route("/api/meetings/{id}/talk", post(crate::talk::post))
+        // Share by email (#372 D3-D9, D17, D18).
+        .route("/api/meetings/{id}/share/draft", get(crate::share::draft))
+        .route("/api/meetings/{id}/share", post(crate::share::send))
+        .route("/api/meetings/{id}/shares", get(crate::share::history))
+        .route(
+            "/api/meetings/{id}/summary/current",
+            get(crate::share::summary_current),
+        )
+        .route(
+            "/api/meetings/{id}/contacts/suggest",
+            get(crate::share::suggest),
+        )
+        .route(
+            "/api/settings/mail-account",
+            post(crate::share::mail_account),
+        )
         .route("/api/release/outbox", get(api::release_outbox))
         .route(
             "/api/release/outbox/{id}",

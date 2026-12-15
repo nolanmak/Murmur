@@ -248,7 +248,7 @@ async fn reopen_for_launch(
 
 fn check_reentry_mode(native_requested: bool, existing_native: bool) -> Result<(), String> {
     if native_requested && !existing_native {
-        Err("A dashboard-only FlyOnTheWall daemon is already running. Its dashboard remains available. Finish and save its recording, quit the old fotwd process in Activity Monitor, then reopen the app for native controls.".into())
+        Err("A dashboard-only Murmur daemon is already running. Its dashboard remains available. Finish and save its recording, quit the old fotwd process in Activity Monitor, then reopen the app for native controls.".into())
     } else {
         Ok(())
     }
@@ -660,6 +660,37 @@ async fn serve_until_stopped(
             .state()
             .set_capture(Arc::new(crate::capture_settings::SettingsControl::new(db)));
     }
+    if let Ok(db) = crate::open_library(&root) {
+        server
+            .state()
+            .set_retention(Arc::new(crate::retention::MeetingRetentionControl::new(db)));
+    }
+
+    // Share by email (#372). The startup sweep runs here and only here: a CLI
+    // or `fotwd mcp` opening the library must never mark a live send unknown.
+    if let Ok(mut db) = crate::open_library(&root) {
+        let data_root = root.parent().unwrap_or(&root).to_owned();
+        crate::share::send::startup_sweep(&mut db, &data_root);
+        let calendar_root = root.clone();
+        server
+            .state()
+            .set_share(Arc::new(crate::share::control::ShareService::new(
+                db,
+                data_root,
+                Arc::new(crate::release::SystemGws::default()),
+                Arc::new(crate::share::suggest::GwsPeople),
+                Arc::new(move || crate::calendar::for_library_root(&calendar_root)),
+                Arc::new(fotw_store::now_ms),
+            )));
+    }
+
+    // Talk to this meeting (#372 D12): its own library connection, used only
+    // to confirm the meeting exists before Terminal is asked to open.
+    if let Ok(db) = crate::open_library(&root) {
+        server
+            .state()
+            .set_talk(Arc::new(crate::talk::TalkService::new(db, root.clone())));
+    }
 
     // The post-meeting cleanup (#246): one worker, resuming whatever a
     // previous daemon left, which the recording tail waits on before it
@@ -766,8 +797,8 @@ async fn serve_until_stopped(
     // recording they only discover afterwards.
     if !crate::recording::DaemonRecorder::launched_as_app() {
         println!("  ! Start will record through this terminal's audio grant, not");
-        println!("    FlyOnTheWall's. For a real meeting, launch the bundle:");
-        println!("      open -a FlyOnTheWall.app --args serve --port <n>");
+        println!("    Murmur's. For a real meeting, launch the bundle:");
+        println!("      open -a Murmur.app --args serve --port <n>");
     }
 
     println!("  listening  : http://{addr}");
@@ -821,6 +852,17 @@ async fn serve_until_stopped(
     if let Some(startup) = native {
         let (actions, requests) = std::sync::mpsc::sync_channel(4);
         let (feedback, feedback_receiver) = std::sync::mpsc::sync_channel(4);
+        // Whatever the dictation setting: agent voice uses this CLI too.
+        #[cfg(all(target_os = "macos", feature = "dictation"))]
+        if let (Some(home), Ok(exe)) = (std::env::var_os("HOME"), std::env::current_exe()) {
+            crate::dictation::repoint_cli(
+                &Path::new(&home).join(".local/bin/murmur"),
+                &exe.with_file_name("murmur"),
+                murmur::bundle::identifier,
+            );
+        }
+        #[cfg(all(target_os = "macos", feature = "dictation"))]
+        let dictation = dictation_config(&root, Arc::clone(&recorder), &state, &cleanup);
         let bridge = crate::native_bridge::RecorderBridge::spawn(recorder, startup.gate.clone())?;
         let home = std::env::var("FOTW_JURISDICTION").unwrap_or_else(|_| "US-CA".into());
         let notice = crate::consent::Rules::builtin()
@@ -834,6 +876,8 @@ async fn serve_until_stopped(
         )
         .with_owner(owner.clone())
         .with_feedback(feedback_receiver);
+        #[cfg(all(target_os = "macos", feature = "dictation"))]
+        let host = host.with_dictation(dictation);
         // Load before starting the read-only sampler. Corrupt saved suppression
         // must not silently re-enable automatic offers; manual Start still works.
         let host = match crate::open_library(&root).and_then(|db| {
@@ -970,6 +1014,41 @@ pub fn start_release(
 /// outside is the whole of this issue. A [`Pulse`](crate::journal::Pulse)
 /// resolves it: the answer goes to the journal when it changes, and once an
 /// hour when it does not.
+/// What the native host needs to run dictation in this process (#448): the
+/// setting, decided now if this is the first launch that has one, and the
+/// gate on restarts.
+#[cfg(all(target_os = "macos", feature = "dictation"))]
+fn dictation_config(
+    root: &Path,
+    recorder: Arc<crate::recording::DaemonRecorder>,
+    state: &fotw_web::AppState,
+    cleanup: &Arc<crate::post_pass::controller::Controller>,
+) -> crate::dictation_macos::Config {
+    use crate::dictation::SETTING_KEY;
+    let cleanup = Arc::clone(cleanup);
+    let models = state.model_setup();
+    let gate = crate::quiescence::Quiescence::new(recorder)
+        .also("cleanup", move || cleanup.running())
+        .also("model install", move || {
+            models
+                .as_ref()
+                .is_some_and(|models| models.read().job.worker_running)
+        });
+    // Read before any dictation code runs, so nothing dictation writes can
+    // influence the first value (D8).
+    let enabled = crate::open_library(root).is_ok_and(|mut db| {
+        let stored = db.get_setting(SETTING_KEY).map_err(|e| e.to_string());
+        crate::dictation::load_setting(stored, crate::dictation_macos::old_murmur, |json| {
+            db.put_setting(SETTING_KEY, json).map_err(|e| e.to_string())
+        })
+    });
+    crate::dictation_macos::Config {
+        enabled,
+        gate: Arc::new(gate),
+        root: root.to_owned(),
+    }
+}
+
 fn spawn_github_pusher(exporter: Arc<GithubExporter>, health: Option<Arc<Health>>) {
     if let Err(e) = std::thread::Builder::new()
         .name("fotw-github".into())
@@ -1183,6 +1262,10 @@ fn spawn_sweeper(root: &Path, health: Option<Arc<Health>>) -> Result<(), String>
 /// is the one thing here that cannot be recovered by running it again, and the
 /// evidence that it happened has to outlive the process that did it.
 fn sweep_once(db: &mut fotw_store::Db, data_root: &Path) -> String {
+    if let Err(error) = retention::settings(db) {
+        diag!("  ! retention sweep skipped: {error}");
+        return format!("sweep skipped: {error}");
+    }
     let mut archived = 0usize;
     for outcome in retention::resume_promotions(db, data_root) {
         match outcome {
@@ -1197,12 +1280,12 @@ fn sweep_once(db: &mut fotw_store::Db, data_root: &Path) -> String {
     }
 
     let now = fotw_store::now_ms().max(0) as u64;
-    // `Apply`, because the policy the user configured is the consent. Every
-    // protection that makes that safe — `forever`, un-transcribed audio, the
-    // transcripts themselves — lives in `plan_sweep` and is tested there.
+    // Whole-meeting deadlines are frozen at capture. The audio-only planner
+    // independently protects material still needed for transcription.
     match retention::sweep(db, data_root, now, SweepMode::Apply) {
         Ok(report) => {
-            if !report.plan.evictions.is_empty()
+            if !report.expired_meetings.is_empty()
+                || !report.plan.evictions.is_empty()
                 || !report.plan.warnings.is_empty()
                 || !report.errors.is_empty()
             {
@@ -1220,8 +1303,9 @@ fn sweep_once(db: &mut fotw_store::Db, data_root: &Path) -> String {
                 ));
             }
             let summary = format!(
-                "{archived} archived, {} evicted, {} reclaimed, {} on disk, \
+                "{archived} archived, {} meeting(s) expired, {} audio eviction(s), {} reclaimed, {} on disk, \
                  {} warning(s), {} error(s)",
+                report.expired_meetings.len(),
                 report.plan.evictions.len(),
                 retention::human(report.bytes_reclaimed),
                 retention::human(report.usage.audio_bytes),
@@ -1315,4 +1399,57 @@ mod native_reentry_tests {
         assert!(error.contains("Activity Monitor"));
         assert!(error.contains("fotwd"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_scheduled_sweep_skips_recovery_until_the_policy_is_readable() {
+    let root = tempfile::tempdir().unwrap();
+    let residue = root.path().join("sessions/checklist.retired");
+    std::fs::create_dir_all(&residue).unwrap();
+    let mut db = fotw_store::Db::open_in_memory(&fotw_store::DbKey::from_bytes([7; 32])).unwrap();
+    db.put_setting(retention::SETTINGS_KEY, "{").unwrap();
+
+    let status = sweep_once(&mut db, root.path());
+    assert!(status.contains("sweep skipped"));
+    assert!(status.contains("fotwd retention --days 90 --budget-gib 20"));
+    assert!(residue.is_dir());
+
+    retention::set_settings(&mut db, &Default::default()).unwrap();
+    assert!(sweep_once(&mut db, root.path()).contains("0 error(s)"));
+    assert!(!residue.exists());
+}
+
+#[cfg(test)]
+#[path = "../tests/support/retention_recovery.rs"]
+mod retention_recovery;
+
+#[test]
+fn a_policy_saved_during_scheduled_recovery_protects_audio() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut db, tracks) = retention_recovery::archive_during_recovery(
+        root.path(),
+        r#"UPDATE settings SET value = '{"default_days":90,"budget_bytes":1073741824}' WHERE key = 'retention'"#,
+    );
+    retention::set_settings(&mut db, &Default::default()).unwrap();
+    let status = sweep_once(&mut db, root.path());
+    assert_eq!(retention::settings(&db).unwrap().default_days, 90);
+    assert!(status.contains("1 archived"), "{status}");
+    assert!(tracks.iter().all(|track| track.is_file()), "{status}");
+}
+
+#[test]
+fn a_policy_damaged_during_scheduled_recovery_stops_the_sweep() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut db, tracks) = retention_recovery::archive_during_recovery(
+        root.path(),
+        "UPDATE settings SET value = '{' WHERE key = 'retention'",
+    );
+    retention::set_settings(&mut db, &Default::default()).unwrap();
+    let status = sweep_once(&mut db, root.path());
+    assert!(
+        status.contains("retention settings are damaged"),
+        "{status}"
+    );
+    assert!(tracks.iter().all(|track| track.is_file()), "{status}");
 }

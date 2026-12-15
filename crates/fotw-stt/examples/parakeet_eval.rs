@@ -21,6 +21,7 @@
 //! its final, the worst leg backlog, inference time against audio time, and
 //! the parent's and helper's process ids so the caller can sample memory.
 //! Every WAV must be mono 16 kHz PCM16. No capture, credentials or network.
+//! Set `FOTW_MUSIC_GATE=1` to evaluate the macOS music classifier.
 
 #[cfg(all(target_os = "macos", feature = "local-whisper"))]
 fn main() -> Result<(), String> {
@@ -76,6 +77,11 @@ fn main() -> Result<(), String> {
             fotw_stt::whisper::SileroDetector::load(&vad)
                 .map(|d| Box::new(d) as Box<dyn fotw_stt::SpeechDetector>)
         });
+        let gated = if fotw_stt::music::evaluation_enabled() {
+            gated.with_music_classifier(fotw_stt::music::sound_analysis_classifier)
+        } else {
+            gated
+        };
         let timing = Timing::default();
         Ok::<_, String>((
             Arc::new(Timed {

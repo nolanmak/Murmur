@@ -14,13 +14,9 @@
 //!
 //! # Promotion
 //!
-//! [`promote_session`] runs [`fotw_pipeline::promote`] and then writes the
-//! `recordings` rows. The order is forced and not arbitrary — the row points
-//! at a file, so the file has to exist first. A crash between them leaves
-//! media on disk that the library does not know about, which
-//! [`resume_promotions`] finds and finishes at the next start. The reverse
-//! order would leave the library pointing at audio that does not exist, which
-//! nothing can repair.
+//! [`promote_session`] publishes the audio, writes the `recordings` rows,
+//! and then attempts retirement. If the rows cannot be written, the stamped
+//! directory lets [`resume_promotions`] find the published tracks and retry.
 //!
 //! # Sweeping
 //!
@@ -50,6 +46,84 @@ use fotw_store::{Db, NewRecording};
 
 /// The `settings` key the budget and window live under (§9.3).
 pub const SETTINGS_KEY: &str = "retention";
+const MEETING_DAYS_KEY: &str = "meeting_retention_days";
+
+/// Read the explicitly configured lifetime for new meetings.
+pub fn configured_meeting_days(db: &Db) -> Result<u32, String> {
+    db.get_setting(MEETING_DAYS_KEY)
+        .map_err(|error| error.to_string())?
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|days| *days > 0)
+        .ok_or_else(|| {
+            "Choose how long to keep meetings in Settings → Meeting retention \
+             (or run `fotwd retention --meeting-days <n>`) before recording."
+                .into()
+        })
+}
+
+/// Read the lifetime without treating "not chosen yet" as an error.
+fn saved_meeting_days(db: &Db) -> Result<Option<u32>, String> {
+    Ok(db
+        .get_setting(MEETING_DAYS_KEY)
+        .map_err(|error| error.to_string())?
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|days| *days > 0))
+}
+
+/// The dashboard's meeting-lifetime setting, over the encrypted library.
+pub struct MeetingRetentionControl {
+    db: std::sync::Mutex<Db>,
+}
+impl std::fmt::Debug for MeetingRetentionControl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MeetingRetentionControl(<redacted>)")
+    }
+}
+impl MeetingRetentionControl {
+    /// Wrap an open library.
+    #[must_use]
+    pub fn new(db: Db) -> Self {
+        Self {
+            db: std::sync::Mutex::new(db),
+        }
+    }
+}
+impl fotw_web::retention::RetentionControl for MeetingRetentionControl {
+    fn read(&self) -> fotw_web::retention::RetentionSettingsResponse {
+        let db = self
+            .db
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match saved_meeting_days(&db) {
+            Ok(meeting_days) => fotw_web::retention::RetentionSettingsResponse {
+                meeting_days,
+                error: None,
+            },
+            Err(error) => fotw_web::retention::RetentionSettingsResponse {
+                meeting_days: None,
+                error: Some(error),
+            },
+        }
+    }
+    fn set(&self, doc: fotw_web::retention::RetentionSettingsDoc) -> Result<(), String> {
+        set_meeting_days(
+            &mut self
+                .db
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            doc.meeting_days,
+        )
+    }
+}
+
+/// Save the lifetime to use for future recordings.
+pub fn set_meeting_days(db: &mut Db, days: u32) -> Result<(), String> {
+    if days == 0 {
+        return Err("Meeting retention requires a positive number of days.".into());
+    }
+    db.put_setting(MEETING_DAYS_KEY, &days.to_string())
+        .map_err(|error| error.to_string())
+}
 
 /// Issue #41: "background sweeper on app start and hourly".
 pub const SWEEP_INTERVAL: Duration = Duration::from_secs(3_600);
@@ -94,6 +168,8 @@ pub struct SweepReport {
     pub now_ms: u64,
     /// The settings in force.
     pub settings: RetentionSettings,
+    /// Complete meetings due for deletion.
+    pub expired_meetings: Vec<String>,
     /// Disk accounting before the sweep.
     pub usage: DiskUsage,
     /// What the sweeper decided.
@@ -132,11 +208,7 @@ impl SweepReport {
             human(self.settings.budget_bytes),
             self.usage.budget_fraction(self.settings.budget_bytes) * 100.0
         );
-        let _ = writeln!(
-            s,
-            "  transcripts: {} — never subject to retention",
-            human(self.usage.transcript_bytes)
-        );
+        let _ = writeln!(s, "  transcripts: {}", human(self.usage.transcript_bytes));
         let _ = writeln!(
             s,
             "  protected  : {} kept forever, {} not yet transcribed",
@@ -150,8 +222,15 @@ impl SweepReport {
         );
         let _ = writeln!(s);
 
+        if !self.expired_meetings.is_empty() {
+            let _ = writeln!(s, "  whole meetings due for deletion:");
+            for id in &self.expired_meetings {
+                let _ = writeln!(s, "    {id}");
+            }
+        }
+
         if self.plan.evictions.is_empty() {
-            let _ = writeln!(s, "  Nothing is due. No audio would be deleted.");
+            let _ = writeln!(s, "  No separate audio evictions are due.");
         } else {
             let verb = if self.mode.deletes() {
                 "deleted"
@@ -293,6 +372,7 @@ pub fn promote_session(
     if !meeting_exists(db, meeting_id)? {
         return Err("the meeting no longer exists; refusing to publish its audio".into());
     }
+    check_capture_alias(db, session_dir, meeting_id)?;
     promote::claim(session_dir, meeting_id, started_at_ms).map_err(|e| e.to_string())?;
     publish_claimed(db, data_root, session_dir, meeting_id)
 }
@@ -305,6 +385,21 @@ fn meeting_exists(db: &mut Db, meeting_id: &str) -> Result<bool, String> {
     }
 }
 
+fn check_capture_alias(db: &Db, session_dir: &Path, meeting_id: &str) -> Result<(), String> {
+    let session = session_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "capture has no session identity".to_owned())?;
+    if db
+        .session_note_meeting(session)
+        .map_err(|e| e.to_string())?
+        .is_some_and(|alias| alias != meeting_id)
+    {
+        return Err("promotion claim does not match the capture's saved meeting".into());
+    }
+    Ok(())
+}
+
 fn publish_claimed(
     db: &mut Db,
     data_root: &Path,
@@ -313,7 +408,8 @@ fn publish_claimed(
 ) -> Result<Promotion, String> {
     crate::persist::refresh_speech_projection(db, session_dir, meeting_id)
         .map_err(|e| e.to_string())?;
-    let promoted = promote::promote(session_dir, data_root).map_err(|e| e.to_string())?;
+    let promoted =
+        promote::publish_stamped(session_dir, data_root, meeting_id).map_err(|e| e.to_string())?;
     if db
         .meeting_was_deleted(meeting_id)
         .map_err(|e| e.to_string())?
@@ -322,7 +418,12 @@ fn publish_claimed(
         db.delete_meeting(meeting_id).map_err(|e| e.to_string())?;
         return Err("the meeting was deleted during archiving".into());
     }
+    check_capture_alias(db, session_dir, meeting_id)?;
+    let capture_owner = promote::verify_before_indexing(session_dir, data_root, &promoted)
+        .map_err(|e| e.to_string())?;
     record(db, &promoted)?;
+    drop(capture_owner);
+    promote::retire_finished(session_dir, data_root, &promoted).map_err(|e| e.to_string())?;
     Ok(promoted)
 }
 
@@ -355,6 +456,7 @@ pub fn resume_promotions(db: &mut Db, data_root: &Path) -> Vec<Result<Promotion,
                 .manifest
                 .claim
                 .ok_or_else(|| "capture has no meeting claim".to_owned())?;
+            check_capture_alias(db, &directory, &claim.meeting_id)?;
             if !meeting_exists(db, &claim.meeting_id)? {
                 if db
                     .meeting_was_deleted(&claim.meeting_id)
@@ -380,36 +482,56 @@ pub fn resume_promotions(db: &mut Db, data_root: &Path) -> Vec<Result<Promotion,
 
 /// Write the `recordings` rows for a promotion.
 fn record(db: &mut Db, promoted: &Promotion) -> Result<(), String> {
-    for t in &promoted.tracks {
-        db.upsert_recording(
-            &promoted.meeting_id,
-            &NewRecording {
-                channel: t.channel.clone(),
-                rel_path: t.rel_path.clone(),
-                bytes: t.bytes,
-                duration_ms: t.duration_ms,
-                sample_rate_hz: t.sample_rate_hz,
-            },
-        )
-        .map_err(|e| format!("recording {}: {e}", t.rel_path))?;
-    }
-    Ok(())
+    let tracks: Vec<_> = promoted
+        .tracks
+        .iter()
+        .map(|track| NewRecording {
+            channel: track.channel.clone(),
+            rel_path: track.rel_path.clone(),
+            bytes: track.bytes,
+            duration_ms: track.duration_ms,
+            sample_rate_hz: track.sample_rate_hz,
+        })
+        .collect();
+    db.upsert_recordings(&promoted.meeting_id, &tracks)
+        .map_err(|e| format!("writing playback rows for {}: {e}", promoted.meeting_id))
 }
 
 // ------------------------------------------------------------------- settings
 
-/// The retention settings in force, falling back to §9.5's defaults.
+/// Why a stored retention policy is unavailable.
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsError {
+    /// The library could not complete the read.
+    #[error(
+        "Could not read the retention settings right now. Retry when the library is available ({0})."
+    )]
+    Unreadable(#[source] fotw_store::StoreError),
+    /// The stored policy cannot be decoded.
+    #[error(
+        "The stored retention settings are damaged. Choose both limits and replace them with \
+         `fotwd retention --days 90 --budget-gib 20`, substituting your desired values."
+    )]
+    Damaged,
+}
+
+/// The retention settings in force. Defaults apply to a missing row.
 ///
-/// A missing or unparseable value is the defaults, never "retention off". The
-/// failure mode of guessing wrong in that direction is a disk that silently
-/// fills, which is the entire problem this feature exists to solve.
-#[must_use]
-pub fn settings(db: &Db) -> RetentionSettings {
-    db.get_setting(SETTINGS_KEY)
-        .ok()
-        .flatten()
-        .and_then(|v| serde_json::from_str(&v).ok())
-        .unwrap_or_default()
+/// # Errors
+///
+/// The saved policy could not be read or decoded.
+pub fn settings(db: &Db) -> Result<RetentionSettings, SettingsError> {
+    match db.get_setting(SETTINGS_KEY) {
+        Ok(None) => Ok(RetentionSettings::default()),
+        Ok(Some(value)) => serde_json::from_str(&value).map_err(|_| SettingsError::Damaged),
+        Err(fotw_store::StoreError::Sqlite(error))
+            if std::error::Error::source(&error)
+                .is_some_and(|cause| cause.is::<std::str::Utf8Error>()) =>
+        {
+            Err(SettingsError::Damaged)
+        }
+        Err(error) => Err(SettingsError::Unreadable(error)),
+    }
 }
 
 /// Persist the retention settings.
@@ -487,26 +609,33 @@ pub fn sweep(
     now_ms: u64,
     mode: SweepMode,
 ) -> Result<SweepReport, String> {
-    let settings = settings(db);
+    let settings = settings(db).map_err(|error| error.to_string())?;
+    let expired_meetings = db
+        .expired_meetings(i64::try_from(now_ms).unwrap_or(i64::MAX))
+        .map_err(|error| error.to_string())?;
+    let mut errors = Vec::new();
+    if mode.deletes() {
+        for id in &expired_meetings {
+            if let Err(error) = db.delete_meeting(id) {
+                errors.push(format!("deleting expired meeting {id}: {error}"));
+            }
+        }
+    }
     let meetings = inventory(db, data_root)?;
     let usage = usage(&meetings);
     let plan = plan_sweep(now_ms, &meetings, &settings);
 
-    // Refresh the per-meeting deadline whichever mode this is: the settings
-    // screen's "audio goes on <date>" comes from it, and a dry run is exactly
-    // when a user is looking at that screen.
-    let mut errors = Vec::new();
-    for m in &meetings {
-        let deadline = m
-            .expires_at_ms(settings.default_days)
-            .and_then(|d| i64::try_from(d).ok());
-        if let Err(e) = db.set_purge_after(&m.meeting_id, deadline) {
-            errors.push(format!("recording deadline for {}: {e}", m.meeting_id));
-        }
-    }
-
     let (mut bytes_reclaimed, mut files_removed) = (0u64, 0usize);
     if mode.deletes() {
+        // Apply refreshes the deadline shown in the library.
+        for m in &meetings {
+            let deadline = m
+                .expires_at_ms(settings.default_days)
+                .and_then(|d| i64::try_from(d).ok());
+            if let Err(e) = db.set_purge_after(&m.meeting_id, deadline) {
+                errors.push(format!("recording deadline for {}: {e}", m.meeting_id));
+            }
+        }
         let (reclaimed, failures) = plan.apply(data_root);
         bytes_reclaimed = reclaimed;
         for (path, e) in failures {
@@ -535,6 +664,7 @@ pub fn sweep(
         mode,
         now_ms,
         settings,
+        expired_meetings,
         usage,
         plan,
         bytes_reclaimed,

@@ -32,6 +32,9 @@ use crate::db::Db;
 use crate::error::{Result, StoreError};
 use crate::ids::{new_id, now_ms};
 
+/// Per-meeting settings for the local calendar and speaker review.
+pub const CAPTURE_REVIEW_PREFIX: &str = "capture_calendar_review:";
+
 /// One Opus track, as promotion hands it over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewRecording {
@@ -102,62 +105,21 @@ impl Db {
     /// [`StoreError::Invalid`] for a path that is absolute or contains `..` —
     /// §9.7 invariant 5, checked at the only place it is cheap to check.
     pub fn upsert_recording(&mut self, meeting_id: &str, rec: &NewRecording) -> Result<String> {
-        check_rel_path(&rec.rel_path)?;
-        let origin: String = self
-            .conn()
-            .query_row(
-                "SELECT origin_device_id FROM meetings WHERE id = ?1",
-                params![meeting_id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .ok_or_else(|| StoreError::NotFound {
-                kind: "meeting",
-                id: meeting_id.to_owned(),
-            })?;
+        upsert_recording(self.conn(), meeting_id, rec)
+    }
 
-        let now = now_ms();
-        // `encrypted = 0`, deliberately and honestly. §10 specifies media at
-        // rest under `age` (STREAM/ChaCha20-Poly1305); that is not built yet,
-        // and a column that claims otherwise would be a lie the export and
-        // backup paths would then repeat to the user.
-        self.conn().execute(
-            "INSERT INTO recordings (
-                 id, meeting_id, channel, rel_path, codec, container,
-                 sample_rate, channels, bitrate_bps, duration_ms, bytes,
-                 encrypted, state, created_at, updated_at, lamport,
-                 origin_device_id
-             ) VALUES (?1, ?2, ?3, ?4, 'opus', 'ogg', ?5, 1, 24000, ?6, ?7,
-                       0, 'complete', ?8, ?8, 0, ?9)
-             ON CONFLICT (meeting_id, channel) DO UPDATE SET
-                 rel_path    = excluded.rel_path,
-                 sample_rate = excluded.sample_rate,
-                 duration_ms = excluded.duration_ms,
-                 bytes       = excluded.bytes,
-                 state       = 'complete',
-                 deleted_at  = NULL,
-                 updated_at  = excluded.updated_at,
-                 lamport     = recordings.lamport + 1",
-            params![
-                new_id(),
-                meeting_id,
-                rec.channel,
-                rec.rel_path,
-                i64::from(rec.sample_rate_hz),
-                i64::try_from(rec.duration_ms).unwrap_or(i64::MAX),
-                i64::try_from(rec.bytes).unwrap_or(i64::MAX),
-                now,
-                origin,
-            ],
-        )?;
-
-        self.conn()
-            .query_row(
-                "SELECT id FROM recordings WHERE meeting_id = ?1 AND channel = ?2",
-                params![meeting_id, rec.channel],
-                |r| r.get(0),
-            )
-            .map_err(Into::into)
+    /// Write every track of a published recording in one transaction.
+    ///
+    /// # Errors
+    ///
+    /// Any track write failure rolls back the group.
+    pub fn upsert_recordings(&mut self, meeting_id: &str, tracks: &[NewRecording]) -> Result<()> {
+        let tx = self.conn_mut().transaction()?;
+        for track in tracks {
+            upsert_recording(&tx, meeting_id, track)?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Mark a meeting's audio gone, keeping the rows.
@@ -323,6 +285,48 @@ impl Db {
     ///
     /// Propagates SQLite failures.
     pub fn put_setting(&mut self, key: &str, value: &str) -> Result<()> {
+        self.write_setting(key, value)
+    }
+
+    /// Read and optionally replace one setting under the same writer lock.
+    /// The callback may read related rows using the same connection.
+    ///
+    /// # Errors
+    ///
+    /// Propagates a transaction, read, callback or write failure.
+    pub fn update_setting<T>(
+        &mut self,
+        key: &str,
+        update: impl FnOnce(&Self, Option<String>) -> std::result::Result<(Option<String>, T), String>,
+    ) -> std::result::Result<T, String> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            self.conn(),
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(|e| e.to_string())?;
+        let current = self.get_setting(key).map_err(|e| e.to_string())?;
+        let (replacement, result) = update(self, current)?;
+        if let Some(value) = replacement {
+            self.write_setting(key, &value).map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(result)
+    }
+
+    /// Write a related setting under an existing transaction.
+    ///
+    /// # Errors
+    /// A transaction is required. SQLite write failures are propagated.
+    pub fn put_setting_in_transaction(&self, key: &str, value: &str) -> Result<()> {
+        if self.conn().is_autocommit() {
+            return Err(StoreError::InvalidArgument(
+                "setting write requires a transaction".into(),
+            ));
+        }
+        self.write_setting(key, value)
+    }
+
+    fn write_setting(&self, key: &str, value: &str) -> Result<()> {
         let now = now_ms();
         self.conn().execute(
             "INSERT INTO settings (key, value, updated_at, lamport, origin_device_id)
@@ -371,4 +375,105 @@ fn check_rel_path(rel: &str) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+pub(crate) fn upsert_recording(
+    conn: &rusqlite::Connection,
+    meeting_id: &str,
+    rec: &NewRecording,
+) -> Result<String> {
+    check_rel_path(&rec.rel_path)?;
+    let origin: String = conn
+        .query_row(
+            "SELECT origin_device_id FROM meetings WHERE id = ?1",
+            params![meeting_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| StoreError::NotFound {
+            kind: "meeting",
+            id: meeting_id.to_owned(),
+        })?;
+
+    let now = now_ms();
+    // `encrypted = 0`, deliberately and honestly. §10 specifies media at
+    // rest under `age` (STREAM/ChaCha20-Poly1305); that is not built yet,
+    // and a column that claims otherwise would be a lie the export and
+    // backup paths would then repeat to the user.
+    let changed = conn.execute(
+        "INSERT INTO recordings (
+             id, meeting_id, channel, rel_path, codec, container,
+             sample_rate, channels, bitrate_bps, duration_ms, bytes,
+             encrypted, state, created_at, updated_at, lamport,
+             origin_device_id
+         ) VALUES (?1, ?2, ?3, ?4, 'opus', 'ogg', ?5, 1, 24000, ?6, ?7,
+                   0, 'complete', ?8, ?8, 0, ?9)
+         ON CONFLICT (meeting_id, channel) DO UPDATE SET
+             rel_path    = excluded.rel_path,
+             sample_rate = excluded.sample_rate,
+             duration_ms = excluded.duration_ms,
+             bytes       = excluded.bytes,
+             state       = 'complete',
+             deleted_at  = NULL,
+             updated_at  = excluded.updated_at,
+             lamport     = recordings.lamport + 1",
+        params![
+            new_id(),
+            meeting_id,
+            rec.channel,
+            rec.rel_path,
+            i64::from(rec.sample_rate_hz),
+            i64::try_from(rec.duration_ms).unwrap_or(i64::MAX),
+            i64::try_from(rec.bytes).unwrap_or(i64::MAX),
+            now,
+            origin,
+        ],
+    )?;
+    if changed != 1 {
+        return Err(StoreError::InvalidArgument(format!(
+            "playback row write for meeting {meeting_id}, channel {} was skipped",
+            rec.channel
+        )));
+    }
+
+    conn.query_row(
+        "SELECT id FROM recordings WHERE meeting_id = ?1 AND channel = ?2",
+        params![meeting_id, rec.channel],
+        |r| r.get(0),
+    )
+    .map_err(Into::into)
+}
+
+#[cfg(test)]
+#[test]
+fn setting_update_holds_the_writer_lock_during_the_read_and_merge() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("library.db");
+    let key = crate::DbKey::from_bytes([7; 32]);
+    let mut first = Db::open(&path, &key).unwrap();
+    let mut second = Db::open(&path, &key).unwrap();
+    second
+        .conn()
+        .busy_timeout(std::time::Duration::ZERO)
+        .unwrap();
+    first.put_setting("checklists", "agenda").unwrap();
+
+    first
+        .update_setting("checklists", |_, current| {
+            assert_eq!(current.as_deref(), Some("agenda"));
+            assert!(second.put_setting("checklists", "notes").is_err());
+            Ok((Some("agenda,schedule".to_owned()), ()))
+        })
+        .unwrap();
+
+    second
+        .update_setting("checklists", |_, current| {
+            assert_eq!(current.as_deref(), Some("agenda,schedule"));
+            Ok((Some("agenda,schedule,notes".to_owned()), ()))
+        })
+        .unwrap();
+    assert_eq!(
+        first.get_setting("checklists").unwrap().as_deref(),
+        Some("agenda,schedule,notes")
+    );
 }

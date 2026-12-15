@@ -176,9 +176,12 @@ async fn main() -> Result<(), String> {
                 total: (t / 10).max(1),
             },
             mic_buffers: None,
-            dropped_samples: 0,
+            system_dropped_samples: 0,
+            mic_dropped_samples: 0,
+            capture_warnings: None,
             segments,
             stt_errors: Vec::new(),
+            capture_lease: Default::default(),
         };
         let id = persist::persist_session(&mut db, &outcome, title).map_err(|e| e.to_string())?;
 
@@ -207,6 +210,7 @@ async fn main() -> Result<(), String> {
                     provider: "anthropic".into(),
                     model: "claude-opus-5".into(),
                     prompt_hash: "seed".into(),
+                    map_reduced: None,
                     body_md: format!(
                         "## {title}\n\nSeeded summary. Regenerate against a real key to \
                          replace this — summaries are versioned, so this row stays as \

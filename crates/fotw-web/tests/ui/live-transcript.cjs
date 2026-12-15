@@ -17,13 +17,21 @@ function harness(notes) {
     addEventListener(k,f){this.listeners[k]=f;} setAttribute(k,v){this[k]=v;}
   }
   const root=new Element('body');
-  const nodes=new Map(['list','detail','status','record','live','elapsed','consent','consent-label','recording','recording-limit','return-live','capture-health','speech-health'].map(id=>{let n=root.appendChild(new Element('div'));n.id=id;return [id,n];}));
+  const nodes=new Map(['list','detail','status','record','record-objection','live','elapsed','consent','consent-label','recording','recording-limit','return-live','capture-health','speech-health'].map(id=>{let n=root.appendChild(new Element('div'));n.id=id;return [id,n];}));
   const all=(n=root)=>[n,...n.children.flatMap(all)];
   const document={createElement:t=>new Element(t),getElementById:id=>all().find(n=>n.id===id)||null};
-  const ctx=vm.createContext({FOTWNotes:notes,document,Date,Intl,Set,Map,URLSearchParams,window:{location:{search:''}},localStorage:{getItem:()=>null},setInterval:()=>1,clearInterval(){},setTimeout(){},XMLSerializer:class {serializeToString(n){return n.textContent;}}});
+  const windowEvents = new Map();
+  const window = {
+    location: {search:''},
+    addEventListener(name, listener) { windowEvents.set(name, listener); },
+    removeEventListener(name, listener) {
+      if (windowEvents.get(name) === listener) windowEvents.delete(name);
+    },
+  };
+  const ctx=vm.createContext({FOTWNotes:notes,document,Date,Intl,Set,Map,URLSearchParams,window,localStorage:{getItem:()=>null},setInterval:()=>1,clearInterval(){},setTimeout(){},XMLSerializer:class {serializeToString(n){return n.textContent;}}});
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../../ui/app.js'),'utf8'),ctx);
   const run=s=>vm.runInContext(s,ctx);
-  return {ctx,run,document,nodes,all,old(n=2){let detail=nodes.get('detail');while(detail.firstChild)detail.removeChild(detail.firstChild);let body=detail.appendChild(new Element('div'));body.id='segments';for(let i=0;i<n;i++){let row=body.appendChild(new Element('p'));row.textContent='old '+i;}return body;}};
+  return {ctx,run,document,nodes,all,windowEvents,old(n=2){let detail=nodes.get('detail');while(detail.firstChild)detail.removeChild(detail.firstChild);let body=detail.appendChild(new Element('div'));body.id='segments';for(let i=0;i<n;i++){let row=body.appendChild(new Element('p'));row.textContent='old '+i;}return body;}};
 }
 const d=(idx,start_ms,text='words',channel='system',meeting_id='B')=>({idx,start_ms,end_ms:start_ms+1000,text,channel,meeting_id,is_final:true});
 function start(h,id='B'){h.ctx.renderRecording({state:'recording',session_id:id,started_at_ms:1000});h.ctx.showLive();}
@@ -35,24 +43,36 @@ test('old meeting is immutable during live finals, partials, and row trimming; h
 });
 test('one speech origin, stable chronological copy, and original offsets survive late finals',()=>{
  const h=harness();start(h);h.ctx.appendDeltas([d(0,19000,'later'),d(1,17000,'first','mic'),d(2,36000,'last')]);
- const payload=h.ctx.livePayload();assert.match(payload.text,/\[00:00:00\] me: first/);assert.match(payload.text,/\[00:00:02\] them: later/);assert.match(payload.text,/\[00:00:19\] them: last/);assert.ok(payload.text.indexOf('first')<payload.text.indexOf('later'));
+ const payload=h.ctx.livePayload();assert.match(payload.text,/\[00:00:00 \| 7:00:18 PM EST\] me: first/);assert.match(payload.text,/\[00:00:02 \| 7:00:20 PM EST\] them: later/);assert.match(payload.text,/\[00:00:19 \| 7:00:37 PM EST\] them: last/);assert.ok(payload.text.indexOf('first')<payload.text.indexOf('later'));
  assert.deepEqual(JSON.parse(h.run('JSON.stringify(liveSegments.map(s=>s.start_ms))')),[17000,19000,36000]);
- assert.match(h.document.getElementById('segments').textContent,/0:00mefirst/);
+ assert.match(h.document.getElementById('segments').textContent,/00:00:00 \| 7:00:18 PM ESTmefirst/);
 });
 test('navigation does not reset the live buffer; stale sessions and repeated finals do not mix',()=>{
  const h=harness();start(h);h.ctx.appendDeltas([d(0,17000,'once'),d(0,17000,'once')]);h.old();h.ctx.appendDeltas([d(1,36000,'hidden')]);h.ctx.showLive();
  assert.equal((h.ctx.livePayload().text.match(/once/g)||[]).length,1);assert.match(h.ctx.livePayload().text,/hidden/);
- start(h,'C');h.ctx.appendDeltas([d(2,40000,'stale'),d(0,3000,'new','mic','C')]);assert.doesNotMatch(h.ctx.livePayload().text,/stale|hidden|once/);assert.match(h.ctx.livePayload().text,/\[00:00:00\] me: new/);
+ start(h,'C');h.ctx.appendDeltas([d(2,40000,'stale'),d(0,3000,'new','mic','C')]);assert.doesNotMatch(h.ctx.livePayload().text,/stale|hidden|once/);assert.match(h.ctx.livePayload().text,/\[00:00:00 \| 7:00:04 PM EST\] me: new/);
 });
 test('complete copy survives DOM cap and no mounted transcript; partials never establish zero',()=>{
  const h=harness();start(h);h.ctx.appendDeltas([{...d(-1,1000,'partial'),is_final:false}]);assert.doesNotMatch(h.ctx.livePayload().text,/partial/);
  h.ctx.clear(h.nodes.get('detail'));h.ctx.appendDeltas(Array.from({length:205},(_,i)=>d(i,17000+i*1000,'line'+i)));
- h.ctx.showLive();assert.equal(h.document.getElementById('segments').children.length,200);assert.match(h.ctx.livePayload().text,/\[00:00:00\] them: line0\n/);assert.match(h.ctx.livePayload().text,/line204/);
+ h.ctx.showLive();assert.equal(h.document.getElementById('segments').children.length,200);assert.match(h.ctx.livePayload().text,/\[00:00:00 \| 7:00:18 PM EST\] them: line0\n/);assert.match(h.ctx.livePayload().text,/line204/);
 });
 test('saved copy rebases both channels and leaves canonical input untouched',()=>{
  const h=harness(),segments=[d(0,36000,'later'),d(1,17000,'first','mic')];const before=JSON.stringify(segments);
  const payload=h.ctx.storedTranscriptPayload({meeting:{title:'Saved',started_at_ms:1000},segments});
- assert.match(payload.text,/\[00:00:00\] me: first/);assert.match(payload.text,/\[00:00:19\] them: later/);assert.equal(JSON.stringify(segments),before);
+ assert.match(payload.text,/\[00:00:00 \| 7:00:18 PM EST\] me: first/);assert.match(payload.text,/\[00:00:19 \| 7:00:37 PM EST\] them: later/);assert.equal(JSON.stringify(segments),before);
+});
+
+test('live rows and copy acquire the capture clock during finishing and retain it after idle',()=>{
+ const h=harness();h.ctx.refreshLibrary=()=>{};
+ h.ctx.renderRecording({state:'starting',session_id:'B'});
+ h.ctx.showLive();
+ h.ctx.appendDeltas([d(0,17000,'first')]);
+ assert.equal(h.document.getElementById('segments').children[0].children[0].textContent,'00:00:00');
+ h.ctx.renderRecording({state:'finishing',session_id:'B',started_at_ms:Date.parse('2026-07-14T14:05:12Z')});
+ h.ctx.renderRecording({state:'idle'});
+ assert.equal(h.document.getElementById('segments').children[0].children[0].textContent,'00:00:00 | 10:05:29 AM EDT');
+ assert.match(h.ctx.livePayload().text,/\[00:00:00 \| 10:05:29 AM EDT\] them: first/);
 });
 
 test('late saved-meeting responses cannot replace a newer selection or the live pane',async()=>{
@@ -72,7 +92,7 @@ test('snapshot merges newer socket finals, retains full origin, and ignores resp
  const h=harness();start(h);await Promise.resolve();let reply;h.ctx.api=()=>new Promise(resolve=>reply=resolve);
  const pending=h.ctx.recoverLiveHistory();h.ctx.appendDeltas([d(2,36000,'socket')]);
  reply({session_id:'B',deltas:[d(1,19000,'snapshot')],speech_origin_ms:17000,truncated:true});await pending;
- assert.match(h.ctx.livePayload().text,/\[00:00:02\] them: snapshot/);assert.match(h.ctx.livePayload().text,/\[00:00:19\] them: socket/);
+ assert.match(h.ctx.livePayload().text,/\[00:00:02 \| 7:00:20 PM EST\] them: snapshot/);assert.match(h.ctx.livePayload().text,/\[00:00:19 \| 7:00:37 PM EST\] them: socket/);
  assert.match(h.document.getElementById('live-history').textContent,/unavailable/);
  const stale=h.ctx.recoverLiveHistory();const oldReply=reply;start(h,'C');oldReply({session_id:'B',deltas:[d(0,0,'stale')],speech_origin_ms:0,truncated:false});await stale;
  assert.doesNotMatch(h.ctx.livePayload().text,/stale/);
@@ -102,12 +122,12 @@ test('saved handoff cannot steal a user navigation that is still loading',async(
  reply({meeting:{id:'chosen-old'}});await pending;assert.equal(h.nodes.get('detail').textContent,'chosen-old');
 });
 
-test('UI and Rust exports share the same zero, leading-silence and multi-hour contract',()=>{
+test('UI and Rust exports share elapsed and Eastern labels across date and DST transitions',()=>{
  const h=harness();
  for (const fixture of require('../fixtures/transcript-timing.json')) {
   const segments=fixture.offsets.map((ms,i)=>d(i,ms,'word'+i));
   assert.equal(h.ctx.speechOrigin(segments),fixture.origin);
-  const payload=h.ctx.storedTranscriptPayload({meeting:{title:'Shared fixture',started_at_ms:1000},segments});
+  const payload=h.ctx.storedTranscriptPayload({meeting:{title:'Shared fixture',started_at_ms:fixture.capture_start_ms},segments});
   fixture.labels.forEach(label=>{assert.ok(payload.text.includes('['+label+']'));assert.ok(payload.html.includes('['+label+']'));});
  }
 });
@@ -269,7 +289,7 @@ test('incomplete native cleanup explains restart and offers no retry',()=>{
  capture_health:{system:{state:'healthy'},mic:{state:'cleanup_blocked'}}});
  const panel=h.nodes.get('capture-health');
  assert.match(panel.textContent,/System audio: Healthy/);
- assert.match(panel.textContent,/Microphone: Audio cleanup incomplete; reopen FlyOnTheWall/);
+ assert.match(panel.textContent,/Microphone: Audio cleanup incomplete; reopen Murmur/);
  assert.equal(h.all(panel).some(n=>n.tagName==='button'&&!n.hidden),false);
 });
 
@@ -566,4 +586,105 @@ test('showing live while already live still cancels a pending saved-meeting load
   finish({ meeting: { id: 'saved-1' }, segments: [] });
   await loading;
   assert.equal(h.ctx.liveIsShowing(), true);
+});
+
+test('saved capture diagnostics name the affected leg and render as text',()=>{
+ const h=harness();h.ctx.actionsRow=()=>null;h.ctx.mountGithubSync=()=>{};h.ctx.mountSharingDocument=()=>{};
+ const detail={meeting:{id:'old',title:'Synthetic',started_at_ms:1000},segments:[]};
+ h.ctx.renderDetail(detail);
+ assert.doesNotMatch(h.nodes.get('detail').textContent,/Capture diagnostics/);
+ h.ctx.renderDetail({...detail,capture_status:'degraded',capture_detail:'capture (mic): the device stalled\ncapture (system): 42 samples dropped <img src=x>'});
+ const pane=h.nodes.get('detail');
+ assert.match(pane.textContent,/Capture diagnostics/);
+ assert.match(pane.textContent,/capture \(mic\): the device stalled/);
+ assert.match(pane.textContent,/capture \(system\): 42 samples dropped <img src=x>/);
+ assert.equal(h.all(pane).some(n=>n.tagName==='img'),false);
+});
+
+test('leaving warns while capture is active, including while awaiting Stop confirmation', async () => {
+  const h = harness();
+  assert.equal(h.windowEvents.has('beforeunload'), false);
+  start(h);
+  let confirmStop;
+  const requests = [];
+  h.ctx.api = path => {
+    requests.push(path);
+    return new Promise(resolve => { confirmStop = resolve; });
+  };
+  const pending = h.ctx.onRecord();
+  const event = new Event('beforeunload', {cancelable:true});
+  h.windowEvents.get('beforeunload')?.(event);
+  assert.equal(event.defaultPrevented, true);
+  assert.deepEqual(requests, ['/api/recording/stop']);
+  confirmStop({state:'finishing', session_id:'B'});
+  await pending;
+  assert.equal(h.windowEvents.has('beforeunload'), false);
+});
+
+test('a failed Stop leaves an explicit warning and keeps Stop available', async () => {
+  const h = harness();
+  start(h);
+  h.ctx.api = async () => { throw new Error('connection lost'); };
+  await h.ctx.onRecord();
+  assert.match(h.nodes.get('status').textContent, /Could not confirm.*still be recording/);
+  assert.equal(h.nodes.get('record').disabled, false);
+  assert.equal(h.windowEvents.has('beforeunload'), true);
+  h.ctx.refreshLibrary = () => {};
+  h.ctx.renderRecording({state:'idle'});
+  assert.equal(h.windowEvents.has('beforeunload'), false);
+});
+
+test('a Stop response that still reports recording keeps the leave warning armed', async () => {
+  const h = harness();
+  start(h);
+  h.ctx.api = async () => ({state:'recording', session_id:'B', started_at_ms:1000});
+  await h.ctx.onRecord();
+  assert.match(h.nodes.get('status').textContent, /Could not confirm.*still be recording/);
+  assert.equal(h.nodes.get('record').disabled, false);
+  assert.equal(h.windowEvents.has('beforeunload'), true);
+});
+
+test('leaving warns during pending Start and clears when Start is refused', async () => {
+  const h = harness();
+  h.nodes.get('consent').checked = true;
+  let reply;
+  h.ctx.api = () => new Promise(resolve => { reply = resolve; });
+  const pending = h.ctx.onRecord();
+  assert.equal(h.windowEvents.has('beforeunload'), true);
+  h.ctx.renderRecording({state:'starting'});
+  assert.equal(h.windowEvents.has('beforeunload'), true);
+  reply({state:'idle', error:'consent_required'});
+  await pending;
+  assert.equal(h.windowEvents.has('beforeunload'), false);
+});
+
+test('objection stops and discards the named capture in one request', async () => {
+  const h = harness();
+  h.ctx.refreshLibrary = () => {};
+  start(h);
+  h.ctx.appendDeltas([d(0, 1000, 'discarded text')]);
+  const requests = [];
+  h.ctx.api = async (url, options) => {
+    requests.push([url, options.method]);
+    return {state: 'idle'};
+  };
+  assert.equal(h.nodes.get('record-objection').hidden, false);
+  await h.ctx.onObjection();
+  assert.deepEqual(requests, [['/api/recording/object?session_id=B', 'POST']]);
+  assert.equal(h.nodes.get('record-objection').hidden, true);
+  assert.equal(h.document.getElementById('live-pane'), null);
+  assert.doesNotMatch(h.ctx.livePayload().text, /discarded text/);
+  assert.match(h.nodes.get('status').textContent, /stopped and deleted/);
+});
+
+test('a failed Start consumes its acknowledgement', async () => {
+  const h = harness();
+  const consent = h.nodes.get('consent');
+  consent.checked = true;
+  let calls = 0;
+  h.ctx.api = async () => { calls++; return {state: 'idle', error: 'cannot start'}; };
+  await h.ctx.onRecord();
+  assert.equal(consent.checked, false);
+  await h.ctx.onRecord();
+  assert.equal(calls, 1);
 });

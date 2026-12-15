@@ -102,7 +102,7 @@ const CODEX_DISCLOSURE: &[&str] = &[
     "models by default — unlike a no-training API key. Review and opt out:",
     "https://help.openai.com/en/articles/7730893-data-controls-faq",
     "codex is also an agentic CLI: it can run shell over the transcript,",
-    "so FlyOnTheWall runs it read-only with an empty HOME to shield your",
+    "so Murmur runs it read-only with an empty HOME to shield your",
     "files. Prefer claude-cli if you want a non-agentic engine: it runs",
     "with its tools and MCP servers turned off.",
 ];
@@ -201,10 +201,12 @@ impl SummarizeSettingsDoc {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SummarizeStatus {
-    /// `anthropic`, `claude-cli`, `codex-cli`, `off`, `local-setup-required`
-    /// or `none` — which destination/state a
+    /// `anthropic`, `claude-cli`, `codex-cli`, `off`, `local-setup-required`,
+    /// `local-installed` or `none` — which destination/state a
     /// meeting finishing now would get.
     pub engine: String,
+    /// Selected pinned model identity, independent of package availability.
+    pub local_model: Option<String>,
     /// Whether the configured binary resolves for the daemon.
     pub binary_resolves: bool,
     /// What the settings row holds, verbatim.

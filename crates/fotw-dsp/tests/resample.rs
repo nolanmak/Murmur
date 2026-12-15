@@ -11,7 +11,7 @@
 //! down into the speech band, where it degrades transcription in a way no
 //! one would trace back to the resampler.
 
-use fotw_dsp::resample::{Downmixer, Resampler16k};
+use fotw_dsp::resample::{Downmixer, ResampleError, Resampler16k};
 
 /// Energy at `freq` in `samples`, as a fraction of full scale.
 ///
@@ -118,6 +118,22 @@ fn handles_the_rates_a_bluetooth_headset_actually_produces() {
 }
 
 #[test]
+fn a_complete_input_block_produces_output_immediately() -> Result<(), ResampleError> {
+    const INPUT_SAMPLES: usize = 480 * 2;
+    const OUTPUT_SAMPLES: usize = 160 * 2;
+    let mut resampler = Resampler16k::new(48_000, 2)?;
+
+    assert_eq!(
+        resampler.process_all(&[0.0; INPUT_SAMPLES])?.len(),
+        OUTPUT_SAMPLES
+    );
+    assert!(resampler.process_all(&[0.0; INPUT_SAMPLES - 1])?.is_empty());
+    assert_eq!(resampler.process_all(&[0.0])?.len(), OUTPUT_SAMPLES);
+    assert!(resampler.process_all(&[])?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn stereo_is_downmixed_to_mono_without_clipping() {
     // Two identical channels must average to the same signal, not sum to
     // double it — summing would clip anything above half scale, and the tap
@@ -167,13 +183,40 @@ fn conversion_to_i16_clamps_instead_of_wrapping() {
 }
 
 #[test]
-fn a_resampler_reports_its_output_rate_and_channel_count() {
-    let r = Resampler16k::new(48_000, 2).unwrap();
+fn a_resampler_reports_its_rates_and_channel_count() -> Result<(), ResampleError> {
+    let r = Resampler16k::new(48_000, 2)?;
+    assert_eq!(r.input_rate(), 48_000);
     assert_eq!(r.output_rate(), 16_000);
     assert_eq!(r.channels(), 2);
+    Ok(())
 }
 
 #[test]
 fn an_implausible_input_rate_is_a_typed_error() {
     assert!(Resampler16k::new(0, 1).is_err());
+}
+
+#[test]
+fn resampler_debug_reports_configuration_and_pending_samples() -> Result<(), ResampleError> {
+    let mut resampler = Resampler16k::new(48_000, 2)?;
+    resampler.process_all(&[0.0, 0.0])?;
+
+    let debug = format!("{resampler:?}");
+    assert!(debug.contains("Resampler16k"), "{debug}");
+    assert_eq!(debug_number(&debug, "input_rate"), Some(48_000), "{debug}");
+    assert_eq!(debug_number(&debug, "channels"), Some(2), "{debug}");
+    assert_eq!(debug_number(&debug, "pending_samples"), Some(2), "{debug}");
+    Ok(())
+}
+
+/// The whole number shown after `name` in Debug output, whatever separates
+/// them, so the test checks the values rather than the punctuation.
+fn debug_number(debug: &str, name: &str) -> Option<u64> {
+    let rest = &debug[debug.find(name)? + name.len()..];
+    let digits: String = rest
+        .trim_start_matches(|c: char| !c.is_ascii_digit())
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
 }

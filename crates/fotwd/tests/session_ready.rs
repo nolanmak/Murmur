@@ -13,36 +13,23 @@
 //! waits for the session to say capture is live, and answers an error naming
 //! the fix if it does not.
 
+#[path = "fixtures/scratch.rs"]
+mod scratch;
+#[path = "fixtures/tone.rs"]
+mod tone;
+
+use scratch::scratch;
+use tone::tone;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use fotw_audio::platform::file::{FileAudioSource, ReplaySpeed};
-use fotw_audio::wav::WavData;
 use fotw_audio::{AudioTap, FrameSink, SampleFormat, StreamFormat, TapError, TapId};
 use fotw_web::{RecorderControl, RecorderError, RecordingState};
 use fotwd::recording::DaemonRecorder;
 use fotwd::session::{self, ReadySignal, SessionControl, Transcription};
-
-fn tmpdir(name: &str) -> std::path::PathBuf {
-    let base = std::env::temp_dir().join(format!("fotwd-rdy-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(base.join("sessions")).unwrap();
-    base
-}
-
-fn tone(seconds: f32) -> WavData {
-    let format = StreamFormat::new(48_000, 2, SampleFormat::I16);
-    let n = (48_000.0 * seconds) as usize;
-    let mut samples = Vec::with_capacity(n * 2);
-    for i in 0..n {
-        let t = i as f32 / 48_000.0;
-        let v = (t * 440.0 * std::f32::consts::TAU).sin() * 0.5;
-        samples.push(v);
-        samples.push(v);
-    }
-    WavData { format, samples }
-}
 
 fn file_tap() -> Box<dyn AudioTap> {
     Box::new(FileAudioSource::from_wav(
@@ -64,6 +51,7 @@ fn file_tap() -> Box<dyn AudioTap> {
 struct WedgedTap {
     id: TapId,
     released: Arc<AtomicBool>,
+    succeeds_after_release: bool,
 }
 
 impl WedgedTap {
@@ -73,6 +61,7 @@ impl WedgedTap {
             Box::new(Self {
                 id: TapId::system_default(),
                 released: Arc::clone(&released),
+                succeeds_after_release: false,
             }),
             released,
         )
@@ -93,7 +82,11 @@ impl AudioTap for WedgedTap {
         while !self.released.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(20));
         }
-        Err(TapError::Unsupported("released".into()))
+        if self.succeeds_after_release {
+            Ok(self.format())
+        } else {
+            Err(TapError::Unsupported("released".into()))
+        }
     }
     fn stop(&mut self) -> Result<(), TapError> {
         Ok(())
@@ -144,14 +137,14 @@ fn a_signal_tripped_from_another_thread_wakes_the_waiter() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_reports_ready_once_the_taps_are_running() {
-    let root = tmpdir("ready");
+    let root_dir = scratch("ready");
     let control = SessionControl::new();
     let ready = control.ready.clone();
     let stop = control.stop.clone();
 
     let task = tokio::spawn(async move {
         session::run_with_control(
-            &root.join("sessions"),
+            &root_dir.path().join("sessions"),
             file_tap(),
             None,
             Transcription::Disabled,
@@ -184,14 +177,14 @@ async fn a_session_reports_ready_once_the_taps_are_running() {
 /// A session whose tap wedges must never claim capture is live.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_wedged_tap_never_reports_ready() {
-    let root = tmpdir("wedged-session");
+    let root_dir = scratch("wedged-session");
     let control = SessionControl::new();
     let ready = control.ready.clone();
     let (tap, released) = WedgedTap::wedged();
 
     tokio::spawn(async move {
         session::run_with_control(
-            &root.join("sessions"),
+            &root_dir.path().join("sessions"),
             tap,
             None,
             Transcription::Disabled,
@@ -232,7 +225,8 @@ fn recorder(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_healthy_device_reports_recording() {
-    let root = tmpdir("healthy");
+    let root_dir = scratch("healthy");
+    let root = root_dir.path();
     let rec = recorder(
         &root.join("sessions"),
         Box::new(|| Ok((file_tap(), None))),
@@ -247,8 +241,9 @@ async fn a_healthy_device_reports_recording() {
 /// The whole point. A wedged device must produce an error the user can act on,
 /// not a red badge over an empty disk.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_wedged_device_fails_the_start_instead_of_lying() {
-    let root = tmpdir("wedged");
+async fn a_timed_out_start_with_no_audio_leaves_the_library_and_push_queue_empty() {
+    let root_dir = scratch("wedged");
+    let root = root_dir.path();
     let released = Arc::new(AtomicBool::new(false));
     struct Release(Arc<AtomicBool>);
     impl Drop for Release {
@@ -257,20 +252,45 @@ async fn a_wedged_device_fails_the_start_instead_of_lying() {
         }
     }
     let _release_on_unwind = Release(released.clone());
-    let for_opener = Arc::clone(&released);
-    let rec = recorder(
-        &root.join("sessions"),
-        Box::new(move || {
-            Ok((
-                Box::new(WedgedTap {
-                    id: TapId::system_default(),
-                    released: Arc::clone(&for_opener),
-                }) as Box<dyn AudioTap>,
-                None,
-            ))
+    let platform = Arc::new(OrderedPlatform {
+        inner: fotw_audio::platform::file::FilePlatform::new(ReplaySpeed::Realtime),
+        system_started: Arc::default(),
+        refused: Arc::default(),
+        wedged_system: Some(released.clone()),
+    });
+    let key = fotw_store::DbKey::from_bytes([0x38; 32]);
+    let db_path = root.join("fixture.db");
+    let mut db = fotw_store::Db::open(&db_path, &key).unwrap();
+    db.put_setting(
+        fotwd::github::SETTINGS_KEY,
+        r#"{"enabled":true,"repo":"fixture/notes","mode":"auto","auto_since_ms":1,"sync_whole_library":true}"#,
+    )
+    .unwrap();
+    let finish_db = std::sync::Mutex::new(db);
+    let (finished, finish_result) = std::sync::mpsc::channel();
+    let rec = DaemonRecorder::with_parts(
+        root.join("sessions"),
+        tokio::runtime::Handle::current(),
+        session::SegmentTap::default(),
+        fotwd::recording::ReadyTap::default(),
+        Box::new(|| panic!("supervised capture must open taps through the fake platform")),
+        Box::new(|| Transcription::Disabled),
+        Box::new(move |_, outcome| {
+            let mut db = finish_db.lock().unwrap();
+            let saved = fotwd::persist::persist_live_session(
+                &mut db,
+                outcome,
+                "Untitled recording",
+                || None,
+            );
+            finished.send(saved).unwrap();
+            // Stop at the library boundary so the test never invokes enrichment.
+            None
         }),
+        Duration::from_secs(5),
         Duration::from_millis(700),
-    );
+    )
+    .with_capture_platform(platform);
 
     let began = Instant::now();
     let err = rec
@@ -294,15 +314,52 @@ async fn a_wedged_device_fails_the_start_instead_of_lying() {
     // until it exits so another Start cannot open a second concurrent device.
     assert_eq!(rec.status().state, RecordingState::Starting);
     assert!(rec.status().preparation_cancel_requested);
+    assert_eq!(
+        rec.status().transcription_error.as_deref(),
+        Some(message.as_str())
+    );
     assert!(matches!(rec.start(), Err(RecorderError::AlreadyRecording)));
     released.store(true, Ordering::Relaxed);
     tokio::time::timeout(Duration::from_secs(5), async {
-        while rec.status().state != RecordingState::Idle {
+        while rec.shutdown_status().outstanding != 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
     .expect("released native setup did not retire its owner");
+    assert_eq!(rec.status().state, RecordingState::Idle);
+
+    let live_save = finish_result
+        .try_recv()
+        .expect("late setup reached the finisher");
+    assert!(live_save.unwrap().is_none());
+
+    let mut db = fotw_store::Db::open(&db_path, &key).unwrap();
+    assert!(db.meetings().list(10, 0).unwrap().is_empty());
+    fotwd::speech_recovery::SavedSpeechRecovery::with_parts(
+        fotw_store::Db::open(&db_path, &key).unwrap(),
+        root.to_path_buf(),
+        Arc::new(|_, _| panic!("indexing must not open a model")),
+        Duration::from_secs(1),
+        Duration::from_secs(1),
+    )
+    .index_captures()
+    .unwrap();
+    let meetings = db.meetings().list(10, 0).unwrap();
+    // Expire the enrichment grace period so any erroneous row is pushable.
+    db.conn()
+        .execute("UPDATE meetings SET updated_at = 0", [])
+        .unwrap();
+
+    struct NoPush;
+    impl fotwd::github::GhRunner for NoPush {
+        fn run(&self, _: &[String], _: Option<&[u8]>) -> Result<fotwd::github::GhOutput, String> {
+            panic!("a failed start must never invoke gh");
+        }
+    }
+    let exporter = fotwd::github::GithubExporter::new(db, root.join("sessions"), Arc::new(NoPush));
+    assert_eq!(exporter.auto_push_pending(), 0);
+    assert!(meetings.is_empty());
 }
 
 /// CON-01 puts the audit entry *before* the tap opens on purpose, so a crash
@@ -311,7 +368,8 @@ async fn a_wedged_device_fails_the_start_instead_of_lying() {
 /// idle, or Start is dead until the daemon restarts.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_start_that_cannot_open_a_device_leaves_the_recorder_idle() {
-    let root = tmpdir("no-device");
+    let root_dir = scratch("no-device");
+    let root = root_dir.path();
     let rec = recorder(
         &root.join("sessions"),
         Box::new(|| Err("no such device".to_owned())),
@@ -401,7 +459,8 @@ impl AudioTap for OrderedTap {
 }
 #[tokio::test(flavor = "multi_thread")]
 async fn microphone_starts_before_system_so_both_tracks_capture() {
-    let root = tmpdir("mic-first");
+    let root_dir = scratch("mic-first");
+    let root = root_dir.path();
     let flag = Arc::new(AtomicBool::new(false));
     let system = Box::new(OrderedTap {
         inner: file_tap(),
@@ -444,6 +503,7 @@ struct OrderedPlatform {
     inner: fotw_audio::platform::file::FilePlatform,
     system_started: Arc<AtomicBool>,
     refused: Arc<AtomicUsize>,
+    wedged_system: Option<Arc<AtomicBool>>,
 }
 impl fotw_audio::AudioPlatform for OrderedPlatform {
     fn caps(&self) -> fotw_audio::PlatformCaps {
@@ -484,6 +544,13 @@ impl fotw_audio::AudioPlatform for OrderedPlatform {
         s: fotw_audio::SystemScope,
         h: fotw_audio::FormatRequest,
     ) -> Result<Box<dyn AudioTap>, TapError> {
+        if let Some(released) = &self.wedged_system {
+            return Ok(Box::new(WedgedTap {
+                id: TapId::system_default(),
+                released: released.clone(),
+                succeeds_after_release: true,
+            }));
+        }
         Ok(Box::new(OrderedTap {
             inner: self.inner.open_system(s, h)?,
             system_started: self.system_started.clone(),
@@ -494,13 +561,15 @@ impl fotw_audio::AudioPlatform for OrderedPlatform {
 }
 #[tokio::test(flavor = "multi_thread")]
 async fn supervised_start_preserves_both_tracks_with_order_sensitive_devices() {
-    let root = tmpdir("supervised-mic-first");
+    let root_dir = scratch("supervised-mic-first");
+    let root = root_dir.path();
     let platform = Arc::new(OrderedPlatform {
         inner: fotw_audio::platform::file::FilePlatform::new(ReplaySpeed::Realtime)
             .with_mic(tone(2.0))
             .with_system(tone(2.0)),
         system_started: Arc::new(AtomicBool::new(false)),
         refused: Arc::default(),
+        wedged_system: None,
     });
     let refused = platform.refused.clone();
     let outcome = session::run_supervised(

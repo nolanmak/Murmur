@@ -15,6 +15,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a PR cancels that PR's older run; a push to main or a schedule
+# never cancels anything. Same policy as security.yml.
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
@@ -28,8 +34,8 @@ jobs:
   aec-eval-advisories:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           manifest-path: tools/aec-eval/Cargo.toml
           command: check advisories
@@ -38,8 +44,8 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           manifest-path: tools/aec-eval/Cargo.toml
           command: check licenses bans sources
@@ -53,11 +59,11 @@ jobs:
         os: [ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@46817827a5bfabe028bf34e1cce71fd40e2ff697 # 1.95.0
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: tools/aec-eval
       # Generated audio only: no device, provider, model asset or credentials.
@@ -68,7 +74,8 @@ jobs:
 
   aec-native:
     if: github.event_name != 'schedule'
-    timeout-minutes: 20
+    # A cold run builds the bundled C++ code for both debug and release.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -77,16 +84,18 @@ jobs:
     env:
       CARGO_BUILD_JOBS: 3
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@46817827a5bfabe028bf34e1cce71fd40e2ff697 # 1.95.0
         with:
           components: clippy, llvm-tools-preview
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: tools/aec-eval
           key: native-webrtc
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libclang-dev libssl-dev pkg-config
+      - if: runner.os == 'macOS'
+        run: command -v pkg-config || brew install pkg-config
       - name: Provision isolated native build tools
         shell: bash
         run: |
@@ -99,13 +108,33 @@ jobs:
           exec "$RUNNER_TEMP/aec-build-tools/bin/ninja" -j3 "$@"
           SH
           chmod +x "$RUNNER_TEMP/aec-build-bin/ninja"
+          cat > "$RUNNER_TEMP/aec-build-bin/meson" <<'SH'
+          #!/bin/sh
+          exec "$RUNNER_TEMP/aec-build-tools/bin/meson" "$@" --wrap-mode=nodownload
+          SH
+          chmod +x "$RUNNER_TEMP/aec-build-bin/meson"
           echo "$RUNNER_TEMP/aec-build-tools/bin" >> "$GITHUB_PATH"
           echo "$RUNNER_TEMP/aec-build-bin" >> "$GITHUB_PATH"
+      - name: Stage pinned Abseil sources before Cargo
+        shell: bash
+        run: |
+          cache="$RUNNER_TEMP/aec-meson-packagecache"
+          mkdir -p "$cache"
+          cd "$cache"
+          # Filenames and hashes come from the 2.1.0 binding's Abseil wrap.
+          curl --fail --location --output abseil-cpp-20240722.0.tar.gz https://github.com/abseil/abseil-cpp/releases/download/20240722.0/abseil-cpp-20240722.0.tar.gz
+          curl --fail --location --output abseil-cpp_20240722.0-3_patch.zip https://wrapdb.mesonbuild.com/v2/abseil-cpp_20240722.0-3/get_patch
+          shasum -a 256 -c <<'SHA256'
+          f50e5ac311a81382da7fa75b97310e4b9006474f9560ac46f54a9967f07d4ae3  abseil-cpp-20240722.0.tar.gz
+          12dd8df1488a314c53e3751abd2750cf233b830651d168b6a9f15e7d0cf71f7b  abseil-cpp_20240722.0-3_patch.zip
+          SHA256
+          echo "MESON_PACKAGE_CACHE_DIR=$cache" >> "$GITHUB_ENV"
       # Public C++ dependencies only; generated audio, no model or provider.
       - name: Check and measure native comparison
         shell: bash
         run: |
           export PATH="$RUNNER_TEMP/aec-build-bin:$PATH"
+          bash tools/aec-eval/check-native-build.sh
           cargo clippy --manifest-path tools/aec-eval/Cargo.toml --locked --all-features --all-targets
           cargo test --manifest-path tools/aec-eval/Cargo.toml --locked --all-features
           cargo run --release --manifest-path tools/aec-eval/Cargo.toml --locked --features native-webrtc
@@ -118,9 +147,9 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@46817827a5bfabe028bf34e1cce71fd40e2ff697 # 1.95.0
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: tests/keyring-interop
       - run: sudo apt-get update && sudo apt-get install -y dbus-x11 gnome-keyring libdbus-1-dev pkg-config
@@ -130,13 +159,14 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@46817827a5bfabe028bf34e1cce71fd40e2ff697 # 1.95.0
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev libssl-dev pkg-config
       - run: cargo fmt --all --check
+      - run: scripts/check-panic-strategy.sh .
       - run: cargo clippy --workspace --all-targets
 
   frontend:
@@ -148,7 +178,7 @@ jobs:
         os: [ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: node --test crates/fotw-web/tests/ui/*.cjs
 
   test:
@@ -159,13 +189,58 @@ jobs:
         os: [ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@46817827a5bfabe028bf34e1cce71fd40e2ff697 # 1.95.0
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev libssl-dev pkg-config
       # The pipeline must be provable with no audio device and no GUI.
       - run: cargo test --workspace
+      # Dictation (crates/murmur, #446): the checks its own repository ran,
+      # kept inside this job so the required check names do not change.
+      - name: Test dictation capture with loopback-only networking
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          fixture_binary="$(
+            cargo test --locked -p murmur --test capture --no-run --message-format=json |
+              python3 -c 'import json, sys
+          for line in sys.stdin:
+              event = json.loads(line)
+              if event.get("reason") == "compiler-artifact" and event["target"]["kind"] == ["test"] and event.get("executable"):
+                  print(event["executable"])'
+          )"
+          test -x "$fixture_binary"
+          fixture_home="$(mktemp -d)"
+          trap 'rm -rf "$fixture_home"' EXIT
+          sudo unshare --net bash -euc '
+            ip link set lo up
+            cd "$1"
+            exec runuser -u "$2" -- env -i HOME="$1" PATH=/usr/bin:/bin \
+              "$3" drains_microphone_through_resampler_and_completes
+          ' bash "$fixture_home" "$(id -un)" "$fixture_binary"
+      - name: Test dictation's synthetic cloud-loss fixture
+        run: cargo test --locked -p murmur --example local_transcribe
+      - name: Check dictation's cleanup corpus
+        run: cargo run --locked -p murmur --example cleanup_eval
+      - name: Check dictation's repository boundaries
+        run: python3 crates/murmur/scripts/check-repo.py
+      - name: Test dictation's X11, local Whisper and Wayland adapters
+        working-directory: crates/murmur
+        run: |
+          python3 -m unittest discover -s tests -p 'test_x11_insertion.py'
+          python3 -m unittest discover -s scripts -p 'test_local_whisper.py'
+          python3 -m unittest discover -s scripts -p 'test_wayland_adapter.py'
+      - name: Test dictation's native vocabulary dialogs and cleanup menu
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --locked -p murmur --example vocabulary_native_qa --example cleanup_menu_qa
+          python3 - <<'PY'
+          import os, subprocess
+          temp = os.environ["RUNNER_TEMP"]
+          subprocess.run(["target/debug/examples/vocabulary_native_qa", os.path.join(temp, "native-vocabulary-fixture")], check=True, timeout=40)
+          subprocess.run(["target/debug/examples/cleanup_menu_qa", os.path.join(temp, "native-cleanup-menu-fixture")], check=True, timeout=20)
+          PY
       # Default builds prove the admission API is absent via a compile-fail
       # doctest; retain synthetic AEC coverage only with explicit opt-in.
       - name: Test experimental AEC hooks without a native backend
@@ -198,8 +273,8 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check licenses bans sources
 
@@ -210,8 +285,8 @@ jobs:
   advisories:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check advisories
 
@@ -221,11 +296,11 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@46817827a5bfabe028bf34e1cce71fd40e2ff697 # 1.95.0
         with:
           targets: x86_64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo check -p fotw-audio --target x86_64-pc-windows-msvc
       - name: no platform types outside platform/macos
         run: |

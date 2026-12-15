@@ -50,7 +50,10 @@ struct Planted {
 }
 
 fn corpus() -> Vec<(String, Meeting)> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tools/release-eval/corpus");
+    // Runtime first, so a relocated build reads the corpus from where the source is now.
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from);
+    let dir = manifest.join("../../tools/release-eval/corpus");
     let mut out: Vec<_> = std::fs::read_dir(&dir)
         .expect("corpus dir")
         .map(|e| e.unwrap().path())

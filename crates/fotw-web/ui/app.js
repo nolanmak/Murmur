@@ -49,6 +49,7 @@ const el = {
   consent: document.getElementById("consent"),
   consentLabel: document.getElementById("consent-label"),
   record: document.getElementById("record"),
+  objection: document.getElementById("record-objection"),
   returnLive: document.getElementById("return-live"),
   noteDrafts: document.getElementById("note-drafts"),
   recording: document.getElementById("recording"),
@@ -76,6 +77,12 @@ const el = {
   captureReload: document.getElementById("capture-reload"),
   captureStatus: document.getElementById("capture-status"),
   captureDisclosure: document.getElementById("capture-disclosure"),
+  retentionSettings: document.getElementById("retention-settings"),
+  retentionSummary: document.getElementById("retention-summary"),
+  retentionDays: document.getElementById("retention-days"),
+  retentionSave: document.getElementById("retention-save"),
+  retentionStatus: document.getElementById("retention-status"),
+  retentionDisclosure: document.getElementById("retention-disclosure"),
   speechSettings: document.getElementById("speech-settings"),
   speechMode: document.getElementById("speech-mode"),
   speechModel: document.getElementById("speech-model"),
@@ -142,7 +149,11 @@ async function api(path, options) {
     // (#112); the rest ignore the extra property.
     const failed = new Error("request failed");
     failed.status = res.status;
-    try { failed.code = (await res.json()).error; } catch (_) {}
+    try {
+      const body = await res.json();
+      failed.code = body.error;
+      if (body.index !== undefined) failed.index = body.index;
+    } catch (_) {}
     throw failed;
   }
   return res.json();
@@ -176,12 +187,26 @@ function duration(ms) {
   return mins < 60 ? mins + " min" : Math.floor(mins / 60) + " h " + (mins % 60) + " min";
 }
 
-// mm:ss from the start of the meeting, so a segment can be found in the audio.
-function offset(ms) {
-  const total = Math.floor((ms || 0) / 1000);
-  const mins = Math.floor(total / 60);
-  const secs = total % 60;
-  return mins + ":" + String(secs).padStart(2, "0");
+const easternClock = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York", hour: "numeric", minute: "2-digit", second: "2-digit",
+  hour12: true, timeZoneName: "short",
+});
+const easternDate = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
+});
+
+function transcriptTimestamp(elapsedMs, captureStart, sourceOffset) {
+  const elapsed = elapsedMs === null ? "…" : hms(elapsedMs);
+  if (!Number.isFinite(captureStart)) return elapsed;
+  const start = new Date(captureStart);
+  const instant = new Date(captureStart + sourceOffset);
+  if (!Number.isFinite(start.getTime()) || !Number.isFinite(instant.getTime())) return elapsed;
+  let clock = easternClock.format(instant);
+  if (easternDate.format(instant) !== easternDate.format(start)) {
+    const date = Object.fromEntries(easternDate.formatToParts(instant).map(p => [p.type, p.value]));
+    clock = date.year + "-" + date.month + "-" + date.day + " " + clock;
+  }
+  return elapsed + " | " + clock;
 }
 
 // A meeting still recording has no duration yet, and showing its state is more
@@ -438,6 +463,7 @@ function renderDetail(detail) {
   clearDetail();
   el.detail.appendChild(renderTitleHeader(detail));
   el.detail.appendChild(text("p", when(detail.meeting.started_at_ms), "meta"));
+  mountCaptureReview(detail, el.detail);
 
   const actions = actionsRow(detail);
   if (actions) el.detail.appendChild(actions);
@@ -448,6 +474,12 @@ function renderDetail(detail) {
 
   // Attendee release (#326 5.7): one line from the status endpoint.
   if (typeof FOTWRelease !== "undefined") FOTWRelease.line(detail.meeting.id, el.detail, api);
+  // Share by email (#372): the meeting's send history, and the summary poll
+  // that shows a Talk session's save_summary without a reload (D18).
+  if (typeof FOTWShare !== "undefined") {
+    FOTWShare.history(detail.meeting.id, el.detail, api);
+    FOTWShare.watch(detail.meeting.id, api, refreshLibrary);
+  }
 
   mountSharingDocument(detail, el.detail);
 
@@ -481,6 +513,9 @@ function renderDetail(detail) {
     const summary = document.createElement("section");
     summary.className = "summary";
     summary.appendChild(text("h3", "Summary"));
+    if (detail.summary_template_id) {
+      summary.appendChild(text("p", `Template: ${detail.summary_template_id}`, "meta"));
+    }
     const body = document.createElement("div");
     body.className = "summary-body";
     renderMarkdown(detail.summary_md, body);
@@ -503,6 +538,17 @@ function renderDetail(detail) {
     }
   }
 
+  if (detail.capture_status === "degraded" && detail.capture_detail) {
+    const section = document.createElement("section");
+    section.appendChild(text("h3", "Capture diagnostics"));
+    const warnings = document.createElement("ul");
+    for (const warning of detail.capture_detail.split("\n")) {
+      warnings.appendChild(text("li", warning));
+    }
+    section.appendChild(warnings);
+    el.detail.appendChild(section);
+  }
+
   const transcript = document.createElement("section");
   transcript.className = "transcript";
   transcript.appendChild(text("h3", "Transcript"));
@@ -510,10 +556,132 @@ function renderDetail(detail) {
   transcript.appendChild(text("p", "Time since first speech", "meta"));
   const body = document.createElement("div");
   body.id = "segments";
-  mountSavedTranscript(transcript, body, detail.segments);
+  mountSavedTranscript(transcript, body, detail.segments, detail.meeting.started_at_ms);
   transcript.appendChild(body);
   el.detail.appendChild(transcript);
   paintLiveNavigation();
+}
+
+async function mountCaptureReview(detail, parent) {
+  const id = detail.meeting.id;
+  const path = "/api/meetings/" + encodeURIComponent(id) + "/calendar";
+  const panel = text("section", "", "capture-review");
+  parent.appendChild(panel);
+  const post = (url, body) => api(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const apply = async (url, action) => {
+    try {
+      const response = await post(url, action);
+      if (response.error) return say(response.error);
+      refreshLibrary(id);
+    } catch (_) {
+      say("Could not save the meeting change.");
+    }
+  };
+  let review;
+  try { review = await api(path); } catch (_) { return; }
+  if (!panel.isConnected || !Array.isArray(review.events)) return;
+
+  if (review.events.length) {
+    const picker = text("details");
+    picker.appendChild(text("summary", "Change linked event"));
+    const options = document.createElement("select");
+    options.setAttribute("aria-label", "Linked event");
+    const none = text("option", "No linked event");
+    none.value = "";
+    options.appendChild(none);
+    review.events.forEach((event, index) => {
+      const option = text("option", event.title + " · " + when(event.start_ms));
+      option.value = String(index);
+      options.appendChild(option);
+    });
+    options.value = review.selected == null ? "" : String(review.selected);
+    const save = text("button", "Save linked event");
+    save.addEventListener("click", () => apply(path, {
+      action: "link", event: options.value === "" ? null : Number(options.value),
+    }));
+    picker.appendChild(options);
+    picker.appendChild(save);
+    panel.appendChild(picker);
+  }
+  if (review.selected == null && review.suggested_title && detail.meeting.title.startsWith("Untitled call — ")) {
+    const suggestion = text("p", "Suggested title — " + review.suggested_title + " ");
+    const accept = text("button", "Use suggested title");
+    accept.addEventListener("click", () => apply(
+      "/api/meetings/" + encodeURIComponent(id) + "/document",
+      { action: "rename", title: review.suggested_title },
+    ));
+    suggestion.appendChild(accept);
+    panel.appendChild(suggestion);
+  }
+  if (review.split_meetings) {
+    const parts = text("p", "Split meetings ");
+    review.split_meetings.forEach((meetingId, index) => {
+      const open = text("button", index === 0 ? "First meeting" : "Second meeting");
+      open.addEventListener("click", () => openMeeting(meetingId));
+      parts.appendChild(open);
+    });
+    panel.appendChild(parts);
+  } else if (review.split_ms != null) {
+    const row = text("p", "Calendar boundary at " + when(review.split_ms) + ". Your original recording is kept. ");
+    const split = text("button", "Split into two meetings");
+    split.addEventListener("click", async () => {
+      split.disabled = true;
+      await apply(path, { action: "split" });
+      split.disabled = false;
+    });
+    row.appendChild(split);
+    panel.appendChild(row);
+  }
+  const speakers = new Set(detail.segments.filter(seg => seg.channel === "system" && seg.speaker)
+    .map(seg => seg.speaker));
+  if (!speakers.size) return;
+  const rename = text("details");
+  rename.appendChild(text("summary", "Rename speakers"));
+  const suggestions = document.createElement("datalist");
+  suggestions.id = "attendee-names";
+  for (const name of review.speaker_candidates) {
+    const candidate = document.createElement("option");
+    candidate.value = name;
+    suggestions.appendChild(candidate);
+  }
+  rename.appendChild(suggestions);
+  const labels = new Map(Object.entries(review.speaker_labels));
+  for (const speaker of speakers) {
+    const row = text("p");
+    const label = text("label", speaker + " ");
+    const input = document.createElement("input");
+    input.setAttribute("list", suggestions.id);
+    input.value = labels.get(speaker) || "";
+    const utterances = detail.segments
+      .filter(seg => seg.channel === "system" && seg.speaker === speaker)
+      .map(seg => seg.text.toLowerCase());
+    const hints = review.speaker_candidates.filter(name => {
+      const introductions = ["i'm ", "i’m ", "i am ", "my name is "];
+      return utterances.some(utterance => introductions.some(prefix => {
+        const start = prefix + name.toLowerCase();
+        return utterance.startsWith(start) && /^[.,!?:;]?$/.test(utterance.slice(start.length).split(" ")[0]);
+      }));
+    });
+    if (hints.length === 1 && !input.value) input.placeholder = hints[0];
+    label.appendChild(input);
+    const save = text("button", "Save");
+    save.addEventListener("click", () => apply(path, { action: "label", speaker, name: input.value }));
+    row.appendChild(label);
+    row.appendChild(save);
+    rename.appendChild(row);
+  }
+  panel.appendChild(rename);
+  const body = parent.querySelector("#segments");
+  if (body && labels.size) {
+    const transcript = body.parentElement;
+    const pages = transcript.querySelector(".transcript-pages");
+    if (pages) pages.remove();
+    mountSavedTranscript(transcript, body, detail.segments, detail.meeting.started_at_ms, labels);
+  }
 }
 
 // Recorded engine history is independent of the next recording's settings.
@@ -602,12 +770,12 @@ function say(message) {
 // (#64) — capture keeps the legs on separate devices precisely so this is
 // free, and the styling in app.css is where it becomes visible. The words
 // live in a `.words` span because `.segment` is a three-column grid: a bare
-// text node lands in the 3.5rem time column, which is how the live view
+// text node lands in the time column, which is how the live view
 // shipped rendering two characters per line (#65).
-function segmentRow(channel, startMs, speaker, words, lastSpeaker) {
+function segmentRow(channel, stamp, speaker, words, lastSpeaker) {
   const line = document.createElement("p");
   line.className = "segment " + (channel || "");
-  line.appendChild(text("span", startMs === null ? "…" : offset(startMs), "at"));
+  line.appendChild(text("span", stamp, "at"));
   // Only when it changes. Repeating "S0" on ten consecutive lines is noise
   // that makes the actual turn-taking harder to see, not easier.
   if (speaker && speaker !== lastSpeaker) {
@@ -620,7 +788,7 @@ function segmentRow(channel, startMs, speaker, words, lastSpeaker) {
 // Page saved history rather than attaching a whole meeting to the layout tree.
 // The complete immutable detail still backs copy/export; each page uses the
 // same first-speech origin. Stable controls preserve keyboard focus on changes.
-function mountSavedTranscript(section, body, segments) {
+function mountSavedTranscript(section, body, segments, captureStart, labels = new Map()) {
   const ordered = orderedSegments(segments), origin = ordered[0]?.start_ms ?? 0;
   const pageSize = 200, pages = Math.ceil(ordered.length / pageSize);
   let page = 0, controls, field, previous, next, range;
@@ -630,8 +798,10 @@ function mountSavedTranscript(section, body, segments) {
     const start = page * pageSize, end = Math.min(start + pageSize, ordered.length);
     for (let index = start; index < end; index++) {
       const seg = ordered[index];
-      body.appendChild(segmentRow(seg.channel, seg.start_ms - origin, seg.speaker, seg.text, lastSpeaker));
-      lastSpeaker = seg.speaker || lastSpeaker;
+      const stamp = transcriptTimestamp(seg.start_ms - origin, captureStart, seg.start_ms);
+      const speaker = seg.channel === "mic" ? "You" : labels.get(seg.speaker) || seg.speaker;
+      body.appendChild(segmentRow(seg.channel, stamp, speaker, seg.text, lastSpeaker));
+      lastSpeaker = speaker || lastSpeaker;
     }
     if (controls) {
       field.value = String(page + 1);
@@ -642,7 +812,7 @@ function mountSavedTranscript(section, body, segments) {
       previous.disabled = page === 0;
       next.disabled = page === pages - 1;
       range.textContent = "Lines " + (start + 1) + "–" + end + " of " + ordered.length
-        + " · " + offset(ordered[start].start_ms - origin) + "–" + offset(ordered[end - 1].start_ms - origin);
+        + " · " + hms(ordered[start].start_ms - origin) + "–" + hms(ordered[end - 1].start_ms - origin);
     }
   };
   const select = requested => {
@@ -820,6 +990,11 @@ function handleStreamFrame(frame) {
   if (frame.kind === "resync") {
     recoverLiveHistory();
     refreshLibrary();
+  } else if (frame.kind === "capture_discarded") {
+    if (discardLiveCapture(frame.session_id)) {
+      say("Recording stopped and deleted.");
+      pollRecording();
+    }
   } else if (frame.kind === "meeting_ready") {
     if (frame.reason === "persisted" && frame.session_id && typeof FOTWNotes !== "undefined") {
       FOTWNotes.finishSession(frame.session_id, frame.meeting_id);
@@ -874,6 +1049,7 @@ function speechOrigin(segments) {
   return orderedSegments(segments)[0]?.start_ms ?? null;
 }
 let liveSessionId = null;
+let liveCaptureStart = null;
 let liveFinals = new Map();
 let livePartials = new Map();
 // Per channel: the end of the latest final or clearing event. A live caption
@@ -885,6 +1061,7 @@ let liveSavedMeetingId = null;
 function selectLiveSession(id) {
   if (!id || id === liveSessionId) return;
   liveSessionId = id;
+  liveCaptureStart = null;
   liveFinals = new Map();
   livePartials = new Map();
   liveCovered = new Map();
@@ -991,10 +1168,11 @@ function renderLiveTranscript(forceFollow = false) {
   for (const {key, d, partial} of visible) {
     const at = origin !== null && d.start_ms >= origin ? d.start_ms - origin : null;
     const speaker = partial && d.channel === "mic" ? "me" : d.speaker;
-    const signature = JSON.stringify([d.channel, at, speaker, d.text, partial]);
+    const signature = JSON.stringify([d.channel, at, liveCaptureStart, d.start_ms, speaker, d.text, partial]);
     let cached = previous.get(key);
     if (!cached || cached.signature !== signature) {
-      const row = segmentRow(d.channel, at, speaker, d.text, null);
+      const stamp = transcriptTimestamp(at, liveCaptureStart, d.start_ms);
+      const row = segmentRow(d.channel, stamp, speaker, d.text, null);
       if (partial) row.classList.add("pending");
       if (cached) cached.row.replaceWith(row);
       cached = {signature, row};
@@ -1049,6 +1227,7 @@ let recordingSince = null;
 let autoStopAt = null;
 let clockTimer = null;
 let finishingTimer = null;
+let recordingLeaveWarning = false;
 // How long the last meeting ran. Kept after the state falls back to idle: the
 // clock used to go from ticking to gone, so the one number a user wants at the
 // end — how long that was — was the one they never saw.
@@ -1133,6 +1312,23 @@ function showRecordingControls(visible) {
   }
 }
 
+function captureMayContinue() {
+  return recState === "preparing" || recState === "starting" || recState === "recording";
+}
+
+function warnBeforeLeavingRecording(event) {
+  event.preventDefault();
+  event.returnValue = true;
+}
+
+function syncRecordingLeaveWarning() {
+  const warn = captureMayContinue() || (recState === "idle" && captureStartPending);
+  if (warn === recordingLeaveWarning) return;
+  recordingLeaveWarning = warn;
+  if (warn) window.addEventListener("beforeunload", warnBeforeLeavingRecording);
+  else window.removeEventListener("beforeunload", warnBeforeLeavingRecording);
+}
+
 // The one place the button's label and enabled state are decided, so the
 // consent handler cannot contradict the poll.
 //
@@ -1140,7 +1336,12 @@ function showRecordingControls(visible) {
 // other two are what #77 got wrong — a box ticked *during* finishing used to
 // re-enable a button with nothing to do, and Stop must never be gated on the
 // box, because a user who cannot stop a recording is the worse failure.
+let objectionPending = false;
+let objectedSession = null;
 function paintRecordButton() {
+  syncRecordingLeaveWarning();
+  el.objection.hidden = recState !== "recording" || !liveSessionId;
+  el.objection.disabled = captureStopPending;
   if (captureStopPending) { el.record.disabled = true; return; }
   el.record.textContent = recState === "starting" ? (preparationCancelRequested ? "Stopping…" : "Stop")
     : recState === "preparing" ? (preparationCancelRequested ? "Cancelling…" : "Cancel")
@@ -1157,7 +1358,13 @@ let autoOpenedSession = null;
 
 function renderRecording(body) {
   noteClock?.update(body);
-  if (body.session_id) selectLiveSession(body.session_id);
+  if (body.session_id && body.session_id !== objectedSession) {
+    selectLiveSession(body.session_id);
+    if (Number.isFinite(body.started_at_ms) && liveCaptureStart !== body.started_at_ms) {
+      liveCaptureStart = body.started_at_ms;
+      renderLiveTranscript();
+    }
+  }
   const was = recState;
   // Anything the daemon does not name is treated as idle. An unrecognised
   // word must never be the one that leaves a clock running.
@@ -1222,11 +1429,12 @@ function renderRecording(body) {
   // The tick box is the control CON-01 asks for, so it is only meaningful
   // before a recording exists.
   el.consentLabel.hidden = recState !== "idle";
+  if (recState !== "idle") el.consent.checked = false;
   paintRecordButton();
 
   // finishing → idle is the moment the meeting reached the library, and the
   // moment to say so.
-  if (was === "finishing" && recState === "idle") {
+  if (was === "finishing" && recState === "idle" && !objectionPending && (!objectedSession || liveSessionId !== null)) {
     say(lastFinalMs === null ? "Saved to your library." : "Saved — " + formatElapsed(lastFinalMs) + ".");
   }
   // Belt and braces for #78. The `meeting_ready` frame is what normally
@@ -1364,7 +1572,7 @@ function renderCaptureHealth(body) {
     quiet: "Silence detected",
     recovering: "Recovering audio",
     exhausted: "Automatic recovery stopped",
-    cleanup_blocked: "Audio cleanup incomplete; reopen FlyOnTheWall",
+    cleanup_blocked: "Audio cleanup incomplete; reopen Murmur",
     stopped: "Stopped",
     unavailable: "Unavailable",
   };
@@ -1581,9 +1789,48 @@ function liveIsShowing() {
   return document.getElementById("live-pane") !== null;
 }
 
+function discardLiveCapture(id) {
+  objectedSession = id;
+  if (typeof FOTWNotes !== "undefined") FOTWNotes.discardSession(id);
+  if (liveSessionId !== id) return false;
+  liveSessionId = null;
+  liveSegments = [];
+  liveFinals.clear();
+  livePartials.clear();
+  liveCovered.clear();
+  if (liveIsShowing()) clearDetail();
+  paintLiveNavigation();
+  return true;
+}
+
+async function onObjection() {
+  const id = liveSessionId;
+  if (!id || recState !== "recording" || captureStopPending) return;
+  const action = ++recordingAction;
+  captureStopPending = true;
+  objectionPending = true;
+  paintRecordButton();
+  try {
+    const body = await api("/api/recording/object?session_id=" + encodeURIComponent(id), {method: "POST"});
+    if (!body.error) discardLiveCapture(id);
+    if (action === recordingAction) renderRecording(body);
+    say(body.error || "Recording stopped and deleted.");
+  } catch {
+    say("Could not confirm deletion. Check the recording status.");
+    pollRecording();
+  } finally {
+    objectionPending = false;
+    captureStopPending = false;
+    paintRecordButton();
+  }
+}
+
 async function onRecord() {
   if (recState === "finishing" || captureStopPending || ((recState === "preparing" || recState === "starting") && preparationCancelRequested)) return;
-  const stopping = recState === "recording" || recState === "preparing" || recState === "starting";
+  const stopping = captureMayContinue();
+  if (!stopping && !el.consent.checked) return;
+  if (!stopping) el.consent.checked = false;
+  const unconfirmedStop = "Could not confirm Stop. Audio may still be recording.";
   const path = stopping ? "/api/recording/stop" : "/api/recording/start?ack=all-party";
   const action = ++recordingAction;
   el.record.disabled = true;
@@ -1604,12 +1851,16 @@ async function onRecord() {
     // A delayed Start answer must never undo Cancel or restore its clock.
     if (action !== recordingAction) return;
     renderRecording(body);
-    if (body.error === "consent_required") {
+    if (stopping && captureMayContinue() && !preparationCancelRequested) {
+      say(unconfirmedStop + (body.error ? " The recorder said: " + body.error : ""));
+    } else if (body.error === "consent_required") {
       say("Tick the box first: everyone on the call has to have consented.");
+    } else if (body.error && revealRetentionIfNeeded(body.error)) {
+      say("Set Meeting retention in Settings (opened below), save, then press Start again.");
     } else if (body.error) {
       say("The recorder said: " + body.error);
     } else if (body.state === "recording") {
-      say("Recording. Tell the other participants.");
+      say("Recording.");
       showLive();
     } else if (body.state === "starting") {
       say(body.preparation_cancel_requested ? "Stopping capture. Any buffered audio is being saved." : "Starting capture. Audio may already be buffered; Stop to end it.");
@@ -1625,7 +1876,7 @@ async function onRecord() {
     if (action !== recordingAction) return;
     noteClock?.retry();
     pollRecording();
-    say("Could not reach the recorder.");
+    say(stopping && captureMayContinue() ? unconfirmedStop : "Could not reach the recorder.");
     paintRecordButton();
   } finally {
     if (action === recordingAction) {
@@ -1633,7 +1884,7 @@ async function onRecord() {
       captureStopPending = false;
       captureStartPending = false;
       paintRecordButton();
-      if (stopped && (recState === "recording" || recState === "preparing" || recState === "starting")) pollRecording();
+      if (stopped && captureMayContinue()) pollRecording();
     }
   }
 }
@@ -1821,6 +2072,58 @@ async function onCaptureSave() {
   }
 }
 
+let retentionSaving = false;
+function renderRetentionSettings(body) {
+  const days = Number.isInteger(body.meeting_days) && body.meeting_days > 0 ? body.meeting_days : null;
+  el.retentionSummary.textContent = days ? "Meeting retention: " + days + " days" : "Meeting retention: not set";
+  el.retentionDays.value = days ? String(days) : "";
+  el.retentionDisclosure.textContent = "How long to keep each new meeting. When it expires, the whole meeting is deleted: transcript, summary, notes, audio and its disclosure record.";
+  el.retentionStatus.textContent = body.error || (days
+    ? "Saved. Applies to meetings recorded from now on."
+    : "Set how many days to keep meetings before you can record.");
+  el.retentionSettings.hidden = false;
+}
+async function loadRetention() {
+  if (!el.retentionSettings || retentionSaving) return;
+  try { renderRetentionSettings(await api("/api/settings/retention")); }
+  catch (e) {
+    el.retentionSettings.hidden = e.status === 404;
+    if (e.status !== 404) {
+      el.retentionSummary.textContent = "Meeting retention: saved choice unavailable";
+      el.retentionStatus.textContent = "Could not load meeting retention. Reload the page to retry.";
+    }
+  }
+}
+async function onRetentionSave() {
+  if (retentionSaving) return;
+  const raw = String(el.retentionDays.value).trim();
+  const days = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(days) || days < 1 || days > 4294967295) {
+    el.retentionStatus.textContent = "Enter a whole number of days, 1 or more.";
+    return;
+  }
+  retentionSaving = true;
+  el.retentionSave.disabled = true;
+  try {
+    const body = await api("/api/settings/retention", {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({meeting_days:days})});
+    if (body.error) el.retentionStatus.textContent = "Not saved. " + body.error;
+    else renderRetentionSettings(body);
+  } catch (_) {
+    el.retentionStatus.textContent = "Save could not be confirmed. Reload the page to check; your draft is still here.";
+  } finally {
+    retentionSaving = false;
+    el.retentionSave.disabled = false;
+  }
+}
+// A Start refused because no lifetime is set opens the setting that fixes it.
+function revealRetentionIfNeeded(error) {
+  if (typeof error !== "string" || !/Meeting retention|--meeting-days/.test(error)) return false;
+  if (el.settingsPanel) el.settingsPanel.open = true;
+  if (el.retentionSettings) { el.retentionSettings.hidden = false; el.retentionSettings.open = true; }
+  el.retentionDays?.focus?.();
+  return true;
+}
+
 function renderSpeechSettings(body) {
   const settings = body.settings;
   el.speechMode.value = settings?.engine || "";
@@ -1937,8 +2240,12 @@ function summarizeStatusLine(status) {
   if (status.engine === "off") {
     return "Summaries are off. Stored hosted keys are not used.";
   }
+  if (status.engine === "local-installed") {
+    return "Summary: On this Mac. " + status.local_model + " is installed.";
+  }
   if (status.engine === "local-setup-required") {
-    return "Summary destination: On this Mac. Local model setup required; no cloud fallback.";
+    const model = status.local_model ? " Selected model: " + status.local_model + "." : "";
+    return "Summary destination: On this Mac. Local model setup required; no cloud fallback." + model;
   }
   if (status.engine === "none") {
     if (status.configured_binary && !status.binary_resolves) {
@@ -2003,8 +2310,8 @@ async function onSummarizeSave() {
     renderSummarizeForm(body);
     // The open meeting's "no summary" line depends on the engine, so redraw.
     if (currentDetail) renderDetail(currentDetail);
-    if (body.status.engine === "local-setup-required") {
-      say("Saved. On-device summaries: local model setup required; no cloud fallback.");
+    if (body.settings.policy === "off" || body.settings.policy === "local_only") {
+      say(summarizeStatusLine(body.status) + " Hosted requests already sent cannot be recalled.");
     } else if (body.status.engine === "anthropic") {
       say("Saved. Summaries use the hosted Anthropic API.");
     } else if (body.settings.cli_enabled && body.status.binary_resolves) {
@@ -2068,10 +2375,6 @@ async function onSummarizeSave() {
 const COPY_REFUSED =
   "Could not copy — the browser refused the clipboard. Click this page, then press the button again.";
 
-// `[00:12:34]`, the shape `fotwd export --format txt` writes, rather than the
-// pane's `m:ss`. That column is for scanning a transcript beside its audio; a
-// line pasted into a document is read on its own, hours later, among other
-// people's text.
 function hms(ms) {
   const total = Math.max(0, Math.floor((ms || 0) / 1000));
   const pad = (n) => String(n).padStart(2, "0");
@@ -2145,12 +2448,12 @@ function serialize(root) {
 
 // Fills `root` with one paragraph per utterance and returns the matching plain
 // text, so both flavors come out of one loop and cannot drift apart.
-function transcriptBody(root, segments, origin = speechOrigin(segments)) {
+function transcriptBody(root, segments, captureStart, origin = speechOrigin(segments)) {
   root.appendChild(text("p", "Time since first speech"));
   let plain = "Time since first speech\n\n";
   for (const seg of orderedSegments(segments)) {
     const head =
-      "[" + hms(seg.start_ms - origin) + "] " + speakerFor(seg.speaker, seg.channel) + ":";
+      "[" + transcriptTimestamp(seg.start_ms - origin, captureStart, seg.start_ms) + "] " + speakerFor(seg.speaker, seg.channel) + ":";
     // One line in, one line out. Providers emit newlines inside a segment: in
     // the plain flavor a stray one hides the next timestamp, and in the rich one
     // it collapses to a space anyway. `transcript_lines` flattens for the same
@@ -2194,7 +2497,7 @@ function summaryPayload(detail) {
 function storedTranscriptPayload(detail) {
   const title = detail.meeting.title || "Untitled meeting";
   const root = copyDoc(title, detail.meeting.started_at_ms);
-  const plain = transcriptBody(root, detail.segments);
+  const plain = transcriptBody(root, detail.segments, detail.meeting.started_at_ms);
   return {
     text: plainHead(title, when(detail.meeting.started_at_ms)) + plain,
     html: serialize(root),
@@ -2211,7 +2514,7 @@ function storedTranscriptPayload(detail) {
 function livePayload() {
   const root = document.createElement("div");
   if (liveHistoryMissing) root.appendChild(text("p", "Some live history is unavailable; this copy may be incomplete."));
-  const plain = transcriptBody(root, liveSegments, liveOrigin());
+  const plain = transcriptBody(root, liveSegments, liveCaptureStart, liveOrigin());
   return {
     text: (liveHistoryMissing ? "Some live history is unavailable; this copy may be incomplete.\n\n" : "") + plain,
     html: serialize(root),
@@ -2298,7 +2601,91 @@ function actionsRow(detail) {
       copyButton("Copy transcript", () => storedTranscriptPayload(detail)),
     );
   }
+  if (typeof FOTWShare !== "undefined") {
+    const email = document.createElement("button");
+    email.type = "button";
+    email.className = "copy";
+    email.textContent = "Email this meeting";
+    email.addEventListener("click", () => {
+      const open = el.detail.querySelector(".share-composer");
+      if (open) {
+        open.querySelector("input")?.focus();
+        return;
+      }
+      const host = document.createElement("div");
+      row.after(host);
+      FOTWShare.compose(detail.meeting.id, host, api, () => {
+        host.remove();
+        refreshLibrary(detail.meeting.id);
+      });
+    });
+    row.appendChild(email);
+  }
+  row.appendChild(talkButton(detail.meeting.id, "claude", "Talk in Claude"));
+  row.appendChild(talkButton(detail.meeting.id, "codex", "Talk in Codex"));
   return row.firstChild ? row : null;
+}
+
+// ------------------------------------------------------- Talk (#372 D12)
+
+// What each failure code means to the person who clicked. Codes only reach
+// here; the daemon never sends paths or osascript output (#372 D10).
+const TALK_MESSAGES = {
+  bad_request: "That meeting can't be opened in a session.",
+  not_found: "That meeting no longer exists.",
+  not_bundled: "Talk works only from the installed Murmur app.",
+  unsupported_path: "Talk can't run from a folder whose path has quotes or backslashes in it.",
+  automation_denied: "Allow Murmur to control Terminal in System Settings → Privacy & Security → Automation, then try again.",
+  launch_failed: "Couldn't open Terminal for the session.",
+};
+
+// The provider each CLI sends the meeting to, and the summary policies that
+// already send meetings there (#372 R-B2).
+const TALK_PROVIDER = {
+  claude: { name: "Anthropic" },
+  codex: { name: "OpenAI" },
+};
+
+async function talkAllowed(client) {
+  const provider = TALK_PROVIDER[client];
+  let settings = null;
+  try {
+    settings = await api("/api/settings/summarize");
+  } catch (_) {
+    // Unknown settings: ask, rather than assume it already goes there.
+  }
+  if (typeof FOTWShare !== "undefined" && FOTWShare.talkUsesProvider(settings, client)) return true;
+  return window.confirm(
+    "This sends the meeting to " + provider.name +
+    " through the " + (client === "claude" ? "Claude Code" : "Codex") +
+    " session, whatever your Summaries setting says. Continue?",
+  );
+}
+
+function talkButton(meetingId, client, label) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "copy talk";
+  button.textContent = label;
+  button.title = "Opens Terminal";
+  button.addEventListener("click", async () => {
+    if (!(await talkAllowed(client))) return;
+    try {
+      await api("/api/meetings/" + encodeURIComponent(meetingId) + "/talk", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client }),
+      });
+      say("Opened Terminal. The session loads this meeting first.");
+    } catch (e) {
+      if (e.status === 404 && !e.code) {
+        say("This build has no Talk.");
+      } else {
+        say(TALK_MESSAGES[e.code] || "Couldn't open the session.");
+      }
+    }
+  });
+  return button;
 }
 
 // ------------------------------------------------------------------ start
@@ -2306,11 +2693,12 @@ function actionsRow(detail) {
 async function main() {
   await redeemHandoff();
   if (!token()) {
-    say("This tab is not authorised. Click the FlyOnTheWall app icon to open a fresh one.");
+    say("This tab is not authorised. Click the Murmur app icon to open a fresh one.");
     return;
   }
   el.search.addEventListener("input", onSearch);
   el.record.addEventListener("click", onRecord);
+  el.objection.addEventListener("click", onObjection);
   el.returnLive.addEventListener("click", showLive);
   el.noteDrafts?.addEventListener("click", showNoteDrafts);
   // Re-evaluates the disabled state; the box gates Start and nothing else.
@@ -2331,6 +2719,7 @@ async function main() {
   el.captureBrave?.addEventListener("change", onCaptureChange);
   el.captureSave?.addEventListener("click", onCaptureSave);
   el.captureReload?.addEventListener("click", loadCapture);
+  el.retentionSave?.addEventListener("click", onRetentionSave);
   el.speechReload?.addEventListener("click", loadSpeech);
   el.speechMode?.addEventListener("change", paintSpeechPolicy);
   el.sumSave.addEventListener("click", onSummarizeSave);
@@ -2342,6 +2731,7 @@ async function main() {
     if (el.ghSettings.open) loadGithubRepos();
   });
   await loadCapture();
+  await loadRetention();
   await loadSpeech();
   const modelSetup = document.getElementById("model-setup-mount");
   if (modelSetup && typeof FOTWCleanup !== "undefined") FOTWCleanup.settings(modelSetup.parentNode, api);

@@ -41,10 +41,13 @@ struct Inner {
     speech: OnceLock<Arc<dyn crate::speech::SpeechControl>>,
     calendar: OnceLock<Arc<dyn crate::calendar::CalendarControl>>,
     capture: OnceLock<Arc<dyn crate::capture::CaptureControl>>,
+    retention: OnceLock<Arc<dyn crate::retention::RetentionControl>>,
     speech_recovery: OnceLock<Arc<dyn crate::speech_recovery::SpeechRecoveryControl>>,
     documents: OnceLock<Arc<dyn crate::documents::DocumentControl>>,
     cleanup: OnceLock<Arc<dyn crate::cleanup::CleanupControl>>,
     release: OnceLock<Arc<dyn crate::release::ReleaseControl>>,
+    talk: OnceLock<Arc<dyn crate::talk::TalkControl>>,
+    share: OnceLock<Arc<dyn crate::share::ShareControl>>,
 }
 
 impl std::fmt::Debug for dyn RecorderControl {
@@ -107,6 +110,24 @@ impl AppState {
     ) -> Option<Arc<dyn crate::speech_recovery::SpeechRecoveryControl>> {
         self.inner.speech_recovery.get().cloned()
     }
+    /// Attach Share by email (#372) before serving requests.
+    pub fn set_share(&self, control: Arc<dyn crate::share::ShareControl>) {
+        let _ = self.inner.share.set(control);
+    }
+    /// Share by email, absent on read-only servers.
+    pub fn share(&self) -> Option<Arc<dyn crate::share::ShareControl>> {
+        self.inner.share.get().cloned()
+    }
+
+    /// Attach the Talk launcher (#372) before serving requests.
+    pub fn set_talk(&self, control: Arc<dyn crate::talk::TalkControl>) {
+        let _ = self.inner.talk.set(control);
+    }
+    /// The Talk launcher, absent on read-only servers.
+    pub fn talk(&self) -> Option<Arc<dyn crate::talk::TalkControl>> {
+        self.inner.talk.get().cloned()
+    }
+
     /// Install saved application-exclusion preferences before serving requests.
     pub fn set_capture(&self, control: Arc<dyn crate::capture::CaptureControl>) {
         let _ = self.inner.capture.set(control);
@@ -114,6 +135,15 @@ impl AppState {
     /// Snapshot the exclusion-settings control.
     pub fn capture(&self) -> Option<Arc<dyn crate::capture::CaptureControl>> {
         self.inner.capture.get().cloned()
+    }
+
+    /// Install the meeting-lifetime setting before serving requests.
+    pub fn set_retention(&self, control: Arc<dyn crate::retention::RetentionControl>) {
+        let _ = self.inner.retention.set(control);
+    }
+    /// Snapshot the meeting-lifetime control.
+    pub fn retention(&self) -> Option<Arc<dyn crate::retention::RetentionControl>> {
+        self.inner.retention.get().cloned()
     }
 
     /// Attach transcription settings before serving requests.
@@ -230,9 +260,12 @@ impl AppState {
                 speech: OnceLock::new(),
                 calendar: OnceLock::new(),
                 capture: OnceLock::new(),
+                retention: OnceLock::new(),
                 speech_recovery: OnceLock::new(),
                 cleanup: OnceLock::new(),
                 release: OnceLock::new(),
+                talk: OnceLock::new(),
+                share: OnceLock::new(),
                 tickets: TokenTable::new(WS_TICKET_TTL),
                 handoff: TokenTable::new(HANDOFF_TTL),
                 hub: Arc::new(DeltaHub::new()),

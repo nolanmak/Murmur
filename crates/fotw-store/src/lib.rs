@@ -36,6 +36,7 @@
 mod archive;
 mod db;
 mod delete;
+mod disclosure;
 mod documents;
 mod error;
 pub mod export;
@@ -50,11 +51,12 @@ mod repo;
 mod search;
 mod session_notes;
 mod setting_version;
+mod shares;
 mod speech;
 
 pub use crate::archive::{
-    ArchiveOptions, ArchiveReport, Conflict, ImportReport, LIBRARY_SCHEMA, LibraryManifest,
-    PLAINTEXT_WARNING, Progress, Projection, archived_tables,
+    ArchiveOptions, ArchiveReport, Conflict, ImportReport, LEGACY_SWEEP_KEY, LIBRARY_SCHEMA,
+    LibraryManifest, PLAINTEXT_WARNING, Progress, Projection, archived_tables,
 };
 pub use crate::db::Db;
 pub use crate::delete::DeleteOutcome;
@@ -62,7 +64,7 @@ pub use crate::error::{Result, StoreError};
 pub use crate::export::{Blob, Clipboard, MEETING_SCHEMA, MeetingDoc};
 pub use crate::ids::{new_id, now_ms};
 pub use crate::key::DbKey;
-pub use crate::media::{AudioFile, AudioRow, NewRecording};
+pub use crate::media::{AudioFile, AudioRow, CAPTURE_REVIEW_PREFIX, NewRecording};
 pub use crate::migrations::{LATEST_SCHEMA_VERSION, OwnershipRepair};
 pub use crate::models::{
     Meeting, NewMeeting, NewSegment, NewSummary, NoteAnchor, StoredSegment, Summary,
@@ -71,10 +73,11 @@ pub use crate::notes::{MAX_NOTE_BYTES, NoteDocument};
 pub use crate::post_pass::{
     CANCELLED as POST_PASS_CANCELLED, POST_PASS_WAIT_MS, PostPassJob, PostPassState,
 };
-pub use crate::repo::{EnrichPass, MeetingRepo};
+pub use crate::repo::{AGENT_SESSION_PROVIDER, EnrichPass, MeetingRepo};
 pub use crate::search::{FTS_TABLES, SearchHit, SearchQuery, SearchSource, SearchWeights};
 
 pub use crate::session_notes::{SessionNoteDocument, SessionNoteDraftSummary};
 pub use crate::setting_version::SettingVersion;
+pub use crate::shares::{NewShare, ShareBegin, ShareIncluded, ShareOutcome, ShareRow, ShareState};
 
 pub use crate::speech::{SpeechCommit, SpeechEpoch, SpeechProvenance, SpeechSegment, SpeechSource};

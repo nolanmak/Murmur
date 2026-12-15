@@ -1,16 +1,18 @@
-# FlyOnTheWall
+# Murmur
 
-An open-source, local-first meeting recorder for macOS. It captures system audio and your microphone as two separate streams with **no bot joining the call**, transcribes them live through **Deepgram with your own API key** or **on your Mac with whisper.cpp**, and turns each finished meeting into a title, a summary that cites the transcript, and action items whose evidence is checked, using a summary engine you choose. The meeting library is a SQLCipher-encrypted database on your own disk. **The recorded audio beside it is not encrypted yet** — see [Privacy](#privacy).
+Formerly FlyOnTheWall. The app's identity (bundle identifier, keychain service, data folder) is unchanged, so an existing library and its permissions carry over; see the [release note](docs/RENAME_TO_MURMUR.md).
 
-> **Status: pre-release.** macOS only (14.4 or later), built from source. There are no signed or prebuilt releases. Capture, live Deepgram transcription, the encrypted library, summaries, exports and the web dashboard are implemented and wired together; the largest gaps are listed under [Known gaps](#known-gaps). **[docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)** is the 2026-08 design record, not a description of the current code; work is tracked in [issues](https://github.com/nolanmak/FlyOnTheWall/issues).
+An open-source, local-first meeting recorder for macOS, with hold-Control voice dictation built in ([dictation](crates/murmur/README.md), off until you turn it on). It captures system audio and your microphone as two separate streams with **no bot joining the call**, transcribes them live through **Deepgram with your own API key** or **on your Mac with whisper.cpp**, and turns each finished meeting into a title, a summary that cites the transcript, and action items whose evidence is checked, using a summary engine you choose. The meeting library is a SQLCipher-encrypted database on your own disk. **The recorded audio beside it is not encrypted yet** — see [Privacy](#privacy).
+
+> **Status: pre-release.** macOS only (14.4 or later), built from source. There are no signed or prebuilt releases. Capture, live Deepgram transcription, the encrypted library, summaries, exports and the web dashboard are implemented and wired together; the largest gaps are listed under [Known gaps](#known-gaps). **[docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)** is the 2026-08 design record, not a description of the current code; work is tracked in [issues](https://github.com/nolanmak/Murmur/issues).
 
 ### Known gaps
 
-- **Audio is not encrypted at rest** ([#56](https://github.com/nolanmak/FlyOnTheWall/issues/56)). Only the database is.
-- **Two speech-to-text engines: Deepgram, or whisper.cpp on your Mac.** Choose local Whisper, Deepgram, or Deepgram with offline backup in the dashboard’s Transcription panel. Model setup is explicit and checksum-verified ([#33](https://github.com/nolanmak/FlyOnTheWall/issues/33)); Apple’s SpeechAnalyzer is not used. Recovery work remains tracked in [#12](https://github.com/nolanmak/FlyOnTheWall/issues/12). `fotwd key set` already accepts `elevenlabs` and `openai` keys, but nothing uses them yet.
-- **Native controls require signed-app laptop acceptance.** App-bundle serving launches and `fotwd shell` connect the menu bar, consent prompt and nonactivating recording indicator to the same recorder as the dashboard. Owned AppKit controls and device-free regressions pass; actual LaunchServices/TCC, global hotkey/focus, fullscreen and device acceptance remain open in [#58](https://github.com/nolanmak/FlyOnTheWall/issues/58). See [native behavior and evidence](docs/native-connected-shell-progress.md).
-- **Notes are editable during and after recording.** Autosave, explicit retry, revision conflicts and recording-time block anchors are implemented. Acknowledged recording drafts are recoverable from the encrypted library; unacknowledged keystrokes can still be lost in a crash. Physical keyboard/IME and the remaining editor acceptance are tracked in [#122](https://github.com/nolanmak/FlyOnTheWall/issues/122) and [#13](https://github.com/nolanmak/FlyOnTheWall/issues/13); see [notes behavior and limits](docs/notes-editor.md).
-- **Echo cancellation is still being qualified.** The recording runtime has explicit processing hooks, but an acoustic backend has not passed the remaining quality/physical acceptance gates. See [#72](https://github.com/nolanmak/FlyOnTheWall/issues/72) and [processing status](docs/DURABLE_SPEECH.md#explicit-recording-pump-audio-processing).
+- **Audio is not encrypted at rest** ([#56](https://github.com/nolanmak/Murmur/issues/56)). Only the database is.
+- **Two speech-to-text engines: Deepgram, or whisper.cpp on your Mac.** Choose local Whisper, Deepgram, or Deepgram with offline backup in the dashboard’s Transcription panel. Model setup is explicit and checksum-verified ([#33](https://github.com/nolanmak/Murmur/issues/33)); Apple’s SpeechAnalyzer is not used. Recovery work remains tracked in [#12](https://github.com/nolanmak/Murmur/issues/12). `fotwd key set` already accepts `elevenlabs` and `openai` keys, but nothing uses them yet.
+- **Native controls require signed-app laptop acceptance.** App-bundle serving launches and `fotwd shell` connect the menu bar, consent prompt and nonactivating recording indicator to the same recorder as the dashboard. Owned AppKit controls and device-free regressions pass; actual LaunchServices/TCC, global hotkey/focus, fullscreen and device acceptance remain open in [#58](https://github.com/nolanmak/Murmur/issues/58). See [native behavior and evidence](docs/native-connected-shell-progress.md).
+- **Notes are editable during and after recording.** Autosave, explicit retry, revision conflicts and recording-time block anchors are implemented. Acknowledged recording drafts are recoverable from the encrypted library; unacknowledged keystrokes can still be lost in a crash. Physical keyboard/IME and the remaining editor acceptance are tracked in [#122](https://github.com/nolanmak/Murmur/issues/122) and [#13](https://github.com/nolanmak/Murmur/issues/13); see [notes behavior and limits](docs/notes-editor.md).
+- **Echo cancellation is still being qualified.** The recording runtime has explicit processing hooks, but an acoustic backend has not passed the remaining quality/physical acceptance gates. See [#72](https://github.com/nolanmak/Murmur/issues/72) and [processing status](docs/DURABLE_SPEECH.md#explicit-recording-pump-audio-processing).
 - **Windows and Linux** capture backends are empty placeholders (milestone M4).
 
 For an existing installation, see the [upgrade checkpoint](docs/UPGRADE_CHECKPOINT.md)
@@ -28,8 +30,8 @@ for what is available to try, what remains unverified, and how to keep a rollbac
 - **Live transcription.** Both streams are transcribed while you record and the transcript appears in the dashboard as it arrives: by Deepgram with your key, or on this Mac with whisper.cpp after `fotwd stt local`, in which case no audio leaves the machine. With neither, the meeting is still recorded, just not transcribed.
 - **An encrypted, searchable library.** SQLCipher, with full-text search over titles, transcripts, notes and summaries. Its key lives in the macOS keychain, behind a mandatory [Recovery Key](#your-recovery-key).
 - **Summaries.** Each finished meeting gets a title, a summary that cites transcript segments, and action items whose evidence is checked before they are kept. Templates are Markdown files; `fotwd templates install` copies the built-in ones to `~/.flyonthewall/templates` for you to edit.
-- **Exports.** `fotwd export <id>` writes one meeting as Markdown, text or JSON. `fotwd export-all <dest> --yes-plaintext` writes a lossless archive of the whole library that `fotwd import` reads back. `fotwd export-okf <dest>` writes a folder of Markdown an agent can index. All of them are plain text. Markdown and text exports include the primary transcript's recorded engine history on the original recording clock, with explicit unknown history for older transcripts.
-- **An MCP server.** `fotwd mcp` gives a local agent (Claude Desktop, Cursor and others) three read-only tools over the library, on stdio.
+- **Exports.** `fotwd export <id>` writes one meeting as Markdown, text or JSON. `fotwd export-all <dest> --yes-plaintext` writes a lossless archive of the whole library that `fotwd import` reads back. If an export is interrupted or fails, rerun it with `--resume`. Treat the archive as incomplete until export succeeds, even if `library.json` is present. `fotwd export-okf <dest>` writes a folder of Markdown an agent can index. All of them are plain text. Markdown and text exports include the primary transcript's recorded engine history on the original recording clock, with explicit unknown history for older transcripts.
+- **An MCP server.** `fotwd mcp` gives a local agent (Claude Desktop, Cursor and others) three read-only tools over the library, on stdio. Started with `--client claude-code` or `--client codex`, it also offers `save_summary`, which appends a new current summary version (older versions are kept).
 - **GitHub export**, off by default: commits meetings as Markdown to a repository you choose, using your own `gh` login.
 - **Attendee release**, off by default: emails a reviewed copy of a meeting (summary, decisions, action items and a cleaned transcript) to its invitees in domains you allow, through your own `gws` login. A model review of the exact email runs first, and in the default approval mode you approve each one. See [docs/ATTENDEE_RELEASE.md](docs/ATTENDEE_RELEASE.md).
 - **Audio retention.** The daemon deletes a meeting's audio 30 days after its transcript is ready, and the oldest audio first once the total passes 20 GiB. Transcripts are kept. `fotwd retention` shows what a sweep would delete without deleting anything; `--days` and `--budget-gib` change the two limits.
@@ -81,7 +83,7 @@ proposed end-of-call detection policy.
 |---|---|---|
 | `db.sqlite3` | meetings, transcripts, notes, summaries, meeting documents, settings | **yes** — SQLCipher, with the key in the macOS keychain |
 | `sessions/<id>/` | a meeting not yet archived: raw audio (`system.pcm`, `mic.pcm`) and its transcript (`stt.jsonl`) | **no** |
-| `media/<yyyy>/<mm>/<id>/` | archived audio (`system.opus`, `mic.opus`) | **no** ([#56](https://github.com/nolanmak/FlyOnTheWall/issues/56)) |
+| `media/<yyyy>/<mm>/<id>/` | archived audio (`system.opus`, `mic.opus`) | **no** ([#56](https://github.com/nolanmak/Murmur/issues/56)) |
 | `audit.jsonl`, `fotwd.log` | the recording audit trail and the daemon's diagnostics | no |
 | anything `export`, `export-all` or `export-okf` writes | the meetings you exported | no, by design; the commands that write files say so |
 
@@ -89,17 +91,17 @@ Nothing marked no needs a key to read: the transcript text in `sessions/<id>/stt
 
 ### What leaves your machine
 
-There is no FlyOnTheWall server. Data leaves only for services you configure, under your own accounts:
+There is no Murmur server. Data leaves only for services you configure, under your own accounts:
 
 - **Audio, to Deepgram** — only while recording, only when a Deepgram key is configured, and never once you switch to on-device transcription with `fotwd stt local`. Both streams go straight to `api.deepgram.com`, and every request carries `mip_opt_out=true`, Deepgram's opt-out from model training.
-- **Transcripts and notes, to your selected summary engine** — hosted choices are the Anthropic API or the acknowledged `claude`/`codex` CLI. Those CLIs send text to their hosted provider; running the CLI locally does not make inference local. Off and Local-only override stored hosted keys and CLI settings. Local-only currently reports that model setup is required; on-device summary generation is not available yet ([#234](https://github.com/nolanmak/FlyOnTheWall/issues/234)). Titles, notes augmentation and meeting documents obey the same destination. Transcription and GitHub export have separate settings.
+- **Transcripts and notes, to your selected summary engine** — hosted choices are the Anthropic API or the acknowledged `claude`/`codex` CLI. Those CLIs send text to their hosted provider; running the CLI locally does not make inference local. Off and Local-only override stored hosted keys and CLI settings. Local-only currently reports that model setup is required; on-device summary generation is not available yet ([#234](https://github.com/nolanmak/Murmur/issues/234)). Titles, notes augmentation and meeting documents obey the same destination. Transcription and GitHub export have separate settings.
 - **Transcripts, to GitHub** — only if you turn GitHub export on; it is off by default. It uses your `gh` login to commit each meeting's full transcript and notes, its summary and its saved document brief as Markdown to the repository you choose. In auto mode the daemon syncs each meeting once it has finished and been summarised, and syncs it again when its summary or saved brief changes; every meeting shows its own sync state in the dashboard, and a meeting whose push failed is retried on a bounded schedule without being asked. Meetings recorded before auto was switched on are left alone unless you also turn on *sync every meeting in the library*. A meeting no automatic pass covers — any meeting while the mode is manual, and anything from before the cutoff — says so and offers *Sync now*, which is the only way one of those reaches the repository. It refuses any repository GitHub does not confirm is private, unless the export settings store your acknowledgement that it may be public; see [GitHub sync](docs/SHARING_DOCUMENTS.md#github-sync).
 - **Meeting notes, to invitees by email.** This happens only if you turn attendee release on; it is off by default. It uses your `gws` login to email a reviewed summary and cleaned transcript of each meeting recorded after you turned it on, sent only to that meeting's invitees in your allowed domains. Nothing goes out until a model review has run and, in approval mode, you have approved it. See [attendee release](docs/ATTENDEE_RELEASE.md).
 - **Library contents, to an agent** — only if you point an agent at `fotwd mcp`. The reading is local; what that agent then sends to its own model is up to the agent.
 
 ## Install
 
-There are no prebuilt or signed releases yet. The only way to run FlyOnTheWall is to build it from source on a Mac and sign it with a local development identity, as below.
+There are no prebuilt or signed releases yet. The only way to run Murmur is to build it from source on a Mac and sign it with a local development identity, as below.
 
 ### Prerequisites
 
@@ -108,39 +110,44 @@ There are no prebuilt or signed releases yet. The only way to run FlyOnTheWall i
 - [rustup](https://rustup.rs). The toolchain version is pinned by `rust-toolchain.toml`.
 - [just](https://github.com/casey/just), for example `brew install just`.
 - cmake, for example `brew install cmake`.
-- Node 18 or newer, only for the dashboard's UI tests (`just test`, `just ci`).
+- Node 18 or newer for the dashboard UI tests.
+- Python 3.9 or later for the speech-evaluation tests.
+- Swift 6.0 or later for the macOS model-free speech protocol and helper checks.
 - Optional: [cargo-deny](https://github.com/EmbarkStudios/cargo-deny), to run CI's license, ban and source checks locally with `cargo deny check licenses bans sources`.
 
 ### Build and check
 
 ```sh
-git clone https://github.com/nolanmak/FlyOnTheWall.git
-cd FlyOnTheWall
+git clone https://github.com/nolanmak/Murmur.git
+cd Murmur
 rustup toolchain install 1.95.0   # the version pinned in rust-toolchain.toml
-just ci                           # fmt, clippy, tests, cargo-deny and the platform-seam checks
+just ci                           # core checks for your platform and the standalone lockfile
 ```
+
+See [Building and testing](CONTRIBUTING.md#building-and-testing) for the local recipes and additional hosted checks.
+For the optional bundled WebRTC comparison, see [native AEC build prerequisites](tools/aec-eval/README.md#optional-native-webrtc-comparison).
 
 ## First run
 
 ```sh
 just dev-sign   # once: a persisted self-signed identity, stable across rebuilds
-just run        # build, sign and launch FlyOnTheWall.app
+just run        # build, sign and launch Murmur.app
 ```
 
-`just dev-sign` builds `packaging/build/FlyOnTheWall.app` and signs it with a self-signed code-signing identity. The first time, it creates that identity in its own keychain under `~/.fotw-dev-cert`, trusts it for code signing and adds that keychain to your keychain search list. `just dev-unsign` undoes what it changed.
+`just dev-sign` builds `packaging/build/Murmur.app` and signs it with a self-signed code-signing identity. The first time, it creates that identity in its own keychain under `~/.fotw-dev-cert`, trusts it for code signing and adds that keychain to your keychain search list. `just dev-unsign` undoes what it changed.
 
 The first `just run` on a machine with no meeting library shows your **Recovery Key** in the terminal and asks you to type two of its groups back, before the app opens (see [Your Recovery Key](#your-recovery-key)). No library is created until you do. `just run` then launches the app through LaunchServices with `open -a … --args serve`, and the dashboard opens in your default browser at `http://127.0.0.1:8737`.
 
-The browser is opened with a one-time link that expires after 30 seconds. To get back to the dashboard later, launch the app again, for example with `open packaging/build/FlyOnTheWall.app`; a running app opens a new authorized tab rather than starting a second daemon. macOS asks for microphone and system-audio permission the first time you press **Start**.
+The browser is opened with a one-time link that expires after 30 seconds. To get back to the dashboard later, launch the app again, for example with `open packaging/build/Murmur.app`; a running app opens a new authorized tab rather than starting a second daemon. macOS asks for microphone and system-audio permission the first time you press **Start**.
 
-**Record through the app, never from a shell.** macOS attributes the capture grant to the *responsible process*, so a `fotwd` started from a terminal records under Ghostty/iTerm/Terminal's identity, not FlyOnTheWall's — and an unsigned binary can silently inherit the terminal's existing grant and appear to work while producing nothing for your users. See [CONTRIBUTING.md](CONTRIBUTING.md).
+**Record through the app, never from a shell.** macOS attributes the capture grant to the *responsible process*, so a `fotwd` started from a terminal records under Ghostty/iTerm/Terminal's identity, not Murmur's — and an unsigned binary can silently inherit the terminal's existing grant and appear to work while producing nothing for your users. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Running `fotwd` commands
 
 Configuration, recovery and export commands do not capture audio, so they are fine to run from a terminal (`fotwd record` is the exception). Use the signed binary inside the bundle, so the keychain sees the same code identity as the app. From the repository root:
 
 ```sh
-alias fotwd="$PWD/packaging/build/FlyOnTheWall.app/Contents/MacOS/fotwd"
+alias fotwd="$PWD/packaging/build/Murmur.app/Contents/MacOS/fotwd"
 ```
 
 ### Add a Deepgram key
@@ -219,11 +226,13 @@ Run a hosted engine command without the acknowledgement flag first to see its di
 
 Editing a meeting’s transcript, notes or title while generation is running prevents the older response from being saved. Retry generation to use the updated meeting.
 
+Use `fotwd summarize <meeting-id>` to retry summary generation only. To upgrade eligible legacy titles, preview them with `fotwd retitle-legacy` and apply with `fotwd retitle-legacy --apply`.
+
 Changing destination fences queued jobs and future calls from an active job, cancels waiting for a response, and prevents old results from being published. A request already dispatched to a hosted service cannot be recalled. Off and Local-only do not inspect hosted keys. Local-only does not silently provision a model or fall back to cloud; it is a privacy gate pending the runtime/setup work, not a working local summary engine yet. For fully private meeting processing, transcription and export destinations must also be configured appropriately.
 
 ## Your Recovery Key
 
-The meeting library is SQLCipher-encrypted with a 32-byte key that lives in the OS keychain. On first run FlyOnTheWall shows you a **Recovery Key** — `fotw1-` followed by eight groups of four — and will not create the library until you have typed two of those groups back and then the phrase `i have written it down`. It is not a formality:
+The meeting library is SQLCipher-encrypted with a 32-byte key that lives in the OS keychain. On first run Murmur shows you a **Recovery Key** — `fotw1-` followed by eight groups of four — and will not create the library until you have typed two of those groups back and then the phrase `i have written it down`. It is not a formality:
 
 **If the keychain entry is lost and you do not have that string, nobody can open your library. Not you, not us.** A wiped machine, a restore onto new hardware, or a keychain that no longer recognises the app all produce that state.
 
@@ -271,7 +280,7 @@ A backup of this folder contains your meeting audio in the clear, and retention 
 
 ## Stack
 
-Pure Rust, plus whisper.cpp, which is compiled from source for on-device transcription. A daemon (`fotwd`) owns capture, STT and storage, serves the dashboard on `127.0.0.1` to your own browser, and is also the command line for everything the dashboard does not cover. A separate `fotw` binary has two capture diagnostics, `doctor` and `record`. A thin AppKit shell in Rust (`fotw-shell`) supplies the menu-bar item, consent prompt and recording indicator through the app-bundle serving doorway or `fotwd shell`. The native and dashboard controls share one recorder and canonical-library owner; the remaining physical acceptance is tracked in [#58](https://github.com/nolanmak/FlyOnTheWall/issues/58). It all runs from one `.app` bundle, because the capture grant belongs to a signed bundle — a macOS TCC requirement, not a UI framework choice. The release path (`just release-sign`, `just notarize`) exists, but no signed build has been published. No Tauri, no Electron, no Swift, no Xcode.
+Pure Rust, plus whisper.cpp, which is compiled from source for on-device transcription. A daemon (`fotwd`) owns capture, STT and storage, serves the dashboard on `127.0.0.1` to your own browser, and is also the command line for everything the dashboard does not cover. A separate `fotw` binary has two capture diagnostics, `doctor` and `record`. A thin AppKit shell in Rust (`fotw-shell`) supplies the menu-bar item, consent prompt and recording indicator through the app-bundle serving doorway or `fotwd shell`. The native and dashboard controls share one recorder and canonical-library owner; the remaining physical acceptance is tracked in [#58](https://github.com/nolanmak/Murmur/issues/58). It all runs from one `.app` bundle, because the capture grant belongs to a signed bundle — a macOS TCC requirement, not a UI framework choice. The release path (`just release-sign`, `just notarize`) exists, but no signed build has been published. No Tauri, no Electron, no Swift, no Xcode.
 
 ## Scope
 
@@ -279,8 +288,6 @@ macOS 14.4+ first (Core Audio process taps, Developer ID, no Mac App Store). The
 
 ## License
 
-FlyOnTheWall is licensed under the Apache License 2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE). No GPL/AGPL code enters the tree, and `cargo deny check licenses` enforces the dependency license allowlist in CI.
-
-The app icon (`packaging/AppIcon.svg`, `packaging/AppIcon.icns`) and the dashboard favicon (`crates/fotw-web/ui/favicon.svg`) are derived from ["Fly"](https://game-icons.net/1x1/delapouite/fly.html) by Delapouite, licensed under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). The fly is recoloured green and set on a transparent background for the favicon, and on a rounded dark tile for the app icon.
+Murmur is licensed under the Apache License 2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE). No GPL/AGPL code enters the tree, and `cargo deny check licenses` enforces the dependency license allowlist in CI.
 
 Notices and license texts for the third-party Rust crates and the C libraries compiled into the app (SQLCipher, SQLite, OpenSSL and libopus) are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), which `just licenses` regenerates.

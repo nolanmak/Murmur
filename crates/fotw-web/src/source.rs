@@ -142,6 +142,9 @@ pub struct MeetingDetail {
     pub meeting: MeetingRow,
     /// The current summary's markdown body, if one has been generated.
     pub summary_md: Option<String>,
+    /// The template identifier recorded on the current summary, if known.
+    #[serde(default)]
+    pub summary_template_id: Option<String>,
     /// Why there is no summary, when there is none: `no_engine`,
     /// `engine_unresolvable`, `failed` — or `ok` when there is one.
     ///
@@ -158,6 +161,12 @@ pub struct MeetingDetail {
     /// it reaches the DOM through `textContent` and never `innerHTML`
     /// (ING-11).
     pub enrich_detail: Option<String>,
+    /// Final capture health, if the recorder saved a report.
+    #[serde(default)]
+    pub capture_status: Option<String>,
+    /// The saved capture warnings, one per line.
+    #[serde(default)]
+    pub capture_detail: Option<String>,
     /// The user's own notes, if they typed any.
     ///
     /// Search has always indexed notes, so a user could match their own note,

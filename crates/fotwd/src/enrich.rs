@@ -80,10 +80,12 @@ pub(crate) const FALLBACK_PREFIX: &str = "Untitled recording";
 ///
 /// # What that costs, and the size at which it stops being free (#89)
 ///
-/// One row holds one entry per meeting ever enriched, and every writer rewrites
-/// the whole row: [`read_receipts`] parses the map, the caller changes one
-/// entry, `stamp` re-serialises all of them. An entry is a 36-byte UUID plus
-/// two millisecond clocks plus a title capped at
+/// One row holds one entry per meeting ever enriched, and every write rewrites
+/// the whole row: `receipts::update` parses the current map under the SQLite
+/// writer lock, the caller changes its entries (one for a stamp, several for a
+/// legacy-title adoption), and the whole map is re-serialised unless the caller
+/// skips the write. An entry is a 36-byte UUID plus two millisecond clocks
+/// plus a title capped at
 /// [`TITLE_BUDGET_BYTES`](fotw_summarize::title::TITLE_BUDGET_BYTES) — call it
 /// ~180 bytes of JSON.
 ///
@@ -95,12 +97,13 @@ pub(crate) const FALLBACK_PREFIX: &str = "Untitled recording";
 ///
 /// At the 33 meetings of the first real library that is ~6 KB — genuinely
 /// nothing beside a single LLM call. At 10 000 it is ~1.8 MB parsed and
-/// re-serialised twice per enrichment and once a minute forever, through
-/// SQLCipher, which is no longer nothing. [`crate::github`]'s map has exactly
-/// the same shape and the same ceiling, so whichever way this goes it goes for
-/// both: a `meeting_receipts` table keyed by meeting id, or a column apiece.
-/// Both are migrations, and neither is worth one until the library is an order
-/// of magnitude larger than any that exists.
+/// re-serialised twice per enrichment, and parsed again once a minute for as
+/// long as the daemon runs, through SQLCipher, which is no longer nothing.
+/// [`crate::github`]'s map has exactly the same shape and the same ceiling, so
+/// whichever way this goes it goes for both: a `meeting_receipts` table keyed
+/// by meeting id, or a column apiece. Both are migrations, and neither is
+/// worth one until the library is an order of magnitude larger than any that
+/// exists.
 pub const RECEIPTS_KEY: &str = "enrich_receipts";
 
 /// What enrichment left behind for one meeting: two clocks and a string, each
@@ -197,21 +200,63 @@ pub struct EnrichReport {
     pub problems: Vec<String>,
 }
 
+/// Meetings whose enrichment pass (title, summary, automatic draft) is
+/// running in this process, with when it started (epoch ms). The document
+/// panel reads it so a click during the pass waits for the automatic draft
+/// instead of starting a second engine call.
+static IN_FLIGHT: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, i64>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Marks `meeting_id` as being enriched until the guard drops.
+pub(crate) struct InFlight(String);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        if let Ok(mut map) = IN_FLIGHT.lock() {
+            map.remove(&self.0);
+        }
+    }
+}
+
+/// Start marking `meeting_id` as being enriched.
+pub(crate) fn mark_in_flight(meeting_id: &str) -> InFlight {
+    if let Ok(mut map) = IN_FLIGHT.lock() {
+        map.insert(meeting_id.to_owned(), fotw_store::now_ms());
+    }
+    InFlight(meeting_id.to_owned())
+}
+
+/// When the running enrichment pass for `meeting_id` started, if one is.
+#[must_use]
+pub fn enriching_since(meeting_id: &str) -> Option<i64> {
+    IN_FLIGHT.lock().ok()?.get(meeting_id).copied()
+}
+
+/// Whether any enrichment pass is running in this process.
+#[must_use]
+pub fn any_in_flight() -> bool {
+    IN_FLIGHT.lock().is_ok_and(|map| !map.is_empty())
+}
+
 /// Enrich against an open library and credential store.
 pub async fn enrich_meeting_with(
     db: &mut Db,
     store: &dyn KeyStore,
     meeting_id: &str,
 ) -> EnrichReport {
+    let _flight = mark_in_flight(meeting_id);
     let mut report = EnrichReport::default();
 
     // The started stamp, before anything else: it is the grace anchor the
     // GitHub exporter measures against (#76), and it has to be on disk before
     // the minutes of LLM calls below, not after them.
-    let mut receipt = read_receipts(db).remove(meeting_id).unwrap_or_default();
-    receipt.started_at_ms = u64::try_from(fotw_store::now_ms()).unwrap_or(0);
-    receipt.finished_at_ms = 0;
-    stamp(db, meeting_id, &receipt, &mut report);
+    let mut receipt = start_receipt(
+        db,
+        meeting_id,
+        u64::try_from(fotw_store::now_ms()).unwrap_or(0),
+        &mut report,
+    );
+    let previous_title = receipt.minted_title.clone();
 
     // Claim the meeting's status before any engine runs (#335). Passes are
     // not serialised, so an older pass can still be mid-call when this one
@@ -261,6 +306,9 @@ pub async fn enrich_meeting_with(
         || current.starts_with(FALLBACK_PREFIX)
         || current == receipt.minted_title;
 
+    let local_only = crate::engine::SummarizeSettings::read(db).policy
+        == Some(fotw_web::SummaryPolicy::LocalOnly);
+
     // The summary, when there is anything to summarise. Its markdown is
     // versioned and append-only (§8.9); the action items ride inside it,
     // extracted and evidence-validated by the pipeline's Call B.
@@ -271,8 +319,14 @@ pub async fn enrich_meeting_with(
     if !segments.is_empty() {
         let (status, detail) = match resolve_engine_detailed(store, db) {
             EngineResolution::NoneConfigured => {
-                report.problems.push(NO_ENGINE.to_owned());
-                ("no_engine", None)
+                if local_only {
+                    let message = crate::engine::LOCAL_SETUP_REQUIRED.to_owned();
+                    report.problems.push(message.clone());
+                    ("no_engine", Some(message))
+                } else {
+                    report.problems.push(NO_ENGINE.to_owned());
+                    ("no_engine", None)
+                }
             }
             EngineResolution::Unresolvable { configured } => {
                 report.problems.push(unresolvable(&configured));
@@ -342,7 +396,7 @@ pub async fn enrich_meeting_with(
     // all, an engine that would not resolve here, an engine that ran and
     // answered with something that is not a title.
     if report.title.is_none() {
-        if replaceable {
+        if replaceable && !(local_only && !current.is_empty() && current == previous_title) {
             if let (Some(fallback), Some(version)) =
                 (fallback_title(&segments), fallback_version.as_ref())
             {
@@ -366,7 +420,9 @@ pub async fn enrich_meeting_with(
     // keychain or library failure in [`enrich_meeting`] — are exactly what the
     // exporter's grace window is for.
     receipt.finished_at_ms = u64::try_from(fotw_store::now_ms()).unwrap_or(0);
-    stamp(db, meeting_id, &receipt, &mut report);
+    let minted_title =
+        (receipt.minted_title != previous_title).then_some(receipt.minted_title.as_str());
+    stamp(db, meeting_id, &receipt, minted_title, &mut report);
 
     report
 }
@@ -445,22 +501,55 @@ fn mint(
     }
 }
 
+/// Record a pass starting and carry its current title proof into enrichment.
+pub(crate) fn start_receipt(
+    db: &mut Db,
+    meeting_id: &str,
+    started_at_ms: u64,
+    report: &mut EnrichReport,
+) -> EnrichReceipt {
+    let mut receipt = EnrichReceipt {
+        started_at_ms,
+        ..EnrichReceipt::default()
+    };
+    let started = crate::receipts::update(db, RECEIPTS_KEY, |all| {
+        let current: &mut EnrichReceipt = all.entry(meeting_id.to_owned()).or_default();
+        receipt.minted_title.clone_from(&current.minted_title);
+        *current = receipt.clone();
+        true
+    });
+    if let Err(e) = started {
+        report.problems.push(format!("enrichment stamp: {e}"));
+        if let Some(current) = read_receipts(db).remove(meeting_id) {
+            receipt.minted_title = current.minted_title;
+        }
+    }
+    receipt
+}
+
 /// Write one meeting's enrichment receipt.
 ///
 /// Best-effort by the module's own rule: a stamp that could not be stored is
 /// one more problem, never an error. The cost of losing one is a meeting the
 /// exporter holds back until the grace window opens, which is the behaviour
 /// the window exists to provide.
-fn stamp(db: &mut Db, meeting_id: &str, receipt: &EnrichReceipt, report: &mut EnrichReport) {
-    let mut all = read_receipts(db);
-    all.insert(meeting_id.to_owned(), receipt.clone());
-    match serde_json::to_string(&all) {
-        Ok(json) => {
-            if let Err(e) = db.put_setting(RECEIPTS_KEY, &json) {
-                report.problems.push(format!("enrichment stamp: {e}"));
-            }
+pub(crate) fn stamp(
+    db: &mut Db,
+    meeting_id: &str,
+    receipt: &EnrichReceipt,
+    minted_title: Option<&str>,
+    report: &mut EnrichReport,
+) {
+    if let Err(e) = crate::receipts::update(db, RECEIPTS_KEY, |all| {
+        let current: &mut EnrichReceipt = all.entry(meeting_id.to_owned()).or_default();
+        current.started_at_ms = receipt.started_at_ms;
+        current.finished_at_ms = receipt.finished_at_ms;
+        if let Some(title) = minted_title {
+            current.minted_title = title.to_owned();
         }
-        Err(e) => report.problems.push(format!("enrichment stamp: {e}")),
+        true
+    }) {
+        report.problems.push(format!("enrichment stamp: {e}"));
     }
 }
 
@@ -641,7 +730,7 @@ fn count_awaiting(db: &mut Db) -> usize {
 ///
 /// A settings row on the same precedent as [`RECEIPTS_KEY`]: bookkeeping about
 /// the library rather than a property of anything in it, and no migration.
-pub const LEGACY_SWEEP_KEY: &str = "legacy_title_sweep";
+pub use fotw_store::LEGACY_SWEEP_KEY;
 
 /// How many meetings one page of the sweep reads.
 ///
@@ -726,8 +815,7 @@ pub struct LegacyTitles {
 /// transcript read and a string compare, which is why it can run unasked.
 pub fn adopt_legacy_titles(db: &mut Db) -> LegacyTitles {
     let mut found = LegacyTitles::default();
-    let mut receipts = read_receipts(db);
-    let mut adopted_any = false;
+    let mut candidates = Vec::new();
     let mut offset = 0i64;
 
     loop {
@@ -750,25 +838,7 @@ pub fn adopt_legacy_titles(db: &mut Db) -> LegacyTitles {
             if fallback_title(&segments).as_deref() != Some(meeting.title.as_str()) {
                 continue;
             }
-            // Both clocks stay as they are — zero on a meeting no pass has
-            // ever reached. They mean "when the last enrichment pass ran", and
-            // this is not one. `github::export_ready` reads a clockless stamp
-            // as ancient rather than as a pass in flight, which is the same
-            // answer it already gave a meeting with no stamp at all.
-            let receipt = receipts.entry(meeting.id.clone()).or_default();
-            if receipt.minted_title == meeting.title {
-                // Already classified as this machine's own work, by #76 or by
-                // an earlier sweep. Replaceable, so still a re-title candidate.
-                found.wearing.push(meeting.id);
-            } else if receipt.minted_title.is_empty() {
-                receipt.minted_title = meeting.title.clone();
-                adopted_any = true;
-                found.adopted.push(meeting.id.clone());
-                found.wearing.push(meeting.id);
-            }
-            // Anything else is a receipt naming a *different* title: #76
-            // classified this meeting already, and what it recorded is a
-            // rename. Left alone.
+            candidates.push((meeting.id, meeting.title));
         }
         if last_page {
             break;
@@ -776,32 +846,33 @@ pub fn adopt_legacy_titles(db: &mut Db) -> LegacyTitles {
         offset += SWEEP_PAGE;
     }
 
-    if adopted_any {
-        match serde_json::to_string(&receipts) {
-            Ok(json) => {
-                if let Err(e) = db.put_setting(RECEIPTS_KEY, &json) {
-                    found.problems.push(format!("legacy titles: {e}"));
-                    found.adopted.clear();
+    if !candidates.is_empty()
+        && let Err(e) = crate::receipts::update(db, RECEIPTS_KEY, |all| {
+            for (id, title) in candidates {
+                let receipt: &mut EnrichReceipt = all.entry(id.clone()).or_default();
+                // Adoption only fills in the title proof. Keep both clocks
+                // from the latest receipt, including any pass started during the sweep.
+                if receipt.minted_title.is_empty() {
+                    receipt.minted_title.clone_from(&title);
+                    found.adopted.push(id.clone());
+                }
+                if receipt.minted_title == title {
+                    found.wearing.push(id);
                 }
             }
-            Err(e) => {
-                found.problems.push(format!("legacy titles: {e}"));
-                found.adopted.clear();
-            }
-        }
+            !found.adopted.is_empty()
+        })
+    {
+        found.problems.push(format!("legacy titles: {e}"));
+        found.adopted.clear();
     }
     found
 }
 
-/// [`adopt_legacy_titles`], the first time a library ever asks — `None` after.
+/// Run [`adopt_legacy_titles`] when the library has no valid sweep marker.
 ///
-/// Once per library rather than once per daemon start, because the answer
-/// cannot change on its own: every meeting recorded since #76 is stamped at the
-/// *start* of its enrichment, so a receiptless meeting is by construction one
-/// from before that, and the population only shrinks. Re-reading every
-/// transcript in the library every hour to re-learn that is a cost with no
-/// upside — and the meetings it would keep re-examining are precisely the
-/// renames, which are the ones it must never touch.
+/// Import clears the marker when it adds meeting data. A later sweep can then
+/// check imported transcripts for titles minted by older builds.
 ///
 /// A sweep that hit a library error is not marked done: it retries.
 pub fn adopt_legacy_titles_once(db: &mut Db) -> Option<LegacyTitles> {
@@ -850,7 +921,14 @@ pub async fn retitle_meetings(db: &mut Db, store: &dyn KeyStore, ids: &[String])
         return problems;
     }
     let Some(engine) = resolve_engine(store, db) else {
-        problems.push(NO_ENGINE.to_owned());
+        let reason = if crate::engine::SummarizeSettings::read(db).policy
+            == Some(fotw_web::SummaryPolicy::LocalOnly)
+        {
+            crate::engine::LOCAL_SETUP_REQUIRED
+        } else {
+            NO_ENGINE
+        };
+        problems.push(reason.to_owned());
         return problems;
     };
     for meeting_id in ids {
@@ -858,13 +936,18 @@ pub async fn retitle_meetings(db: &mut Db, store: &dyn KeyStore, ids: &[String])
         if segments.is_empty() {
             continue;
         }
-        // Re-read rather than snapshot: the daemon may be enriching this same
-        // library, and the clocks in its stamp are the exporter's grace anchor.
-        let mut receipt = read_receipts(db).remove(meeting_id).unwrap_or_default();
+        let mut receipt = EnrichReceipt::default();
         let mut report = EnrichReport::default();
         title_from_engine(db, &engine, meeting_id, &mut receipt, &mut report, false).await;
-        if report.title.is_some() {
-            stamp(db, meeting_id, &receipt, &mut report);
+        if report.title.is_some()
+            && let Err(e) = crate::receipts::update(db, RECEIPTS_KEY, |all| {
+                let current: &mut EnrichReceipt = all.entry(meeting_id.clone()).or_default();
+                // Retitling has no enrichment attempt clocks of its own.
+                current.minted_title = receipt.minted_title;
+                true
+            })
+        {
+            report.problems.push(format!("enrichment stamp: {e}"));
         }
         problems.extend(
             report
@@ -898,29 +981,12 @@ async fn summarize(
         Ok(set) => set,
         Err(e) => return fail(format!("templates: {e}")),
     };
-    // The meeting's own title column — and since #76 put the title call ahead
-    // of this one, that is the name the engine gave it seconds ago rather than
-    // the epoch stamp persist minted. SUM-08's `default_for` matching
-    // therefore selects a real template here for the first time.
-    //
-    // Which reads like an unrequested behaviour change and is not one (#91).
-    // `for_event_title` is named for a *calendar event* title; calendar
-    // integration (MTG-01, #39) is not built, so the only thing this column
-    // has ever held is a placeholder that matches no glob a template could
-    // write. The function has not started doing something new — it has been
-    // given an input.
-    //
-    // When #39 lands, the calendar title takes precedence over this one. It is
-    // what SUM-08 specifies and it is what the user themselves named the
-    // meeting; a title derived from the transcript is the fallback for a
-    // meeting that had no event, not a rival to one that did.
-    let title = db
-        .meetings()
-        .get(meeting_id)
-        .map(|m| m.title)
-        .unwrap_or_default();
-    let Some(template) = set.for_event_title(&title) else {
-        return fail("no templates installed — run `fotwd templates install`".to_owned());
+    let template = match crate::summarize::SelectedTemplate::for_title(db, meeting_id, &set) {
+        Ok(Some(template)) => template,
+        Ok(None) => {
+            return fail("no templates installed — run `fotwd templates install`".to_owned());
+        }
+        Err(e) => return fail(format!("summarize: {e}")),
     };
 
     match summarize_meeting_on(db, engine, meeting_id, template).await {
@@ -941,6 +1007,15 @@ async fn summarize(
         Err(SummarizeRunError::NoKey) => {
             report.problems.push(NO_ENGINE.to_owned());
             ("no_engine", None)
+        }
+        // The user steered the summary in an agent session while this pass
+        // ran (#372 D11). Their version stands; the meeting has a summary, so
+        // nothing failed.
+        Err(SummarizeRunError::Store(fotw_store::StoreError::SupersededByAgent)) => {
+            crate::journal::record(&format!(
+                "enrich   : meeting {meeting_id} superseded by agent summary"
+            ));
+            ("ok", None)
         }
         Err(e) => fail(format!("summarize: {e}")),
     }

@@ -22,6 +22,7 @@ struct ChangePolicyDuringReply {
     mock: MockTransport,
     writer: std::sync::Mutex<Db>,
     restore: bool,
+    destination: &'static str,
     original: String,
 }
 
@@ -38,7 +39,10 @@ impl fotw_summarize::HttpTransport for ChangePolicyDuringReply {
             if self.mock.call_count() == 1 {
                 let mut writer = self.writer.lock().unwrap();
                 writer
-                    .put_setting("summarize", r#"{"policy":"off"}"#)
+                    .put_setting(
+                        "summarize",
+                        &serde_json::json!({"policy": self.destination}).to_string(),
+                    )
                     .unwrap();
                 if self.restore {
                     writer.put_setting("summarize", &self.original).unwrap();
@@ -51,16 +55,21 @@ impl fotw_summarize::HttpTransport for ChangePolicyDuringReply {
 
 #[tokio::test]
 async fn policy_changes_during_prose_prevent_extraction_and_preserve_the_previous_summary() {
-    check_policy_change(false).await;
+    check_policy_change("off", false).await;
 }
 
 #[tokio::test]
 async fn changing_policy_off_and_back_does_not_revive_an_old_job() {
-    check_policy_change(true).await;
+    check_policy_change("off", true).await;
 }
 
-async fn check_policy_change(restore: bool) {
-    let dir = tmpdir(&format!("policy-reply-{restore}"));
+#[tokio::test]
+async fn switching_to_local_only_during_hosted_prose_fences_hosted_extraction() {
+    check_policy_change("local_only", false).await;
+}
+
+async fn check_policy_change(destination: &'static str, restore: bool) {
+    let dir = tmpdir(&format!("policy-reply-{destination}-{restore}"));
     let mut db = db_at(&dir);
     let id = seeded_meeting(&mut db, &dir);
     let old = db
@@ -72,6 +81,7 @@ async fn check_policy_change(restore: bool) {
                 provider: "fixture".into(),
                 model: "fixture".into(),
                 prompt_hash: "fixture".into(),
+                map_reduced: None,
                 body_md: "Keep the previous valid summary".into(),
                 coverage: None,
                 input_tokens: None,
@@ -89,7 +99,7 @@ async fn check_policy_change(restore: bool) {
             mock: MockTransport::new()
                 .with_json(response("Numbers were above target."))
                 .with_json(response(r#"{"action_items":[],"decisions":[],"open_questions":[],"follow_ups":[],"topics":[]}"#)),
-            writer: std::sync::Mutex::new(db_at(&dir)), restore, original,
+            writer: std::sync::Mutex::new(db_at(&dir)), restore, destination, original,
         });
     let result = summarize::summarize_meeting_with(
         &mut db,
@@ -109,6 +119,95 @@ async fn check_policy_change(restore: bool) {
         db.meetings().current_summary(&id).unwrap().unwrap().id,
         old.id
     );
+}
+
+/// Saves a summary as a Talk session's `save_summary` would, from another
+/// connection, while the pipeline's first request is in flight.
+struct SteerDuringReply {
+    mock: MockTransport,
+    writer: std::sync::Mutex<Db>,
+    meeting: String,
+}
+
+impl fotw_summarize::HttpTransport for SteerDuringReply {
+    fn post<'a>(
+        &'a self,
+        request: fotw_summarize::HttpRequest,
+    ) -> fotw_summarize::transport::BoxFuture<
+        'a,
+        Result<fotw_summarize::HttpResponse, fotw_summarize::SummarizeError>,
+    > {
+        Box::pin(async move {
+            let response = self.mock.post(request).await?;
+            if self.mock.call_count() == 1 {
+                self.writer
+                    .lock()
+                    .unwrap()
+                    .meetings()
+                    .insert_summary(
+                        &self.meeting,
+                        fotw_store::NewSummary {
+                            transcript_id: None,
+                            provider: fotw_store::AGENT_SESSION_PROVIDER.into(),
+                            model: "claude-code".into(),
+                            prompt_hash: String::new(),
+                            map_reduced: None,
+                            body_md: "Steered in Talk".into(),
+                            coverage: None,
+                            input_tokens: None,
+                            output_tokens: None,
+                            cost_micros: None,
+                            template_id: None,
+                            origin_device_id: "local".into(),
+                        },
+                    )
+                    .unwrap();
+            }
+            Ok(response)
+        })
+    }
+}
+
+/// #372 D11: a summary steered in a Talk session while enrichment ran is not
+/// demoted when the enrichment's own summary arrives.
+#[tokio::test]
+async fn a_generated_summary_yields_to_one_steered_while_it_ran() {
+    let dir = tmpdir("steer-during-reply");
+    let mut db = db_at(&dir);
+    let id = seeded_meeting(&mut db, &dir);
+    db.put_setting(
+        "summarize",
+        r#"{"policy":"anthropic","acknowledged_egress":true}"#,
+    )
+    .unwrap();
+    let response = |text: &str| serde_json::json!({"content":[{"type":"text","text":text}],"usage":{"input_tokens":100,"output_tokens":10},"stop_reason":"end_turn"});
+    let transport = Arc::new(SteerDuringReply {
+        mock: MockTransport::new()
+            .with_json(response("Numbers were above target."))
+            .with_json(response(r#"{"action_items":[],"decisions":[],"open_questions":[],"follow_ups":[],"topics":[]}"#)),
+        writer: std::sync::Mutex::new(db_at(&dir)),
+        meeting: id.clone(),
+    });
+    let result = summarize::summarize_meeting_with(
+        &mut db,
+        &anthropic(),
+        &id,
+        &general(),
+        Arc::clone(&transport),
+    )
+    .await;
+    assert!(
+        matches!(
+            result,
+            Err(summarize::SummarizeRunError::Store(
+                fotw_store::StoreError::SupersededByAgent
+            ))
+        ),
+        "got {result:?}"
+    );
+    let current = db.meetings().current_summary(&id).unwrap().unwrap();
+    assert_eq!(current.body_md, "Steered in Talk");
+    assert_eq!(current.provider, fotw_store::AGENT_SESSION_PROVIDER);
 }
 
 #[tokio::test]
@@ -287,7 +386,9 @@ fn seeded_meeting(db: &mut Db, dir: &std::path::Path) -> String {
             total: 10,
         },
         mic_buffers: None,
-        dropped_samples: 0,
+        system_dropped_samples: 0,
+        mic_dropped_samples: 0,
+        capture_warnings: None,
         segments: vec![
             seg(
                 0,
@@ -301,6 +402,7 @@ fn seeded_meeting(db: &mut Db, dir: &std::path::Path) -> String {
             ),
         ],
         stt_errors: Vec::new(),
+        capture_lease: Default::default(),
     };
     persist::persist_session(db, &outcome, "Weekly sync").unwrap()
 }
@@ -471,6 +573,7 @@ async fn an_unparseable_extraction_still_stores_a_summary_with_a_warning() {
         .current_summary(&id)
         .unwrap()
         .expect("the summary row was not written");
+    assert_eq!(stored.map_reduced, Some(false));
     assert!(
         stored.body_md.contains("Numbers were above target"),
         "Call A's prose did not reach the store: {}",
@@ -784,6 +887,7 @@ async fn meeting_edits_during_prose_fence_extraction_and_preserve_old_results() 
                     provider: "fixture".into(),
                     model: "fixture".into(),
                     prompt_hash: "fixture".into(),
+                    map_reduced: None,
                     body_md: "Previous valid summary".into(),
                     coverage: None,
                     input_tokens: None,
@@ -1129,4 +1233,137 @@ async fn a_segment_owned_by_another_meeting_never_reaches_this_meetings_summary(
         "meeting A's summary request carried a segment whose meeting_id is meeting B \
          ({b}); a cross-meeting segment reached the provider"
     );
+}
+
+#[tokio::test]
+async fn an_unreadable_opt_out_keeps_invitee_names_out_of_summary_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = db_at(dir.path());
+    let id = seeded_meeting(&mut db, dir.path());
+    let name = "Rafiya Lindqvist";
+    let key = fotwd::invitees::ENABLED_KEY;
+    fotwd::invitees::store_names(&mut db, &id, &[name.to_owned()]).unwrap();
+    fotwd::invitees::set_enabled(&mut db, false).unwrap();
+    assert_eq!(db.get_setting(key).unwrap().as_deref(), Some("false"));
+
+    db.conn()
+        .execute(
+            "UPDATE settings SET value = CAST(?2 AS TEXT) WHERE key = ?1",
+            (key, &b"false\xff"[..]),
+        )
+        .unwrap();
+    assert!(db.get_setting(key).is_err());
+    assert_eq!(fotwd::invitees::read(&db, &id).names, [name]);
+
+    let reply = |text: &str| {
+        serde_json::json!({
+            "content": [{"type": "text", "text": text}],
+            "usage": {"input_tokens": 100, "output_tokens": 20},
+            "stop_reason": "end_turn"
+        })
+    };
+    let mock = Arc::new(
+        MockTransport::new()
+            .with_json(reply("Numbers were above target."))
+            .with_json(reply(
+                r#"{"action_items":[],"decisions":[],"open_questions":[],"follow_ups":[],"topics":[]}"#,
+            )),
+    );
+    let outcome = summarize::summarize_meeting_with(
+        &mut db,
+        &anthropic(),
+        &id,
+        &general(),
+        Arc::clone(&mock),
+    )
+    .await
+    .unwrap();
+
+    assert!(mock.call_count() > 0, "no request was made");
+    for (index, request) in mock.requests().iter().enumerate() {
+        assert!(
+            !request.body.to_string().contains(name),
+            "summary request {index} carried an invitee spelling after the opt-out became unreadable"
+        );
+    }
+    assert!(
+        outcome
+            .warnings
+            .iter()
+            .any(|message| message.contains("Invitee names are withheld")),
+        "the command needs a warning in its summary result"
+    );
+}
+
+#[tokio::test]
+async fn refuses_a_title_template_selected_for_superseded_inputs() {
+    let dir = tmpdir("stale-template-selection");
+    let mut db = db_at(&dir);
+    let id = seeded_meeting(&mut db, &dir);
+    let set = TemplateSet::builtin();
+    let selection = summarize::SelectedTemplate::for_title(&mut db, &id, &set)
+        .unwrap()
+        .unwrap();
+    let mut writer = db_at(&dir);
+    let title = writer.meetings().get(&id).unwrap().title;
+    writer.meetings().set_title(&id, &title).unwrap();
+
+    let response = |text: &str| {
+        serde_json::json!({
+            "content": [{"type": "text", "text": text}],
+            "usage": {"input_tokens": 100, "output_tokens": 10},
+            "stop_reason": "end_turn"
+        })
+    };
+    let mock = Arc::new(MockTransport::new()
+        .with_json(response("Numbers were above target."))
+        .with_json(response(r#"{"action_items":[],"decisions":[],"open_questions":[],"follow_ups":[],"topics":[]}"#)));
+    let result =
+        summarize::summarize_meeting_with(&mut db, &anthropic(), &id, selection, mock.clone())
+            .await;
+    assert_eq!(mock.call_count(), 0);
+    assert!(result.is_err());
+    assert!(db.meetings().current_summary(&id).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn the_default_keeps_invitee_names_out_of_summary_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = db_at(dir.path());
+    let id = seeded_meeting(&mut db, dir.path());
+    let name = "Rafiya Lindqvist";
+    db.conn()
+        .execute(
+            "UPDATE segments SET text = ?2 WHERE meeting_id = ?1",
+            (&id, format!("{name} said the numbers were above target.")),
+        )
+        .unwrap();
+    fotwd::invitees::store_names(&mut db, &id, &[name.to_owned()]).unwrap();
+    assert_eq!(fotwd::invitees::read(&db, &id).names, [name]);
+
+    let reply = |text: &str| {
+        serde_json::json!({
+            "content": [{"type": "text", "text": text}],
+            "usage": {"input_tokens": 100, "output_tokens": 20},
+            "stop_reason": "end_turn"
+        })
+    };
+    let mock = Arc::new(
+        MockTransport::new()
+            .with_json(reply("Numbers were above target."))
+            .with_json(reply(
+                r#"{"action_items":[],"decisions":[],"open_questions":[],"follow_ups":[],"topics":[]}"#,
+            )),
+    );
+    summarize::summarize_meeting_with(&mut db, &anthropic(), &id, &general(), Arc::clone(&mock))
+        .await
+        .unwrap();
+
+    assert!(mock.call_count() > 0, "no request was made");
+    for (index, request) in mock.requests().iter().enumerate() {
+        assert!(
+            !request.body.to_string().contains(name),
+            "summary request {index} carried an invitee spelling with the default setting"
+        );
+    }
 }

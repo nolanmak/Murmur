@@ -39,6 +39,7 @@ mod capture_lifecycle;
 mod input_format;
 mod listeners;
 mod mic;
+mod power;
 mod tap;
 
 use std::sync::Arc;
@@ -53,7 +54,9 @@ use crate::permission::{Permission, PermissionState, PlatformCaps};
 use crate::tap::{AudioPlatform, AudioTap, BoxFuture, DeviceWatch, SystemScope};
 use crate::watchdog::OutputActivity;
 
-pub use listeners::{DeviceWatcher, debug_output_report, default_output_uid};
+pub use listeners::{
+    DeviceWatcher, debug_output_report, default_output_uid, likely_builtin_speaker_route,
+};
 pub use mic::{InputSnapshot, MicTap, default_input_snapshot};
 pub use tap::SystemTap;
 
@@ -105,7 +108,8 @@ impl AudioPlatform for MacOsPlatform {
             // captures everything.
             app_scoped: false,
             exclude_scope: true,
-            emits_silence_when_idle: true,
+            // Core Audio process taps may stop calling the IOProc while idle.
+            emits_silence_when_idle: false,
             needs_consent_for_system: true,
         }
     }

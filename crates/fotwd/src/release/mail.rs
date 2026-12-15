@@ -51,21 +51,26 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::sync::mpsc;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use super::{SendPermit, address_allowed};
 
 /// How long one `gws` call may run before its process group is killed.
+#[cfg(unix)]
 pub const MAIL_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How long a passing preflight is trusted (5.3).
 pub const PREFLIGHT_TTL_MS: i64 = 10 * 60 * 1_000;
 
 /// The variable that points `gws` at one profile directory.
+#[cfg(unix)]
 pub const CONFIG_DIR_ENV: &str = "GOOGLE_WORKSPACE_CLI_CONFIG_DIR";
 
 /// The one other `GOOGLE_WORKSPACE_*` variable the child keeps.
+#[cfg(unix)]
 const KEYRING_BACKEND_ENV: &str = "GOOGLE_WORKSPACE_CLI_KEYRING_BACKEND";
 
 /// Where `gws` runs from: the profile, and the binary when PATH cannot see it.
@@ -89,13 +94,17 @@ pub struct MailMessage<'a> {
     pub subject: &'a str,
     /// The plain-text body; empty for the owner notice.
     pub body: &'a str,
-    /// The attachment's temp file; `None` for the owner notice.
-    pub attachment: Option<&'a Path>,
+    /// Attachment files, one `-a` each: release sends one (none for the
+    /// owner notice), Share up to two (#372 D16).
+    pub attachments: &'a [&'a Path],
 }
 
 /// Why a `gws` call did not succeed. Codes only: no variant carries text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MailError {
+    /// Windows has no attendee release transport yet. No process ran.
+    #[cfg(windows)]
+    UnsupportedOnWindows,
     /// The OS could not start the process (or there is no binary). No
     /// process ran, so nothing can have been sent.
     SpawnFailed,
@@ -118,6 +127,10 @@ impl MailError {
     #[must_use]
     pub fn code(&self) -> String {
         match self {
+            #[cfg(windows)]
+            Self::UnsupportedOnWindows => {
+                "attendee_release_email_unsupported_on_windows".to_owned()
+            }
             Self::SpawnFailed => "spawn_failed".to_owned(),
             Self::Refused { http_status } => format!("refused_http_{http_status}"),
             Self::Timeout => "timeout".to_owned(),
@@ -169,7 +182,7 @@ pub fn send_argv(message: &MailMessage<'_>) -> Vec<OsString> {
         format!("--subject={}", message.subject).into(),
         format!("--body={}", message.body).into(),
     ];
-    if let Some(path) = message.attachment {
+    for path in message.attachments {
         // Always an absolute path under the library, so it cannot start
         // with `-`; an `OsString` so a non-UTF-8 library path survives.
         argv.push("-a".into());
@@ -334,6 +347,7 @@ pub(crate) struct Captured {
 
 /// Run `program` in its own process group with `profile_dir` as the `gws`
 /// config dir; kill the group at `timeout`.
+#[cfg(unix)]
 pub(crate) fn run_group(
     program: &Path,
     args: &[OsString],
@@ -418,6 +432,7 @@ pub(crate) fn run_group(
 }
 
 /// Read a pipe to its end on a thread, so a full stderr cannot stall stdout.
+#[cfg(unix)]
 fn drain(pipe: Option<impl std::io::Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -432,10 +447,13 @@ fn drain(pipe: Option<impl std::io::Read + Send + 'static>) -> mpsc::Receiver<Ve
 
 /// The real `gws`.
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(windows, derive(Default))]
 pub struct SystemGws {
+    #[cfg(unix)]
     timeout: Duration,
 }
 
+#[cfg(unix)]
 impl Default for SystemGws {
     fn default() -> Self {
         Self {
@@ -445,9 +463,15 @@ impl Default for SystemGws {
 }
 
 impl SystemGws {
+    #[cfg(unix)]
     fn run(&self, config: &MailConfig, args: &[OsString]) -> Result<Captured, MailError> {
         let program = resolve_gws(config.binary.as_deref()).ok_or(MailError::SpawnFailed)?;
         run_group(&program, args, &config.profile_dir, self.timeout)
+    }
+
+    #[cfg(windows)]
+    fn run(&self, _: &MailConfig, _: &[OsString]) -> Result<Captured, MailError> {
+        Err(MailError::UnsupportedOnWindows)
     }
 }
 
@@ -605,6 +629,46 @@ impl Preflight {
     }
 }
 
+/// Share's own sender check (#372 D3): the mail account's address, with no
+/// allowed-domain rule and no comparison against release's stored sender.
+/// Lowercased. A single-slot cache keyed on the [`MailConfig`], 10 minutes,
+/// failures never cached; a real send passes `fresh` to bypass it.
+#[derive(Debug, Default)]
+pub struct ShareSender {
+    last: Option<(MailConfig, String, i64)>,
+}
+
+impl ShareSender {
+    /// The sender for `config`.
+    ///
+    /// # Errors
+    ///
+    /// [`PreflightError::Gws`] with the runner's error.
+    pub fn check(
+        &mut self,
+        runner: &dyn MailRunner,
+        config: &MailConfig,
+        now_ms: i64,
+        fresh: bool,
+    ) -> Result<String, PreflightError> {
+        if !fresh
+            && let Some((cached, sender, at)) = &self.last
+            && cached == config
+            && now_ms.saturating_sub(*at) < PREFLIGHT_TTL_MS
+        {
+            return Ok(sender.clone());
+        }
+        self.last = None;
+        let sender = runner
+            .profile_address(config)
+            .map_err(PreflightError::Gws)?
+            .trim()
+            .to_lowercase();
+        self.last = Some((config.clone(), sender.clone(), now_ms));
+        Ok(sender)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -623,7 +687,7 @@ mod tests {
             to: &to,
             subject: "--to=evil@example.org",
             body: "-a /etc/passwd",
-            attachment: Some(&attachment),
+            attachments: &[&attachment],
         };
         assert_eq!(
             send_argv(&message),
@@ -650,7 +714,7 @@ mod tests {
             to: &to,
             subject: "s",
             body: "",
-            attachment: None,
+            attachments: &[],
         };
         let argv = send_argv(&message);
         assert!(argv.contains(&OsString::from("--body=")), "{argv:?}");
@@ -769,11 +833,13 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     fn sh(script: &str) -> Vec<OsString> {
         vec![OsString::from("-c"), OsString::from(script)]
     }
 
     #[test]
+    #[cfg(unix)]
     fn the_child_sees_the_profile_dir_and_its_output_comes_back() {
         let out = run_group(
             Path::new("/bin/sh"),
@@ -788,6 +854,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_missing_program_is_a_spawn_failure_and_a_started_one_never_is() {
         assert_eq!(
             run_group(
@@ -810,12 +877,14 @@ mod tests {
         assert_eq!(out.status, Some(127));
     }
 
+    #[cfg(unix)]
     fn alive(pid: i32) -> bool {
         // SAFETY: signal 0 only checks existence.
         unsafe { libc::kill(pid, 0) == 0 }
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_timeout_kills_the_whole_process_group() {
         let dir = tempfile::tempdir().unwrap();
         let pidfile = dir.path().join("pid");
@@ -839,6 +908,33 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(!alive(grandchild), "the grandchild outlived the timeout");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn system_gws_refuses_to_send_or_check_the_profile_on_windows() -> std::io::Result<()> {
+        let profile = tempfile::tempdir()?;
+        let runner = SystemGws::default();
+        let config = MailConfig {
+            profile_dir: profile.path().to_path_buf(),
+            binary: Some(profile.path().join("missing-gws.exe")),
+        };
+        let message = MailMessage {
+            from: "owner@example.com",
+            to: &["attendee@example.com".to_owned()],
+            subject: "Synthetic release",
+            body: "Synthetic test data",
+            attachments: &[],
+        };
+        assert_eq!(
+            runner.send(SendPermit(()), &config, &message),
+            Err(MailError::UnsupportedOnWindows)
+        );
+        assert_eq!(
+            runner.profile_address(&config),
+            Err(MailError::UnsupportedOnWindows)
+        );
+        Ok(())
     }
 
     /// A runner whose profile answer is scripted and whose calls are counted.

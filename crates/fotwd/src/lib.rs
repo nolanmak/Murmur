@@ -1,4 +1,4 @@
-//! `fotwd` — the FlyOnTheWall daemon.
+//! `fotwd` — the Murmur daemon.
 //!
 //! Owns capture, transcription and storage, and (later) serves the web UI on
 //! loopback. Exposed as a library so the same session machinery is reachable
@@ -12,6 +12,7 @@ pub mod captions;
 pub mod consent;
 pub mod detect;
 pub mod detection_preferences;
+pub mod disclosure;
 pub mod documents;
 pub mod engine;
 pub mod engine_control;
@@ -32,6 +33,7 @@ pub mod okf;
 pub mod onboard;
 pub mod persist;
 pub mod post_pass;
+mod receipts;
 pub mod recording;
 mod recording_limit;
 pub mod recovery;
@@ -40,10 +42,12 @@ pub mod retention;
 pub mod secrets;
 pub mod serve;
 pub mod session;
+pub mod share;
 pub mod speechd;
 pub mod stt;
 pub mod summarize;
 mod summary_guard;
+pub mod talk;
 /// Names the integration tests share, so none of them hand-writes one that
 /// resolves to a real engine — #83. Absent from every shipped build; see the
 /// `test-guards` feature in `Cargo.toml`.
@@ -77,7 +81,7 @@ pub fn open_library(root: &Path) -> Result<Db, String> {
     let store = secrets::keystore().map_err(|e| {
         format!(
             "no OS keychain available: {e}\n  \
-             FlyOnTheWall will not fall back to storing keys in a file."
+             Murmur will not fall back to storing keys in a file."
         )
     })?;
     let data_root = root.parent().unwrap_or(root);
@@ -166,7 +170,7 @@ pub fn open_library_with(
 fn lost_key_message(db_path: &Path, blob_path: &Path) -> String {
     let mut out = format!(
         "there is a library at {} but its master key is not in this machine's keychain.\n\n  \
-         FlyOnTheWall will NOT generate a replacement. A new key would not open this\n  \
+         Murmur will NOT generate a replacement. A new key would not open this\n  \
          file, and SQLCipher reports a wrong key as \"file is not a database\" — a\n  \
          corruption message for a library that is intact.\n\n",
         db_path.display()
@@ -229,6 +233,13 @@ pub mod native_host;
 pub mod native_launch;
 /// Capture and persistence shutdown observations.
 pub mod recorder_lifecycle;
+
+pub mod dictation;
+
+#[cfg(all(target_os = "macos", feature = "dictation"))]
+pub mod dictation_macos;
+
+pub mod quiescence;
 
 /// App-owned, network-isolated local summary inference.
 #[cfg(unix)]

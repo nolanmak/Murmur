@@ -70,9 +70,64 @@ fn outcome(dir: &std::path::Path, segments: Vec<TranscriptSegment>) -> SessionOu
             silent: 0,
             total: 400,
         }),
-        dropped_samples: 0,
+        system_dropped_samples: 0,
+        mic_dropped_samples: 0,
+        capture_warnings: None,
         segments,
         stt_errors: Vec::new(),
+        capture_lease: Default::default(),
+    }
+}
+
+#[test]
+fn live_capture_preserves_silent_audio_from_either_leg_and_notes_without_audio() {
+    let root = tmpdir("live-content");
+    let mut db = db_at(&root);
+    let silent = LegBuffers {
+        silent: 1,
+        total: 1,
+    };
+    for (session, system_buffers, mic_buffers) in [
+        ("system-only", silent, None),
+        ("mic-only", LegBuffers::default(), Some(silent)),
+        ("notes-only", LegBuffers::default(), None),
+    ] {
+        let dir = root.join(session);
+        std::fs::create_dir(&dir).unwrap();
+        let outcome = SessionOutcome {
+            dir,
+            started_at_ms: 1000,
+            capture_ended_at_ms: Some(2000),
+            system_buffers,
+            mic_buffers,
+            ..Default::default()
+        };
+        if session == "notes-only" {
+            db.save_session_note(
+                &fotw_store::SessionNoteDocument {
+                    session_id: session.into(),
+                    started_at_ms: 1000,
+                    note: fotw_store::NoteDocument {
+                        revision: 0,
+                        body_md: "Keep this draft.".into(),
+                        anchors: vec![],
+                    },
+                },
+                1000,
+            )
+            .unwrap();
+        }
+
+        let id = persist::persist_live_session(&mut db, &outcome, "Partial capture", || None)
+            .unwrap()
+            .expect("partial capture has content");
+        assert_eq!(
+            db.session_note_meeting(session).unwrap().as_deref(),
+            Some(id.as_str())
+        );
+        if session == "notes-only" {
+            assert_eq!(db.note_document(&id).unwrap().body_md, "Keep this draft.");
+        }
     }
 }
 
@@ -333,4 +388,63 @@ fn failed_note_handoff_rolls_back_meeting_and_transcript_then_retries() {
     db.conn().execute_batch("DROP TRIGGER fail_link").unwrap();
     let id = persist::persist_session(&mut db, &o, "Fixture").unwrap();
     assert_eq!(db.note_document(&id).unwrap(), draft.note);
+}
+
+#[test]
+fn capture_diagnostics_survive_reopen_and_export() {
+    let root = tmpdir("capture-diagnostics");
+    let dir = root.join("meeting");
+    std::fs::create_dir(&dir).unwrap();
+    let mut db = db_at(&root);
+    let mut capture = outcome(&dir, vec![]);
+    capture.started_at_ms = 1000;
+    capture.capture_ended_at_ms = Some(2000);
+    capture.mic_buffers = Some(LegBuffers {
+        silent: 0,
+        total: 0,
+    });
+    capture.system_dropped_samples = 42;
+    capture.capture_warnings = Some(vec![
+        "capture (mic): the source delivered no audio".into(),
+        "capture (system): 42 samples were dropped at a full ring".into(),
+        "capture (mic): drain deadline expired".into(),
+        "capture: the audio device did not close within 3s".into(),
+    ]);
+    capture.stt_errors = capture.capture_warnings.clone().unwrap();
+    capture.stt_errors.push("provider disconnected".into());
+    let id = persist::persist_live_session(&mut db, &capture, "Weekly sync", || None)
+        .unwrap()
+        .unwrap();
+    // Recovery can revisit the same meeting without its in-memory diagnostics.
+    let replay = SessionOutcome {
+        dir,
+        started_at_ms: 1000,
+        capture_ended_at_ms: Some(2000),
+        ..Default::default()
+    };
+    assert_eq!(
+        persist::persist_session(&mut db, &replay, "Retry").unwrap(),
+        id
+    );
+    drop(db);
+
+    let db = db_at(&root);
+    let doc = db.export_meeting(&id).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&doc.to_json_pretty()).unwrap();
+    assert_eq!(json["meeting"]["capture_status"], "degraded");
+    let detail = json["meeting"]["capture_detail"].as_str().unwrap();
+    assert!(detail.contains("capture (mic): the source delivered no audio"));
+    assert!(detail.contains("capture (system): 42 samples"));
+    assert!(detail.contains("drain deadline expired"));
+    assert!(detail.contains("the audio device did not close"));
+    assert!(!detail.contains("provider disconnected"));
+    let markdown = doc.to_markdown();
+    assert!(markdown.contains("## Capture diagnostics"));
+    assert!(markdown.contains(r"capture \(system\): 42 samples"));
+    assert!(doc.to_plain_text().contains(detail));
+
+    use fotw_web::MeetingSource;
+    let dashboard = fotw_web::StoreSource::new(db).detail(&id).unwrap().unwrap();
+    assert_eq!(dashboard.capture_status.as_deref(), Some("degraded"));
+    assert_eq!(dashboard.capture_detail.as_deref(), Some(detail));
 }

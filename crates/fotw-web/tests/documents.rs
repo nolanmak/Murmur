@@ -20,6 +20,7 @@ impl DocumentControl for Fake {
                 document: None,
                 revision: 0,
                 automatic: true,
+                preparing_since_ms: None,
             })
         })
     }

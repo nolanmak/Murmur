@@ -25,7 +25,7 @@ use crate::session::SessionOutcome;
 /// disk. Dropping it here would make the library quietly lossy in exactly the
 /// case where the user most needs to find the recording.
 pub fn persist_session(db: &mut Db, outcome: &SessionOutcome, title: &str) -> StoreResult<String> {
-    persist_session_linked(db, outcome, title, None)
+    persist_linked_meeting(db, outcome, title, None, false)
 }
 
 /// [`persist_session`], named after a calendar event when one matched (#295).
@@ -34,15 +34,19 @@ pub fn persist_session(db: &mut Db, outcome: &SessionOutcome, title: &str) -> St
 /// it was; without one, it takes `fallback_title`, exactly as
 /// [`persist_session`] does.
 ///
+/// A live save refuses an existing capture alias. The session files contain
+/// the incoming recording and transcript and remain available for recovery.
+///
 /// # Errors
-/// As [`persist_session`].
+///
+/// As [`persist_session`], or an existing capture alias.
 pub fn persist_session_linked(
     db: &mut Db,
     outcome: &SessionOutcome,
     fallback_title: &str,
     link: Option<&crate::calendar::CalendarLink>,
 ) -> StoreResult<String> {
-    let id = persist_linked_meeting(db, outcome, fallback_title, link)?;
+    let id = persist_linked_meeting(db, outcome, fallback_title, link, true)?;
     // The invite's names, kept to fix misheard names once the transcript is
     // read (`crate::invitees`). Best-effort: a meeting is never lost to it.
     if let Some(link) = link.filter(|l| !l.invitees.is_empty())
@@ -53,14 +57,106 @@ pub fn persist_session_linked(
     Ok(id)
 }
 
+pub(crate) const NO_DELIVERED_AUDIO: &str = "no-delivered-audio";
+
+/// Save a live capture only when it has audio, transcript text, or a notes draft.
+/// Returns `None` for an empty attempt, before creating a meeting or capture alias.
+pub fn persist_live_session(
+    db: &mut Db,
+    outcome: &SessionOutcome,
+    fallback_title: &str,
+    link: impl FnOnce() -> Option<crate::calendar::CalendarLink>,
+) -> StoreResult<Option<String>> {
+    // Gap padding can write samples even if no tap delivered a buffer.
+    let delivered_audio = outcome.system_buffers.total > 0
+        || outcome.mic_buffers.is_some_and(|buffers| buffers.total > 0);
+    if !delivered_audio && outcome.segments.is_empty() {
+        let session = outcome
+            .dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| {
+                fotw_store::StoreError::InvalidArgument("capture has no session identity".into())
+            })?;
+        if db.session_note_meeting(session)?.is_some() {
+            return Err(fotw_store::StoreError::InvalidArgument(
+                "capture already has a saved meeting; session files retained".into(),
+            ));
+        }
+        if !has_session_notes(db, session)? {
+            // Keep the WAL, including any gap padding. Recovery can still
+            // attach a draft saved by a notes request already in flight.
+            let marker = outcome.dir.join(NO_DELIVERED_AUDIO);
+            std::fs::File::create(&marker)
+                .and_then(|file| file.sync_all())
+                .map_err(|source| fotw_store::StoreError::Io {
+                    context: "marking an empty capture",
+                    path: marker,
+                    source,
+                })?;
+            return Ok(None);
+        }
+    }
+    persist_session_linked(db, outcome, fallback_title, link().as_ref()).map(Some)
+}
+
+/// Save a live capture with its local calendar review and an untitled-call
+/// placeholder when no event matches.
+pub fn persist_capture_for_review(
+    db: &mut Db,
+    outcome: &SessionOutcome,
+    foreground_url: Option<&str>,
+) -> StoreResult<Option<String>> {
+    let started = i64::try_from(outcome.started_at_ms).unwrap_or_else(|_| fotw_store::now_ms());
+    let title = crate::calendar::untitled_call(started);
+    let root = outcome.dir.parent().unwrap_or(&outcome.dir);
+    let mut review = crate::calendar::CaptureReview::default();
+    let saved = persist_live_session(db, outcome, &title, || {
+        review =
+            crate::recording::calendar_review(root, outcome, foreground_url).unwrap_or_default();
+        review.selected.map(|index| review.links[index].clone())
+    })?;
+    if let Some(id) = saved.as_deref()
+        && let Err(error) = serde_json::to_string(&review)
+            .map_err(|e| e.to_string())
+            .and_then(|json| {
+                db.put_setting(&crate::calendar::review_key(id), &json)
+                    .map_err(|e| e.to_string())
+            })
+    {
+        crate::diag!("  ! could not save calendar review: {error}");
+    }
+    Ok(saved)
+}
+
+pub(crate) fn has_session_notes(db: &mut Db, session: &str) -> StoreResult<bool> {
+    Ok(db
+        .session_note(session)?
+        .is_some_and(|draft| !draft.note.body_md.trim().is_empty()))
+}
+
 fn persist_linked_meeting(
     db: &mut Db,
     outcome: &SessionOutcome,
     fallback_title: &str,
     link: Option<&crate::calendar::CalendarLink>,
+    live: bool,
 ) -> StoreResult<String> {
     let title = link.map_or(fallback_title, |l| l.title.as_str());
-    let linked = |meeting: &mut NewMeeting| {
+    let preflight = crate::disclosure::Preflight::read(&outcome.dir)?;
+    let populate_metadata = |meeting: &mut NewMeeting| {
+        if let Some(preflight) = &preflight {
+            preflight.apply(meeting);
+        }
+        if let Some(warnings) = &outcome.capture_warnings {
+            let status = if warnings.is_empty() {
+                "ok"
+            } else {
+                "degraded"
+            };
+            meeting.capture_status = Some(status.into());
+            meeting.capture_detail = (!warnings.is_empty()).then(|| warnings.join("\n"));
+        }
         if let Some(l) = link {
             meeting.calendar_uid = Some(l.uid.clone());
             meeting.calendar_source = Some(l.source.clone());
@@ -99,11 +195,15 @@ fn persist_linked_meeting(
             })?;
         let mut meeting = NewMeeting::new(device_id(), timezone());
         meeting.title = title.into();
-        linked(&mut meeting);
         meeting.started_at_ms = i64::try_from(outcome.started_at_ms).map_err(|_| {
             fotw_store::StoreError::InvalidArgument("capture clock exceeds storage range".into())
         })?;
-        let id = db.finalize_speech_capture(session, meeting, ended, &prepared.sources)?;
+        populate_metadata(&mut meeting);
+        let id = if live {
+            db.finalize_new_speech_capture(session, meeting, ended, &prepared.sources)?
+        } else {
+            db.finalize_speech_capture(session, meeting, ended, &prepared.sources)?
+        };
         // The SQL commit is already durable. A failed acknowledgement can be
         // retried idempotently; it must never authorize deleting unsaved text.
         for checkpoint in prepared.checkpoints {
@@ -156,12 +256,12 @@ fn persist_linked_meeting(
         };
     let mut m = NewMeeting::new(device_id(), timezone());
     m.title = title.to_owned();
-    linked(&mut m);
     // The real capture start, not now: they differ by the length of the
     // meeting, and using now would make every recording show zero duration.
     if outcome.started_at_ms > 0 || capture_end.is_some() {
         m.started_at_ms = outcome.started_at_ms as i64;
     }
+    populate_metadata(&mut m);
     // A real capture has a stable WAL identity and frozen end. Commit its
     // meeting, transcript and note alias together so retry cannot split them.
     if let Some(ended) = capture_end {
@@ -182,7 +282,11 @@ fn persist_linked_meeting(
             .segments
             .first()
             .map(|s| (s.provider.as_str(), s.model.as_str(), rows.as_slice()));
-        return db.finalize_capture(session, m, ended, transcript);
+        return if live {
+            db.finalize_new_capture(session, m, ended, transcript)
+        } else {
+            db.finalize_capture(session, m, ended, transcript)
+        };
     }
     let meeting_id = db.meetings().create(m)?;
 
@@ -297,6 +401,9 @@ pub(crate) fn persist_interrupted(
     let mut meeting = fotw_store::NewMeeting::new(device_id(), timezone());
     meeting.title = "Interrupted recording".into();
     meeting.started_at_ms = integer(started)?;
+    if let Some(preflight) = crate::disclosure::Preflight::read(dir)? {
+        preflight.apply(&mut meeting);
+    }
     let id = db.retain_interrupted_capture(
         session,
         meeting,
@@ -471,9 +578,9 @@ fn speech_sources(outcome: &SessionOutcome) -> StoreResult<Option<PreparedProjec
 
 /// The primary transcript for a meeting, if it has one.
 ///
-/// Delegates to the store rather than repeating the query: the hand-rolled
-/// version used `.ok()`, which turned a real SQLite failure into "no
-/// transcript" and would have shown an empty meeting instead of an error.
+/// Delegates to the store rather than repeating the query. A store error
+/// still reads as `None` here, the same as "no transcript"; a caller that
+/// must tell the two apart uses `MeetingRepo::primary_transcript_id`.
 pub fn primary_transcript_id(db: &mut Db, meeting_id: &str) -> Option<String> {
     db.meetings()
         .primary_transcript_id(meeting_id)
@@ -503,7 +610,9 @@ pub struct DedupeReport {
 ///
 /// # Errors
 ///
-/// Whatever the store failed with.
+/// Whatever the store failed with after the primary transcript was found.
+/// A failed primary lookup is not an error here: [`primary_transcript_id`]
+/// reads it as no transcript, and the pass writes nothing.
 pub fn dedupe_meeting(db: &mut Db, meeting_id: &str) -> StoreResult<DedupeReport> {
     let Some(old_transcript) = primary_transcript_id(db, meeting_id) else {
         return Ok(DedupeReport {
@@ -534,17 +643,15 @@ pub fn dedupe_meeting(db: &mut Db, meeting_id: &str) -> StoreResult<DedupeReport
         .map(|t| (t.provider.clone(), t.model.clone()))
         .unwrap_or_else(|| ("deepgram".to_owned(), "unknown".to_owned()));
 
-    // `make_primary: true` demotes the old primary in the same transaction;
-    // the old rows stay for revert. Dense re-index, as persist writes.
-    let new_transcript = db
-        .meetings()
-        .create_transcript(meeting_id, &provider, &model, true)?;
+    // Dense re-index, as persist writes.
     let rows: Vec<NewSegment> = segments
         .iter()
         .enumerate()
         .map(|(i, s)| to_row(i as i64, s))
         .collect();
-    db.meetings().append_segments(&new_transcript, &rows)?;
+    let new_transcript = db
+        .meetings()
+        .create_transcript_with_segments(meeting_id, &provider, &model, true, &rows)?;
 
     Ok(DedupeReport {
         before,
@@ -563,10 +670,13 @@ fn outcome_shallow(o: &SessionOutcome) -> SessionOutcome {
         system_samples: o.system_samples,
         mic_samples: o.mic_samples,
         stt_errors: o.stt_errors.clone(),
+        capture_warnings: o.capture_warnings.clone(),
         system_buffers: o.system_buffers,
         mic_buffers: o.mic_buffers,
-        dropped_samples: o.dropped_samples,
+        system_dropped_samples: o.system_dropped_samples,
+        mic_dropped_samples: o.mic_dropped_samples,
         segments: Vec::new(),
+        capture_lease: Default::default(),
     }
 }
 
@@ -635,6 +745,26 @@ mod tests {
     use crate::session::LegBuffers;
     use fotw_store::DbKey;
 
+    #[test]
+    fn interrupted_capture_keeps_its_preflight_and_original_retention_deadline() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("interrupted");
+        std::fs::create_dir(&dir).unwrap();
+        crate::disclosure::Preflight {
+            acknowledged_at_ms: Some(900),
+            meeting_days: Some(7),
+        }
+        .write(&dir)
+        .unwrap();
+        let mut db = Db::open_in_memory(&DbKey::from_bytes([7; 32])).unwrap();
+        let id = persist_interrupted(&mut db, &dir, 1000, 300).unwrap();
+        assert_eq!(persist_interrupted(&mut db, &dir, 1000, 300).unwrap(), id);
+        let doc = db.export_meeting(&id).unwrap();
+        assert_eq!(doc.disclosures.len(), 1);
+        assert_eq!(doc.disclosures[0].disclosed_at_ms, 900);
+        assert_eq!(doc.meeting.delete_after_ms, Some(1000 + 7 * 86_400_000));
+    }
+
     /// The premise the `meeting_ready` announcement rests on (#78).
     ///
     /// The daemon announces `persisted` the instant [`persist_session`]
@@ -672,8 +802,11 @@ mod tests {
                 total: 100,
             },
             mic_buffers: None,
-            dropped_samples: 0,
+            system_dropped_samples: 0,
+            mic_dropped_samples: 0,
+            capture_warnings: None,
             segments: Vec::new(),
+            capture_lease: Default::default(),
         };
         let id = persist_session(&mut db, &outcome, "Untitled recording — 1754900000").unwrap();
 

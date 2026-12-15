@@ -202,7 +202,7 @@ Synthetic [desktop](speech-ui/saved-desktop.png) and
 [390px](speech-ui/saved-mobile.png) views show the real saved-history response.
 
 Startup native recovery and retry controls remain part of
-[#12](https://github.com/nolanmak/FlyOnTheWall/issues/12).
+[#12](https://github.com/nolanmak/Murmur/issues/12).
 
 ## Explicit model setup
 
@@ -226,6 +226,15 @@ saved-audio recovery transcription refuse to start without it, and say how to
 install it. Audio the detector does not hear as speech never reaches Whisper,
 and non-speech around speech inside a chunk is silenced in place, so segment
 times are unchanged.
+
+On macOS, set `FOTW_MUSIC_GATE=1` in the daemon environment to try the
+experimental music gate with Whisper or Parakeet. It uses the built-in Sound
+Analysis classifier on chunks that pass Silero and silences windows classified
+as music or singing with low spoken-speech confidence. It requires no model
+install. The gate defaults to off pending corpus-v2 and M3 Air qualification.
+For offline comparisons, use the same flag with the
+[`vad_gate_eval` Whisper harness](../crates/fotw-stt/examples/vad_gate_eval.rs)
+or the [`parakeet_eval` harness](../crates/fotw-stt/examples/parakeet_eval.rs).
 
 The catalog uses publisher revision
 `5359861c739e955e79d9a303bcbc70fb988958b1`; [its model card](https://huggingface.co/ggerganov/whisper.cpp/blob/5359861c739e955e79d9a303bcbc70fb988958b1/README.md)
@@ -459,7 +468,7 @@ accepts only checksum-verified public small.en weights and the public JFK WAV; i
 exercises both reconnect handoff and local restart without capture devices or paid
 provider calls. These checks do not prove signed-app device recovery, human speech
 quality, cold-start performance or contention between both apps. The roadmap in
-[#124](https://github.com/nolanmak/FlyOnTheWall/issues/124) retains those gates.
+[#124](https://github.com/nolanmak/Murmur/issues/124) retains those gates.
 
 ## Inspecting the live status UI
 
@@ -587,11 +596,13 @@ a durable coverage advance renews the 120-second progress-stall budget; healthy
 long recordings can run beyond that budget while making progress. Native calls cannot be forcibly interrupted. Timeout
 or Cancel revokes constructor/inference output while the job retains admission
 until the actual worker, model and cleanup return. Another retry cannot multiply
-a stuck owner. Model loading follows exclusive source/journal admission, and no
-library mutex spans model construction or inference. Missing/changed assets or
-invalid capture identity/clock retain audio and report failure. The installed
-candidate and managed copy are selected by saved identity and SHA-256, with
-checksum checks around native context creation.
+a stuck owner. No library mutex spans model preparation or inference.
+Whisper selects a configured or managed copy by saved identity and SHA-256,
+and checks the files around native context creation under source/journal
+admission. On macOS, Parakeet starts a helper on the recovery worker's runtime,
+checks the loaded revision against the saved plan, and uses the same Silero
+speech gate as live transcription. Missing models report how to install them,
+and failed preparation retains the original audio.
 
 Authenticated routes under `/api/meetings/{id}/speech-recovery` expose status,
 `retry` and `cancel`. Action bodies are empty objects; clients cannot choose a
@@ -664,7 +675,8 @@ observed elapsed time and fsynced raw PCM byte counts. Both recording pumps
 refresh it every two seconds and before finalization. The first observed Stop
 request freezes the elapsed time while later drain can extend the durable byte
 counts. This timestamp proves a requested Stop, not native teardown completion.
-The archival manifest's later `ended_at_ms` remains a finalization timestamp.
+A clean finalize writes the checkpointed Stop time to the archival manifest's
+`ended_at_ms`, or the finalization time when no Stop was checkpointed.
 
 Clock publication flushes the audio first, fsyncs a temporary checkpoint, then
 renames it atomically and syncs the containing directory on Unix. Recovery

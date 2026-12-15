@@ -3,6 +3,7 @@
 //!
 //! Offline: a fake preparer, a fake `gws`, a fixed calendar, an injected
 //! clock and an in-memory library. Synthetic data only.
+//! Tests that exercise a send with an attachment need the Unix temp writer.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -158,6 +159,7 @@ impl FakeMail {
     fn sent(&self) -> Vec<Sent> {
         self.sent.lock().unwrap().clone()
     }
+    #[cfg(unix)]
     fn answer(&self, a: Result<Option<String>, MailError>) {
         self.answers.lock().unwrap().push(a);
     }
@@ -238,6 +240,7 @@ fn event(uid: &str, start: i64, attendees: Vec<Attendee>) -> ScheduledEvent {
         participation: Participation::Accepted,
         source: "eventkit",
         invitees: Vec::new(),
+        join_url: None,
         ical_uid: Some(format!("ical-{uid}")),
         attendees,
     }
@@ -713,6 +716,7 @@ async fn row_needs_review_approve_schedules_now_and_records_the_decision() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn row_outcome_unknown_only_sends_again_with_its_own_decision() {
     let r = rig();
     let id = r.scheduled().await;
@@ -745,6 +749,7 @@ async fn row_outcome_unknown_only_sends_again_with_its_own_decision() {
 }
 
 impl Rig {
+    #[cfg(unix)]
     async fn reviewed_second(&self) -> String {
         let id = self.meeting_at(T0 + 7 * HOUR, 10, five_attendees());
         self.pass().await;
@@ -806,6 +811,7 @@ async fn row_fingerprint_change_sends_review_scheduled_and_held_back_through_pre
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn an_outcome_unknown_row_stays_put_when_its_inputs_change() {
     let r = rig();
     let id = r.scheduled().await;
@@ -880,6 +886,7 @@ async fn row_scheduled_cancel_returns_to_review_and_records_nothing() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn row_scheduled_send_at_reached_sends_once_to_the_frozen_list() {
     let r = rig();
     let id = r.scheduled().await;
@@ -912,6 +919,7 @@ async fn row_scheduled_send_at_reached_sends_once_to_the_frozen_list() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn row_sending_outcomes_map_per_d13() {
     // spawn failed → back to scheduled, worker paused gws_unavailable.
     let r = rig();
@@ -952,6 +960,7 @@ async fn row_sending_outcomes_map_per_d13() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn row_held_retry_reprepares_or_resends_the_same_snapshot() {
     let r = rig();
     r.preparer.failing("cut", PrepareError::ModelFailed);
@@ -1109,6 +1118,7 @@ async fn effect_auto_to_approval_returns_auto_rows_only() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn effect_domain_removed_refilters_at_send_and_for_new_rows() {
     let r = rig();
     let mut attendees = five_attendees();
@@ -1260,6 +1270,23 @@ async fn a_row_left_sending_at_restart_needs_review() {
 }
 
 #[test]
+#[cfg(unix)]
+fn a_release_send_in_flight_holds_off_a_restart() {
+    use crate::quiescence::{Job, is_running};
+    let r = rig();
+    let _id = r.scheduled_sync();
+    let seen: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let during = Arc::clone(&seen);
+    *r.mail.during_send.lock().unwrap() = Some(Box::new(move || {
+        during.lock().unwrap().push(is_running(Job::ReleaseSend));
+    }));
+    r.tick();
+    assert_eq!(*seen.lock().unwrap(), [true]);
+    *r.mail.during_send.lock().unwrap() = None;
+}
+
+#[test]
+#[cfg(unix)]
 fn cancel_loses_to_a_send_already_running_and_wins_before_it() {
     // Cancel lands first: the send's compare-and-set loses; nothing is sent.
     let r = rig();
@@ -1290,6 +1317,7 @@ fn cancel_loses_to_a_send_already_running_and_wins_before_it() {
 
 impl Rig {
     /// [`Rig::scheduled`] without an async context.
+    #[cfg(unix)]
     fn scheduled_sync(&self) -> String {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1300,6 +1328,7 @@ impl Rig {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn a_due_row_sends_within_30_seconds_of_send_at() {
     let r = rig();
     r.auto_ready();
@@ -1348,6 +1377,7 @@ async fn a_row_overdue_while_paused_goes_to_review_instead_of_sending() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn a_first_time_recipient_forces_review_in_auto_mode() {
     let r = rig();
     r.seed_decisions(ENGINE, 20, 0);
@@ -1414,6 +1444,59 @@ async fn auto_unlocks_from_human_decisions_for_the_current_engine() {
         (state::NEEDS_REVIEW.into(), vec!["auto_locked".into()])
     );
     assert!(!r.control.settings().auto_unlocked);
+}
+
+#[test]
+fn decision_tallies_count_human_outcomes_across_engines() {
+    let db = Db::open_in_memory(&DbKey::from_bytes([9; 32])).unwrap();
+    let conn = db.conn();
+    let library = |approved_unchanged, approved_edited, dropped| store::DecisionTally {
+        engine_id: None,
+        approved_unchanged,
+        approved_edited,
+        dropped,
+    };
+    assert_eq!(
+        store::decision_tallies(conn).unwrap(),
+        vec![library(0, 0, 0)]
+    );
+
+    for (engine, outcome, count) in [
+        (ENGINE, decision::APPROVED_UNCHANGED, 20),
+        (ENGINE, decision::APPROVED_EDITED, 4),
+        (ENGINE, decision::DROPPED, 1),
+        ("other-engine", decision::APPROVED_UNCHANGED, 18),
+        ("other-engine", decision::APPROVED_EDITED, 2),
+        ("other-engine", decision::DROPPED, 4),
+        (ENGINE, decision::AUTO, 1),
+        ("other-engine", decision::SENT_AGAIN, 1),
+        ("excluded-engine", decision::WRONG_EVENT, 1),
+    ] {
+        for _ in 0..count {
+            store::record_decision(conn, "m", engine, outcome, 1).unwrap();
+        }
+    }
+
+    let tallies = store::decision_tallies(conn).unwrap();
+    assert_eq!(tallies[0], library(38, 6, 5));
+    assert_eq!(tallies[0].total(), 49);
+    store::record_decision(conn, "m", "other-engine", decision::DROPPED, 2).unwrap();
+    let tallies = store::decision_tallies(conn).unwrap();
+    assert_eq!(tallies[0].total(), store::AUTO_UNLOCK_REVIEW_MIN);
+    assert_eq!(
+        tallies,
+        vec![
+            library(38, 6, 6),
+            store::DecisionTally {
+                engine_id: Some(ENGINE.into()),
+                ..library(20, 4, 1)
+            },
+            store::DecisionTally {
+                engine_id: Some("other-engine".into()),
+                ..library(18, 2, 5)
+            },
+        ]
+    );
 }
 
 #[tokio::test]
@@ -1617,7 +1700,7 @@ async fn the_owner_notice_goes_out_when_a_row_needs_review() {
     assert_eq!(sent[0].to, ["owner@example.com"]);
     assert_eq!(
         sent[0].subject,
-        "FlyOnTheWall: 1 meeting waiting for release review"
+        "Murmur: 1 meeting waiting for release review"
     );
     r.advance(MIN);
     r.tick();
@@ -1642,6 +1725,114 @@ async fn the_outbox_lists_waiting_rows_oldest_first_with_the_badge() {
     assert!(detail.segments.iter().all(|s| s.retained));
     assert_eq!(detail.subject, "Notes: Planning sync (2026-09-21)");
     assert!(r.control.detail("no-such-meeting").is_none());
+}
+
+#[tokio::test]
+async fn saved_invitee_preference_controls_release_model_names() {
+    use super::{cut::tests::Fake, render, review, summary};
+    use serde_json::{Value, json};
+
+    let r = rig();
+    let mut attendees = five_attendees();
+    attendees[1].display_name = Some("Bea Example".to_owned());
+    let id = r.meeting_at(T0 - HOUR, 10, attendees);
+    r.pass().await;
+    let row = r.row(&id);
+    let mut baseline: Option<(Value, Value, Value, String)> = None;
+
+    for (choice, bytes) in [
+        ("On", Some(&b"true"[..])),
+        ("default", None),
+        ("Off", Some(&b"false"[..])),
+        ("invalid", Some(&b"not a boolean"[..])),
+        ("unreadable", Some(&b"false\xff"[..])),
+    ] {
+        let (input, print) = {
+            let mut db = r.lock();
+            if let Some(bytes) = bytes {
+                crate::invitees::set_enabled(&mut db, false).unwrap();
+                db.conn()
+                    .execute(
+                        "UPDATE settings SET value = CAST(?2 AS TEXT) WHERE key = ?1",
+                        (crate::invitees::ENABLED_KEY, bytes),
+                    )
+                    .unwrap();
+            } else {
+                db.conn()
+                    .execute(
+                        "DELETE FROM settings WHERE key = ?1",
+                        [crate::invitees::ENABLED_KEY],
+                    )
+                    .unwrap();
+            }
+            load_input(&mut db, &row).unwrap()
+        };
+        assert_eq!(input.recipients.len(), row.recipients.len());
+        for (recipient, saved) in input.recipients.iter().zip(&row.recipients) {
+            assert_eq!(recipient.address, saved.address);
+            assert_eq!(recipient.is_self, saved.is_self);
+        }
+
+        let retained = [0];
+        let summary_fake = Fake::new(&[json!({
+            "summary": [{"text": "The plan was agreed.", "citations": [0]}],
+            "decisions": [], "action_items": []
+        })]);
+        let summary = summary::run_with(&summary_fake, "test", &input, &retained)
+            .await
+            .unwrap();
+        let payload = render::render(&input, &retained, &summary).unwrap();
+        let review_fake = Fake::new(&[json!({"findings": []})]);
+        review::run_with(&review_fake, "test", &input, &retained, &payload)
+            .await
+            .unwrap();
+
+        let mut summary_notes: Value =
+            serde_json::from_str(&summary_fake.request(0).user_notes.unwrap()).unwrap();
+        let names = summary_notes["recipient_display_names"].take();
+        let review_packet: Value =
+            serde_json::from_str(&review_fake.request(0).user_notes.unwrap()).unwrap();
+        if let Some((baseline_names, baseline_review, baseline_summary, baseline_print)) = &baseline
+        {
+            assert_eq!(
+                review_packet["review_packet"]["index_map"],
+                baseline_review["review_packet"]["index_map"]
+            );
+            assert!(
+                !review_packet.to_string().contains("Bea Example"),
+                "{choice}"
+            );
+            assert_eq!(&summary_notes, baseline_summary, "{choice}");
+            assert_eq!(&print, baseline_print, "{choice}");
+            if choice == "On" {
+                assert_eq!(&names, baseline_names);
+            } else {
+                assert_eq!(names, json!([]), "{choice}: summary received display names");
+                assert!(
+                    !summary_fake
+                        .request(0)
+                        .user_notes
+                        .unwrap()
+                        .contains("Bea Example"),
+                    "{choice}"
+                );
+            }
+        } else {
+            assert!(names.as_array().unwrap().contains(&json!("Bea Example")));
+            assert!(
+                review_packet["review_packet"]["recipients"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!({
+                        "display_name": "Bea Example",
+                        "first_name": "Bea",
+                        "address_local_part": "bo",
+                        "transcript_speaker": null
+                    }))
+            );
+            baseline = Some((names, review_packet, summary_notes, print));
+        }
+    }
 }
 
 // ================================================== wrong calendar event
@@ -1763,6 +1954,7 @@ async fn wrong_event_drops_from_every_open_state() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn wrong_event_is_refused_once_sent_or_dropped() {
     let r = rig();
     let sent = r.scheduled().await;
@@ -1783,9 +1975,11 @@ async fn wrong_event_is_refused_once_sent_or_dropped() {
 }
 
 /// The row's state while `gws` ran, and what Wrong meeting got then.
+#[cfg(unix)]
 type Seen = (String, Result<(), String>);
 
 #[test]
+#[cfg(unix)]
 fn wrong_event_is_refused_while_sending() {
     let r = Arc::new(rig());
     let id = r.scheduled_sync();

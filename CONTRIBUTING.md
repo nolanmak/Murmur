@@ -1,12 +1,12 @@
 # Contributing
 
-FlyOnTheWall is a macOS meeting recorder written in Rust. This file covers what
+Murmur is a macOS meeting recorder written in Rust. This file covers what
 to install, how to build and test, what the dev-signing setup changes on your
 Mac, how to run the app from source, and what a pull request needs.
 
 **Found a security problem?** Do not open an issue or a pull request. Report it
 privately, as [SECURITY.md](SECURITY.md) describes, through
-<https://github.com/nolanmak/FlyOnTheWall/security/advisories/new>.
+<https://github.com/nolanmak/Murmur/security/advisories/new>.
 
 ## Provenance of code you submit
 
@@ -37,6 +37,8 @@ on you.
 | just | Runs the recipes in `justfile` | `brew install just` or `cargo install just` |
 | cmake | Builds the Opus library that `opusic-sys` bundles. The Command Line Tools do not include it | `brew install cmake` |
 | Node 18 or newer | The web UI tests only (`node --test`). There is nothing to `npm install` | `brew install node`, or any Node installer |
+| Python 3.9 or later | Runs the speech evaluation unit tests in `just test` and `just ci` | Use a `python3` on PATH |
+| Swift 6.0 or later (macOS tests) | Runs the model-free speech protocol and helper checks in `just test` and `just ci` | Use Command Line Tools with `swift --version` reporting 6.0 or later |
 | cargo-deny (optional) | The dependency license check CI runs. `just ci` skips it, and says so, when it is missing | `cargo install --locked cargo-deny` |
 | Windows target (optional) | The Windows cross-check CI runs. `just ci` skips it, and says so, when it is missing | `rustup target add x86_64-pc-windows-msvc` |
 
@@ -45,7 +47,7 @@ on you.
 
 The app itself needs macOS 14.4 or later. The test suite also runs on Linux (CI
 runs it on Ubuntu); there you need a C compiler, `make` and `perl` for the
-vendored OpenSSL that SQLCipher is built against, plus cmake, just and Node.
+vendored OpenSSL that SQLCipher is built against, plus cmake, just, Node and Python 3.9 or later.
 Linux also needs `pkg-config` and the system libdbus development package
 (`sudo apt-get install libdbus-1-dev pkg-config` on Debian/Ubuntu). Secret
 Service uses system libdbus; we do not bundle its C sources.
@@ -56,27 +58,29 @@ Service uses system libdbus; we do not bundle its C sources.
 just ci
 ```
 
-That runs what CI runs (`.github/workflows/ci.yml`), in CI's order:
+This runs the core workspace checks on your machine, in the order below.
 
 | Recipe | What it runs |
 |---|---|
-| `just lint` | `cargo fmt --all --check`, then `cargo clippy --workspace --all-targets -- -D warnings` |
-| `just test` | `cargo test --workspace`, then `node --test crates/fotw-web/tests/ui/*.cjs` |
-| `just deny` | `cargo deny check licenses bans sources`, or a "skipped" line if cargo-deny is not installed |
-| `just seam` | `cargo check -p fotw-audio --target x86_64-pc-windows-msvc`, or a "skipped" line if that target is not installed; then a grep that fails if a macOS audio type appears outside `crates/fotw-audio/src/platform/macos/` |
+| `just lint` | Format check, workspace Clippy on all targets, then daemon Clippy with experimental echo-cancellation hooks enabled. Both lint passes deny warnings. |
+| `just test` | Workspace Rust tests, targeted experimental echo-cancellation tests, Node UI tests, Python speech-evaluation tests, and the model-free smoke-example tests. macOS also runs the Swift protocol and fake-helper checks. |
+| `just deny` | Dependency license, ban and source checks. Prints a skip message if cargo-deny is missing. |
+| `just seam` | Windows cross-check for `fotw-audio` when the Rust target is installed, plus a check that macOS audio types stay inside the macOS platform module. |
+| `just lockfiles` | Resolves the standalone `tools/aec-eval` workspace using its checked-in lockfile, without compiling it. |
 
-Where CI still differs from a local `just ci`:
+The macOS Swift checks use a fake helper with no models or external runtime
+checkout. The [optional runtime-backed helper build](helpers/fotw-speechd/README.md)
+requires Swift 6.2 or later and a verified runtime source checkout.
 
-- CI runs the tests on both `ubuntu-latest` and `macos-15`.
-- CI sets `RUSTFLAGS=-D warnings` on every job, and its lint job runs on
-  Ubuntu. Code compiled only off macOS (`cfg(not(target_os = "macos"))`) is
-  therefore linted in CI but not by `just lint` on a Mac.
-- CI also runs `cargo deny check advisories` as a separate job on every push,
-  every pull request and once a week, so a newly published RustSec advisory
-  turns only that check red. Run it locally with `cargo deny check advisories`.
-- A check that is skipped locally still runs in CI. Install cargo-deny and the
-  Windows target (see [Prerequisites](#prerequisites)) to see those failures
-  before you push.
+[Hosted CI](.github/workflows/ci.yml) runs the Rust and UI test suites on
+`ubuntu-latest` and `macos-15`, lints on Ubuntu, and sets
+`RUSTFLAGS=-D warnings` across jobs. It also runs the Windows target check,
+standalone echo-cancellation evaluations and dependency checks, Linux keyring
+interop, and a help check for the resource QA script. Separate advisory jobs
+run on pushes to main, pull requests and the weekly schedule.
+The `test` job also runs dictation's checks (`crates/murmur`): its Rust tests
+as part of the workspace, plus its loopback-only capture test, Python adapter
+tests and native dialog examples.
 
 The recipes build with 3 parallel cargo jobs so the machine stays usable; set
 `CARGO_BUILD_JOBS` to change that.
@@ -255,9 +259,10 @@ So:
 - To reset permission state: `tccutil reset AudioCapture com.flyonthewall.fotw`
   (the service is `AudioCapture` — `SystemAudioCaptureRequests`, which appears in
   several 2026 blog posts, does not exist).
-- `fotw doctor` runs a real one-second tap and reports whether non-zero samples
-  arrived. There is no public API to query this permission, so a round-trip test
-  is the only truthful answer available.
+- `fotw doctor` reports the macOS version, default output device UID, daemon
+  process status, and tap creation result. It plays a test tone during a
+  one-second system tap. Non-zero samples confirm working capture. Silence
+  during the tone suggests permission denial or an output problem.
 - `fotwd onboard` does the same for both legs *and reads the environment it ran
   in*: it plays a test tone, counts what came back, and then tells you whether
   the result means anything. Run from a shell it will say **"THIS RESULT IS NOT
@@ -295,7 +300,7 @@ So:
    nothing else, in your user trust settings (`security add-trusted-cert -r
    trustRoot -p codeSign`); `codesign` ignores an untrusted identity. No
    administrator trust settings are changed and nothing runs under `sudo`.
-4. **Signatures.** `packaging/build/FlyOnTheWall.app`, `target/debug/fotwd`,
+4. **Signatures.** `packaging/build/Murmur.app`, `target/debug/fotwd`,
    `target/debug/fotw` and the built examples are signed with that identity,
    all under the identifier `com.flyonthewall.fotw`.
 
@@ -348,12 +353,12 @@ just run
    `~/Library/Application Support/com.flyonthewall.fotw/db.sqlite3`, it runs
    the bundle's own `fotwd list` in your terminal. The library database is
    encrypted with a key kept in your login keychain (recorded audio is not; see
-   [README.md](README.md#privacy)), and FlyOnTheWall will not create it until
+   [README.md](README.md#privacy)), and Murmur will not create it until
    you have seen its Recovery Key: the key is printed, you type two of its
    groups back, and then you type the phrase `i have written it down`. Write
    the key on paper. If you stop partway, nothing is created and `just run`
    stops there too.
-3. Launches the app with `open -a "$(pwd)/packaging/build/FlyOnTheWall.app"
+3. Launches the app with `open -a "$(pwd)/packaging/build/Murmur.app"
    --args serve`. The daemon serves the UI on `127.0.0.1` and opens it in your
    browser.
 
@@ -371,9 +376,35 @@ If `just run` finishes and no browser tab opens, read
 `~/Library/Application Support/com.flyonthewall.fotw/fotwd.log`. For example, a
 library whose key is no longer in the keychain is refused there, with
 instructions for `fotwd recover` (run it as
-`packaging/build/FlyOnTheWall.app/Contents/MacOS/fotwd recover`; it records
+`packaging/build/Murmur.app/Contents/MacOS/fotwd recover`; it records
 nothing either). [README.md](README.md) explains the Recovery Key and what to
 back up.
+
+### Device-free CLI and crash recovery
+
+Use a PCM16 or float32 WAV fixture to run capture, batch transcription, and
+summarization through the CLI. The mock provider uses deterministic fixture
+responses, so this workflow needs no audio device, model, or credentials.
+Substitute your fixture path in the examples below.
+
+```sh
+cargo run -p fotw -- record --backend file --input fixtures/meeting.wav --duration 90m --speed 50x --provider mock
+cargo run -p fotw -- transcribe fixtures/meeting.wav --provider mock
+cargo run -p fotw -- recover /path/to/session --provider mock
+```
+
+File recording stops at the requested duration or the end of the WAV and
+prints the session directory. Recovery reads complete records from
+`stt.jsonl`, batch-transcribes uncovered intervals with retained PCM, and
+writes `transcript.jsonl` and `summary.md` beside the original files. Recovery
+leaves the capture files and journal intact. One-shot transcription emits
+timestamped JSON lines to stdout.
+
+For real speech on macOS, use `--provider whisper` (the default) with the
+installed default Whisper model or pass `--model /path/to/ggml-model.bin`.
+The default summary uses timestamped transcript excerpts. To run inference
+with an installed local summary runtime, pass `--summary-config <json>`
+with a configuration matching `fotwd::local_summary::RuntimeConfig`.
 
 ## Tests
 
@@ -402,17 +433,55 @@ Runs `os_store_round_trips_against_the_real_keychain` (in
 Run it when you change the key store in `crates/fotw-secrets`.
 
 > **Warning: this can lock you out of a real library.** Both tests write under
-> FlyOnTheWall's real keychain service, `com.flyonthewall.fotw`. The KEY-01 test
+> Murmur's real keychain service, `com.flyonthewall.fotw`. The KEY-01 test
 > writes a test value to every account the app uses, `db:masterkey` and the
 > four `apikey:*` entries, and deletes them all at the end. On a user account
-> where FlyOnTheWall already has a library, that replaces the library's master
+> where Murmur already has a library, that replaces the library's master
 > key and then deletes it. Run these tests only in a user account that has no
-> FlyOnTheWall library and no stored API keys.
+> Murmur library and no stored API keys.
 
 On macOS, cargo's test binaries are not signed with the dev identity, and the
 code notes that such a binary writing to the login keychain can raise an
 interactive prompt. Run the tests from a desktop session where you can answer
 it, not over SSH.
+
+#### Keychain access across a release update
+
+Before 1.0, test the login Keychain ACL with two distinct Murmur builds
+signed with the release Developer ID and notarized and stapled by the release
+pipeline. Use the same macOS architecture for both builds. Run this check on
+the bundled `fotwd`, which is the executable that opens the library:
+
+```sh
+bash scripts/check-keychain-update.sh /path/to/old.app /path/to/new.app
+```
+
+The check requires different CDHashes and verifies that the new executable
+satisfies the old executable's designated requirement. To test the ACL itself:
+
+1. In a disposable macOS user account or VM with an unlocked login Keychain
+   and no Murmur data, install the old app. Use its bundled `fotwd list`
+   in a Terminal to complete the Recovery Key ceremony and create the test
+   library. Run it again and confirm the old build opens the library without a
+   Keychain prompt. Quit the old app and any running `fotwd` processes.
+2. Replace the app at the same install path, keeping the existing data directory
+   and Keychain item. Run the updated app's bundled `fotwd list` in a fresh
+   process against the same library. Require a successful exit without a
+   Keychain prompt or another Recovery Key ceremony. If a prompt appears,
+   record a failure without granting access, since granting access can change
+   the ACL that the test is measuring.
+3. Repeat the old-to-new test from a clean fixture with the update read running
+   in the intended unattended context, such as a per-user launchd job. Confirm
+   the old build can read the test library in that context before replacing it.
+   A timeout or a failed database open is a failure. Record the macOS version,
+   architecture, build versions, CDHashes, and result for each context.
+
+Run a clean fixture for each test so that earlier approvals cannot mask a
+failure. Self-signed development builds and same-build round trips cannot
+establish the release result. If the signature check passes but the live read
+requires approval, investigate the data-protection Keychain with a provisioned
+access group. Any change of backend must also preserve access to existing
+libraries whose keys are in the login Keychain.
 
 #### `FOTW_ENGINE_LIVE=1`: let a test reach your real `claude` or `codex`
 

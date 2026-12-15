@@ -139,7 +139,7 @@
     return status;
   }
 
-  const refusal = error => (error && typeof error.code === 'string' && error.code ? error.code : 'Could not reach FlyOnTheWall. Try again.');
+  const refusal = error => (error && typeof error.code === 'string' && error.code ? error.code : 'Could not reach Murmur. Try again.');
 
   function line(id, parent, api) {
     const ROUTE = '/api/meetings/' + encodeURIComponent(id) + '/release';
@@ -278,7 +278,7 @@
         paint(doc);
         if (!doc.error) message.textContent = 'Saved.';
       } catch (_) {
-        message.textContent = 'Could not reach FlyOnTheWall. Try again.';
+        message.textContent = 'Could not reach Murmur. Try again.';
       }
       save.disabled = false;
     }
@@ -382,7 +382,7 @@
       } catch (error) {
         // The row probably moved on (D10 compare-and-set): say why, then
         // show where it is now.
-        const why = error && typeof error.code === 'string' && error.code ? error.code : 'Could not reach FlyOnTheWall. Try again.';
+        const why = error && typeof error.code === 'string' && error.code ? error.code : 'Could not reach Murmur. Try again.';
         await loadList();
         if (openId === id) {
           try { paintDetail(await api(LIST + '/' + encodeURIComponent(id))); } catch (_) { /* keep the old pane */ }
@@ -423,7 +423,7 @@
         li.appendChild(make('span', ' ' + (f.reason || '')));
         for (const index of f.indices || []) {
           const seg = segments.find(s => s.index === index);
-          const label = seg ? offset(seg.offset_ms) + ' · ' + seg.speaker + ': ' + seg.text : 'Excerpt ' + index;
+          const label = seg ? seg.timestamp + ' · ' + seg.speaker + ': ' + seg.text : 'Excerpt ' + index;
           const link = li.appendChild(button(label, 'release-finding-' + i + '-excerpt-' + index, 'release-link'));
           link.addEventListener('click', () => {
             const target = segRows.get(index);
@@ -456,7 +456,7 @@
         const box = label.appendChild(input('release-cut-' + seg.index, 'checkbox'));
         box.checked = seg.retained === true;
         box.disabled = true;
-        label.appendChild(make('span', ' ' + offset(seg.offset_ms) + ' · ' + seg.speaker + ' — ' + seg.text));
+        label.appendChild(make('span', ' ' + seg.timestamp + ' · ' + seg.speaker + ' — ' + seg.text));
         segRows.set(seg.index, label);
         boxes.push([seg.index, box]);
       }

@@ -625,6 +625,7 @@ fn many_calendars_merge_and_keep_each_events_source() {
             participation: Participation::Unknown,
             source: "eventkit",
             invitees: Vec::new(),
+            join_url: None,
             ical_uid: None,
             attendees: Vec::new(),
         }],
@@ -867,6 +868,7 @@ fn a_slow_google_account_does_not_cost_the_apple_answer() {
             participation: Participation::Unknown,
             source: "eventkit",
             invitees: Vec::new(),
+            join_url: None,
             ical_uid: None,
             attendees: Vec::new(),
         }],
@@ -1157,7 +1159,7 @@ fn invitees_come_from_the_attendee_list_by_name() {
         "attendees": [
             {"email": "me@example.test", "self": true, "responseStatus": "accepted"},
             {"email": "rafiya@example.test", "responseStatus": "accepted"},
-            {"email": "kit.marlow@example.test", "displayName": "Kit Marlow"},
+            {"email": "kit.marlow@example.test", "displayName": "Kit Marlow", "responseStatus": "tentative"},
             {"email": "c_123@resource.calendar.google.com", "resource": true, "displayName": "Room 4"},
         ],
     }]});
@@ -1172,7 +1174,7 @@ fn the_matched_link_carries_the_invitees() {
         json!({"successful": true, "data": {"items": [{
             "id": "e1", "summary": "Weekly review",
             "start": {"dateTime": "2026-11-12T18:00:00Z"}, "end": {"dateTime": "2026-11-12T18:30:00Z"},
-            "attendees": [{"email": "rafiya@example.test"}],
+            "attendees": [{"email": "rafiya@example.test", "responseStatus": "accepted"}],
         }]}}),
     )]);
     let lookup: Arc<dyn CalendarLookup> = Arc::new(ComposioCalendar::new(
@@ -1191,10 +1193,47 @@ fn the_matched_link_carries_the_invitees() {
 #[test]
 fn the_invitee_names_switch_is_saved() {
     let (c, _) = control(FakeComposio::replying(vec![]));
-    assert!(c.read().invitee_names, "on by default");
+    assert!(!c.read().invitee_names, "off by default");
+    c.act(CalendarAction::SetInviteeNames { enabled: true })
+        .unwrap();
+    assert!(c.read().invitee_names);
     c.act(CalendarAction::SetInviteeNames { enabled: false })
         .unwrap();
     assert!(!c.read().invitee_names);
+}
+
+#[test]
+fn an_unreadable_invitee_names_switch_reports_how_to_reset_it() {
+    let mut db = db();
+    let key = fotwd::invitees::ENABLED_KEY;
+    fotwd::invitees::set_enabled(&mut db, false).unwrap();
+    db.conn()
+        .execute(
+            "UPDATE settings SET value = CAST(?2 AS TEXT) WHERE key = ?1",
+            (key, &b"false\xff"[..]),
+        )
+        .unwrap();
+    let store = Box::leak(Box::new(InMemoryKeyStore::new()));
+    let control = composio::CalendarSettingsControl::new(db, store, FakeComposio::replying(vec![]));
+    let state = control.read();
+    assert!(!state.invitee_names);
+    assert!(state.invitee_names_needs_repair);
+    assert!(state.error.unwrap().contains("Save your choice again"));
+
+    control
+        .act(CalendarAction::SetInviteeNames { enabled: false })
+        .unwrap();
+    let state = control.read();
+    assert!(!state.invitee_names);
+    assert!(!state.invitee_names_needs_repair);
+    assert!(state.error.is_none());
+
+    control
+        .act(CalendarAction::SetInviteeNames { enabled: true })
+        .unwrap();
+    let state = control.read();
+    assert!(state.invitee_names);
+    assert!(state.error.is_none());
 }
 
 #[test]
@@ -1247,7 +1286,7 @@ fn fixing_recent_names_looks_up_each_calendar_meetings_invite() {
         "id": "evt-1", "summary": "Weekly review",
         "start": {"dateTime": composio::rfc3339_utc(now - 3_600_000)},
         "end": {"dateTime": composio::rfc3339_utc(now - 1_800_000)},
-        "attendees": [{"email": "rafiya@example.test"}, {"email": "me@example.test", "self": true}],
+        "attendees": [{"email": "rafiya@example.test", "responseStatus": "accepted"}, {"email": "me@example.test", "self": true}],
     }]}});
     let http = FakeComposio::replying(vec![(200, event)]);
     let c = composio::CalendarSettingsControl::new(db, store, http);
@@ -1309,7 +1348,7 @@ fn fixing_recent_names_adds_new_invitees_to_a_partial_list() {
         "id": "evt-1", "summary": "Weekly review",
         "start": {"dateTime": composio::rfc3339_utc(now - 3_600_000)},
         "end": {"dateTime": composio::rfc3339_utc(now - 1_800_000)},
-        "attendees": [{"email": "rafiya@example.test"}, {"email": "matt@example.test", "displayName": "Pat Rivera"}],
+        "attendees": [{"email": "rafiya@example.test", "responseStatus": "accepted"}, {"email": "matt@example.test", "displayName": "Pat Rivera", "responseStatus": "accepted"}],
     }]}});
     let c = composio::CalendarSettingsControl::new(
         db,
@@ -1321,4 +1360,18 @@ fn fixing_recent_names_adds_new_invitees_to_a_partial_list() {
     let stored = c.invitees_for_tests(&id);
     assert_eq!(stored.names, ["Pat Rivera", "Rafiya"]);
     assert_eq!(stored.corrections[0].from, "Raphael");
+}
+
+#[test]
+fn fixing_recent_names_reports_an_invalid_invitee_map() {
+    let mut db = db();
+    let mut meeting = fotw_store::NewMeeting::new("dev-1", "UTC");
+    meeting.started_at_ms = fotw_store::now_ms() - 3_600_000;
+    meeting.calendar_uid = Some("checklist".to_owned());
+    db.meetings().create(meeting).unwrap();
+    db.put_setting(fotwd::invitees::SETTINGS_KEY, "{").unwrap();
+    let store = Box::leak(Box::new(InMemoryKeyStore::new()));
+    let control = composio::CalendarSettingsControl::new(db, store, FakeComposio::replying(vec![]));
+    let error = control.fix_recent_names().unwrap_err();
+    assert!(error.contains("Could not update saved invitees"));
 }

@@ -1,4 +1,4 @@
-//! `fotwd` — the FlyOnTheWall daemon, and the command line for its library.
+//! `fotwd` — the Murmur daemon, and the command line for its library.
 //!
 //! `fotwd serve` is what the app bundle runs: the loopback web dashboard,
 //! recordings started from it, transcription with Deepgram or on-device
@@ -35,7 +35,7 @@ use fotw_shell::StartOrigin;
 use fotw_store::{ArchiveOptions, Db};
 use fotw_summarize::template::{TemplateSet, default_templates_dir};
 use fotwd::audit::{AuditKind, AuditLog};
-use fotwd::consent::{DisclosureKit, JurisdictionSignals, Rules};
+use fotwd::consent::{JurisdictionSignals, Rules};
 use fotwd::persist;
 use fotwd::secrets;
 use fotwd::session::{self, Transcription};
@@ -214,7 +214,8 @@ async fn run_cli(args: Vec<String>) -> ExitCode {
             }
         }
         Some("disclose") => {
-            let kit = DisclosureKit::default();
+            let root = args.get(1).map_or_else(default_root, PathBuf::from);
+            let kit = fotwd::disclosure::kit_for_library(&root);
             println!("── paste into the meeting chat ──");
             println!("{}", kit.chat_notice());
             println!();
@@ -225,6 +226,7 @@ async fn run_cli(args: Vec<String>) -> ExitCode {
             println!("{}", kit.verbal_script());
             ExitCode::SUCCESS
         }
+        Some("disclosure-record") => disclosure_record(&args[1..]),
         Some("onboard") => onboard(),
         Some("detect") => {
             let secs = args
@@ -234,7 +236,7 @@ async fn run_cli(args: Vec<String>) -> ExitCode {
             detect(secs)
         }
         Some("dedupe") => dedupe_command(&args[1..]),
-        Some("engine") => engine_command(&args[1..]),
+        Some("engine") => engine_command(&args[1..]).await,
         Some("stt") => stt_command(&args[1..]).await,
         Some("key") => key_command(&args[1..]),
         Some("recover") => {
@@ -247,6 +249,7 @@ async fn run_cli(args: Vec<String>) -> ExitCode {
                 args[1..].iter().filter(|a| !a.starts_with("--")).collect();
             let Some(id) = positional.first().map(|s| (*s).clone()) else {
                 eprintln!("usage: fotwd summarize <meeting-id> [dir] [--template <slug>]");
+                eprintln!("Retries summary generation only.");
                 return ExitCode::FAILURE;
             };
             let root = positional
@@ -264,8 +267,16 @@ async fn run_cli(args: Vec<String>) -> ExitCode {
             let root = args.get(1).map_or_else(default_root, PathBuf::from);
             list(root)
         }
+        Some("release-unlock-review") => {
+            if args.len() > 2 || args.get(1).is_some_and(|arg| arg.starts_with('-')) {
+                eprintln!("usage: fotwd release-unlock-review [dir]");
+                return ExitCode::FAILURE;
+            }
+            let root = args.get(1).map_or_else(default_root, PathBuf::from);
+            release_unlock_review(&root)
+        }
         Some("retention") => {
-            let pos = positionals(&args[1..], &["--days", "--budget-gib"]);
+            let pos = positionals(&args[1..], &["--days", "--budget-gib", "--meeting-days"]);
             let root = pos.first().map_or_else(default_root, PathBuf::from);
             retention_command(root, &args[1..])
         }
@@ -303,16 +314,17 @@ async fn run_cli(args: Vec<String>) -> ExitCode {
         _ => {
             eprintln!(
                 "usage: fotwd <serve [dir] [--port <n>] | shell [dir] [--port <n>] | record [seconds] [dir] [--i-have-consent] | \
-                 list [dir] | summarize <id> [dir] [--template <slug>] | disclose | \
+                 list [dir] | summarize <id> [dir] [--template <slug>] | disclose [dir] | disclosure-record <id> <channel> <actor> <notice> [--at-ms <ms>] [--dir <dir>] | \
                  onboard | detect [seconds] | \
-                 retention [dir] [--apply] [--days <n>] [--budget-gib <n>] | \
-                 key <set <provider>|list> | engine [off|local|anthropic|claude-cli|codex-cli] | \
+                 retention [dir] [--apply] [--days <n>] [--budget-gib <n>] [--meeting-days <n>] | \
+                 key <set <provider>|list> | engine [off|local|download-local|anthropic|claude-cli|codex-cli] | \
                  stt [models|local|fallback [--model <name|path>] [--language <code>]|deepgram|test <wav>] | \
                  dedupe <id|--all> [dir] [--revert <transcript-id>] | \
                  recover [dir] [--check] | \
                  retitle-legacy [dir] [--apply] | \
                  templates <list|install|show <slug>> | \
                  export <id> [dir] [--format md|txt|json] [--out <file>] | \
+                 release-unlock-review [dir] | \
                  export-all <dest> [dir] [--audio] [--resume] [--yes-plaintext] | \
                  export-okf <dest> [dir] | \
                  mcp [dir] | \
@@ -451,8 +463,10 @@ fn templates_command(args: &[String]) -> ExitCode {
 /// the library-open banner and any error go to stderr so they cannot corrupt
 /// the stream.
 fn mcp_command(args: &[String]) -> ExitCode {
-    let root = positionals(args, &[])
-        .first()
+    let parsed = fotwd::mcp::parse_args(args);
+    let root = parsed
+        .dir
+        .as_deref()
         .map_or_else(default_root, PathBuf::from);
     let db = match open_db(&root) {
         Ok(d) => d,
@@ -462,7 +476,10 @@ fn mcp_command(args: &[String]) -> ExitCode {
         }
     };
     eprintln!("fotwd mcp: serving the meeting library over stdio");
-    match fotwd::mcp::Server::new(db).serve_stdio() {
+    match fotwd::mcp::Server::new(db)
+        .with_client(parsed.client)
+        .serve_stdio()
+    {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("fotwd: mcp server: {e}");
@@ -616,7 +633,7 @@ fn export_all_command(args: &[String]) -> ExitCode {
     println!("  ⚠  THIS ARCHIVE WILL NOT BE ENCRYPTED.");
     println!("     Your library database is stored encrypted. This archive is not:");
     println!("     every transcript, note and summary will be readable by anyone who");
-    println!("     can read these files. Deleting a meeting in FlyOnTheWall will not");
+    println!("     can read these files. Deleting a meeting in Murmur will not");
     println!("     reach into it.");
     if include_audio {
         println!("     The audio files are copied as they are on disk, where they are");
@@ -751,6 +768,20 @@ async fn record(root: PathBuf, seconds: u64, acknowledged: bool) -> ExitCode {
         return ExitCode::FAILURE;
     }
     println!();
+
+    let meeting_days =
+        match open_db(&root).and_then(|db| fotwd::retention::configured_meeting_days(&db)) {
+            Ok(days) => days,
+            Err(error) => {
+                eprintln!("fotwd: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+    let preflight = fotwd::disclosure::Preflight {
+        acknowledged_at_ms: acknowledged.then(fotw_store::now_ms),
+        meeting_days: Some(meeting_days),
+    };
+    println!("  local meeting lifetime: {meeting_days} days from capture start");
 
     // Resolve the frozen policy before audit or any speech/provider setup.
     let scope = match fotwd::capture_settings::configured(&root) {
@@ -890,12 +921,16 @@ async fn record(root: PathBuf, seconds: u64, acknowledged: bool) -> ExitCode {
     println!("  sessions   : {}", root.display());
     println!();
 
-    match session::run(
+    match session::run_with_control(
         &root,
         system,
         mic,
         transcription,
         Duration::from_secs(seconds),
+        session::SessionControl {
+            preflight: Some(preflight),
+            ..Default::default()
+        },
     )
     .await
     {
@@ -954,11 +989,22 @@ async fn record(root: PathBuf, seconds: u64, acknowledged: bool) -> ExitCode {
             let data_root = data_root_of(&root);
             let mut archived = None;
             let mut persisted_id = None;
-            match open_db(&root) {
+            // The session's capture lease is held until the meeting is saved,
+            // so a daemon's start-up recovery cannot index it first.
+            let library = open_db(&root).map(|mut db| {
+                let saved = persist::persist_capture_for_review(&mut db, &outcome, None);
+                (db, saved)
+            });
+            outcome.capture_lease.release();
+            match library {
                 Err(e) => eprintln!("  ! could not open the library: {e}"),
-                Ok(mut db) => match persist::persist_session(&mut db, &outcome, &default_title()) {
+                Ok((mut db, saved)) => match saved {
                     Err(e) => eprintln!("  ! could not add to the library: {e}"),
-                    Ok(id) => {
+                    Ok(None) => {
+                        eprintln!("  ! no audio or notes were captured");
+                        return ExitCode::FAILURE;
+                    }
+                    Ok(Some(id)) => {
                         println!("  meeting    : {id}");
                         persisted_id = Some(id.clone());
                         match fotwd::retention::promote_session(
@@ -991,6 +1037,11 @@ async fn record(root: PathBuf, seconds: u64, acknowledged: bool) -> ExitCode {
                         }
                     }
                 },
+            }
+
+            if persisted_id.is_none() {
+                eprintln!("    Recording files remain at {}", outcome.dir.display());
+                return ExitCode::FAILURE;
             }
 
             // Enrichment (#67/#68): title, summary, action items — derived
@@ -1054,7 +1105,13 @@ async fn record(root: PathBuf, seconds: u64, acknowledged: bool) -> ExitCode {
 fn onboard() -> ExitCode {
     use fotwd::onboard::{Environment, HostProbe, PROBE_WINDOW, Report, Step, interpret};
 
-    println!("FlyOnTheWall onboarding");
+    println!("Murmur onboarding");
+    println!();
+    #[cfg(target_os = "macos")]
+    if platform::macos::likely_builtin_speaker_route() {
+        println!("  Your default audio devices appear to be built in.");
+    }
+    println!("  Use headphones during calls to keep remote voices out of your microphone.");
     println!();
     println!("  What is about to happen:");
     println!("    1. a one-second recording of your microphone");
@@ -1136,9 +1193,8 @@ fn detect(seconds: u64) -> ExitCode {
     // a StartCapture.
     let mut shell = ShellCore::new();
 
-    println!("FlyOnTheWall detect — {seconds}s, recording nothing");
+    println!("Murmur detect — {seconds}s, recording nothing");
     println!("  conjunction: a known conferencing app AND that app holding the mic");
-    println!("  (or a calendar match, once EventKit lands — MTG-01)");
     println!();
 
     let started = std::time::Instant::now();
@@ -1253,6 +1309,39 @@ fn textwrap(s: &str, width: usize) -> Vec<String> {
     out
 }
 
+fn disclosure_record(args: &[String]) -> ExitCode {
+    let args_pos = positionals(args, &["--at-ms", "--dir"]);
+    let [id, channel, actor, notice] = args_pos.as_slice() else {
+        eprintln!(
+            "usage: fotwd disclosure-record <id> <channel> <actor> <notice> [--at-ms <ms>] [--dir <dir>]"
+        );
+        return ExitCode::FAILURE;
+    };
+    let at = if args.iter().any(|arg| arg == "--at-ms") {
+        let Some(at) = flag_value(args, "--at-ms").and_then(|value| value.parse().ok()) else {
+            eprintln!("fotwd: --at-ms takes a Unix timestamp in milliseconds");
+            return ExitCode::FAILURE;
+        };
+        at
+    } else {
+        fotw_store::now_ms()
+    };
+    let root = flag_value(args, "--dir").map_or_else(default_root, PathBuf::from);
+    match open_db(&root).and_then(|mut db| {
+        db.record_disclosure(id, channel, notice, actor, at)
+            .map_err(|error| error.to_string())
+    }) {
+        Ok(()) => {
+            println!("Disclosure recorded.");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("fotwd: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// `fotwd retention [dir] [--apply] [--days <n>] [--budget-gib <n>]`.
 ///
 /// **Dry run unless `--apply` is passed**, and that default is not a
@@ -1262,9 +1351,6 @@ fn textwrap(s: &str, width: usize) -> Vec<String> {
 /// policy the user configured; this command is how they see what that policy
 /// means before trusting it.
 fn retention_command(root: PathBuf, args: &[String]) -> ExitCode {
-    use fotwd::retention::{self, SweepMode};
-
-    let data_root = data_root_of(&root);
     let mut db = match open_db(&root) {
         Ok(d) => d,
         Err(e) => {
@@ -1273,42 +1359,104 @@ fn retention_command(root: PathBuf, args: &[String]) -> ExitCode {
         }
     };
 
-    // Settings changes land before the plan is computed, so `--budget-gib 5
-    // --apply` shows and carries out the *new* budget rather than the old one.
-    let mut settings = retention::settings(&db);
-    let mut changed = false;
-    if let Some(v) = flag_value(args, "--days") {
-        match v.parse::<u32>() {
-            Ok(d) => {
-                settings.default_days = d;
-                changed = true;
-            }
-            Err(_) => {
-                eprintln!("fotwd: --days takes a whole number of days");
-                return ExitCode::FAILURE;
-            }
+    retention_with_db(&mut db, &root, args)
+}
+
+fn retention_with_db(db: &mut Db, root: &std::path::Path, args: &[String]) -> ExitCode {
+    use fotwd::retention::{self, SweepMode};
+
+    if args.iter().any(|arg| arg == "--meeting-days") {
+        if args
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "--apply" | "--days" | "--budget-gib"))
+        {
+            eprintln!("fotwd: set --meeting-days separately from audio policy changes and --apply");
+            return ExitCode::FAILURE;
         }
+        let result = flag_value(args, "--meeting-days")
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| "--meeting-days takes a positive whole number of days".to_owned())
+            .and_then(|days| retention::set_meeting_days(db, days).map(|()| days));
+        return match result {
+            Ok(days) => {
+                println!("New meetings expire {days} days after capture starts.");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("fotwd: {error}");
+                ExitCode::FAILURE
+            }
+        };
     }
-    if let Some(v) = flag_value(args, "--budget-gib") {
-        match v.parse::<f64>() {
-            Ok(g) if g >= 0.0 => {
-                settings.budget_bytes = (g * 1_073_741_824.0) as u64;
-                changed = true;
-            }
-            _ => {
-                eprintln!("fotwd: --budget-gib takes a non-negative number");
-                return ExitCode::FAILURE;
-            }
+
+    let data_root = data_root_of(root);
+    let days = match flag_value(args, "--days")
+        .map(|value| value.parse::<u32>())
+        .transpose()
+    {
+        Ok(days) => days,
+        Err(_) => {
+            eprintln!("fotwd: --days takes a whole number of days");
+            return ExitCode::FAILURE;
         }
+    };
+    let budget = match flag_value(args, "--budget-gib")
+        .map(|value| value.parse::<f64>())
+        .transpose()
+    {
+        Ok(None) => None,
+        Ok(Some(gib)) if gib >= 0.0 => Some(gib * 1_073_741_824.0),
+        _ => {
+            eprintln!("fotwd: --budget-gib takes a non-negative number");
+            return ExitCode::FAILURE;
+        }
+    };
+    let replacement = days
+        .zip(budget)
+        .filter(|(_, bytes)| *bytes < u64::MAX as f64);
+    let mut settings = match (retention::settings(db), replacement) {
+        (Ok(settings), _) => settings,
+        (Err(retention::SettingsError::Damaged), Some((default_days, budget_bytes))) => {
+            let replacement = fotw_pipeline::retention::RetentionSettings {
+                default_days,
+                budget_bytes: budget_bytes as u64,
+            };
+            return match retention::set_settings(db, &replacement) {
+                Ok(()) => {
+                    println!(
+                        "Saved replacement retention settings. Run retention again to preview or apply them."
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!(
+                        "fotwd: could not save replacement retention settings: {error}. Retry when the library is available."
+                    );
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        (Err(error), _) => {
+            eprintln!("fotwd: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Some(days) = days {
+        settings.default_days = days;
     }
-    if changed && let Err(e) = retention::set_settings(&mut db, &settings) {
-        eprintln!("fotwd: {e}");
+    if let Some(budget) = budget {
+        settings.budget_bytes = budget as u64;
+    }
+    if (days.is_some() || budget.is_some())
+        && let Err(error) = retention::set_settings(db, &settings)
+    {
+        eprintln!("fotwd: {error}");
         return ExitCode::FAILURE;
     }
 
     // Finish any promotion an earlier run left half-done first, or the
     // accounting below is missing whatever is still sitting in `sessions/`.
-    for outcome in retention::resume_promotions(&mut db, &data_root) {
+    for outcome in retention::resume_promotions(db, &data_root) {
         match outcome {
             Ok(p) => println!(
                 "  archived   : {} (deferred from an earlier run)",
@@ -1320,7 +1468,7 @@ fn retention_command(root: PathBuf, args: &[String]) -> ExitCode {
 
     let apply = args.iter().any(|a| a == "--apply");
     let now = fotw_store::now_ms().max(0) as u64;
-    if apply && retention::recording_in_flight(&root, now) {
+    if apply && retention::recording_in_flight(root, now) {
         // Same rule the background sweeper follows, for the same reason:
         // competing for disk I/O with a live capture is how buffers get
         // dropped.
@@ -1334,7 +1482,7 @@ fn retention_command(root: PathBuf, args: &[String]) -> ExitCode {
     } else {
         SweepMode::DryRun
     };
-    match retention::sweep(&mut db, &data_root, now, mode) {
+    match retention::sweep(db, &data_root, now, mode) {
         Ok(report) => {
             print!("{}", report.render());
             if report.errors.is_empty() {
@@ -1350,18 +1498,60 @@ fn retention_command(root: PathBuf, args: &[String]) -> ExitCode {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn a_retention_partial_update_refuses_to_replace_an_invalid_policy() {
+    let root = tempfile::tempdir().unwrap();
+    let mut db = Db::open_in_memory(&fotw_store::DbKey::from_bytes([7; 32])).unwrap();
+    let key = fotwd::retention::SETTINGS_KEY;
+    db.put_setting(key, "{").unwrap();
+    let args = ["--days".to_owned(), "90".to_owned(), "--apply".to_owned()];
+    assert_eq!(
+        retention_with_db(&mut db, &root.path().join("sessions"), &args),
+        ExitCode::FAILURE
+    );
+    assert_eq!(db.get_setting(key).unwrap().as_deref(), Some("{"));
+}
+
 /// Open the library beside the sessions, keyed from the OS keychain.
 fn open_db(root: &std::path::Path) -> Result<Db, String> {
     fotwd::open_library(root)
 }
 
-/// The placeholder a meeting is persisted under, before enrichment names it.
-///
-/// The same mint as the daemon's (`recording::persist_and_promote`) and
-/// deliberately so: two spellings of "untitled" would be two guards to keep in
-/// step with [`fotwd::enrich`]'s replaceability test.
-fn default_title() -> String {
-    fotwd::enrich::dated_fallback_title(fotw_store::now_ms())
+fn release_unlock_review(root: &std::path::Path) -> ExitCode {
+    use fotwd::release::store::{AUTO_UNLOCK_REVIEW_MIN, decision_tallies};
+
+    let tallies =
+        match open_db(root).and_then(|db| decision_tallies(db.conn()).map_err(|e| e.to_string())) {
+            Ok(tallies) => tallies,
+            Err(e) => {
+                eprintln!("fotwd: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+
+    for tally in tallies {
+        let total = tally.total();
+        let scope = match tally.engine_id.as_deref() {
+            Some(engine) => format!("Engine {engine:?}"),
+            None => {
+                let status = if total >= AUTO_UNLOCK_REVIEW_MIN {
+                    "ready"
+                } else {
+                    "pending"
+                };
+                println!(
+                    "Threshold review {status} ({total}/{AUTO_UNLOCK_REVIEW_MIN} human decisions)"
+                );
+                "Library".to_owned()
+            }
+        };
+        println!(
+            "{scope}: {total} human decisions, {} approved unchanged, {} approved edited, {} dropped",
+            tally.approved_unchanged, tally.approved_edited, tally.dropped
+        );
+    }
+    ExitCode::SUCCESS
 }
 
 fn list(root: PathBuf) -> ExitCode {
@@ -1474,17 +1664,45 @@ fn dedupe_command(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `fotwd engine [claude-cli --i-acknowledge-egress [--binary <path>] | off]`.
-///
-/// The CLI engine is opt-in with a recorded acknowledgement, because a
-/// `claude` binary on PATH is not consent: the transcript leaves the machine
-/// through it exactly as it would through an API key (KEY-04), and the
-/// resolver refuses the CLI until the user has said they know that.
-fn engine_command(args: &[String]) -> ExitCode {
+/// Report or update the summary destination, or explicitly install pinned
+/// public local artifacts. Hosted destinations require recorded acknowledgement.
+async fn engine_command(args: &[String]) -> ExitCode {
     use fotw_web::SummaryPolicy;
     use fotwd::engine::{CliKind, SETTINGS_KEY, SummarizeSettings};
 
     let root = default_root();
+    #[cfg(target_os = "macos")]
+    if args.first().is_some_and(|arg| arg == "download-local") {
+        let result = async {
+            let catalog = fotwd::local_summary::catalog::Catalog::bundled()?;
+            let id = args.get(1).ok_or_else(|| {
+                let ids = catalog.models().iter().map(|model| model.id.as_str()).collect::<Vec<_>>();
+                format!("Choose a local summary model: {}", ids.join(", "))
+            })?;
+            let model = catalog.model(id).ok_or("Unknown local summary model.")?;
+            if args.get(2).map(String::as_str) != Some("--i-acknowledge-download") || args.len() != 3 {
+                return Err(format!(
+                    "Download {} ({} model bytes, {}) from Hugging Face and the pinned llama.cpp runtime ({} bytes) from GitHub. Re-run with --i-acknowledge-download.",
+                    model.label, model.download_bytes().unwrap_or_default(), model.license,
+                    catalog.runtime().archive_bytes,
+                ));
+            }
+            std::fs::create_dir_all(&root).map_err(|_| "Could not create the library directory.")?;
+            let job = fotwd::local_summary::provision::begin(
+                std::sync::Arc::new(catalog), id.clone(), root.clone(), |_| {},
+            )?;
+            job.wait().await?;
+            println!("Local model installed. Select it with fotwd engine local --model {id}.");
+            Ok::<_, String>(())
+        }.await;
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("fotwd: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let mut db = match open_db(&root) {
         Ok(d) => d,
         Err(e) => {
@@ -1507,8 +1725,22 @@ fn engine_command(args: &[String]) -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             if settings.policy == Some(SummaryPolicy::LocalOnly) {
+                println!("  summary    : On this Mac");
                 println!(
-                    "  engine     : local-only — local model setup is required; no hosted fallback"
+                    "  model      : {}",
+                    settings
+                        .local_model
+                        .as_deref()
+                        .unwrap_or("choose with fotwd engine local --model MODEL")
+                );
+                #[cfg(target_os = "macos")]
+                println!(
+                    "  package    : {}",
+                    if fotwd::engine::local_package_present(&db, &settings) {
+                        "installed; verified again at launch"
+                    } else {
+                        "setup required; use fotwd engine download-local MODEL"
+                    }
                 );
                 return ExitCode::SUCCESS;
             }
@@ -1564,46 +1796,60 @@ fn engine_command(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Some(mode @ ("off" | "local")) => match write(
-            &mut db,
-            &SummarizeSettings {
-                policy: Some(if mode == "off" {
-                    SummaryPolicy::Off
-                } else {
-                    SummaryPolicy::LocalOnly
-                }),
-                ..SummarizeSettings::default()
-            },
-        ) {
-            Ok(()) => {
-                if mode == "off" {
-                    println!("  engine     : off — stored hosted keys are not used");
-                } else {
-                    println!(
-                        "  engine     : local-only — local model setup required; no hosted fallback"
-                    );
+        Some(mode @ ("off" | "local")) => {
+            let mut settings = SummarizeSettings::read(&db);
+            if mode == "local" && args.len() > 1 {
+                let [_, flag, id] = args else {
+                    eprintln!("usage: fotwd engine local [--model MODEL]");
+                    return ExitCode::FAILURE;
+                };
+                #[cfg(unix)]
+                let known = fotwd::local_summary::catalog::Catalog::bundled()
+                    .is_ok_and(|catalog| catalog.model(id).is_some());
+                // The local summary runtime is Unix-only, so no model can be chosen here.
+                #[cfg(not(unix))]
+                let known = false;
+                if flag != "--model" || !known {
+                    eprintln!("fotwd: choose an exact model ID from the bundled catalog");
+                    return ExitCode::FAILURE;
                 }
-                ExitCode::SUCCESS
+                settings.local_model = Some(id.clone());
             }
-            Err(e) => {
-                eprintln!("fotwd: {e}");
-                ExitCode::FAILURE
+            settings.policy = Some(if mode == "off" {
+                SummaryPolicy::Off
+            } else {
+                SummaryPolicy::LocalOnly
+            });
+            settings.cli_enabled = false;
+            settings.acknowledged_egress = false;
+            match write(&mut db, &settings) {
+                Ok(()) => {
+                    println!(
+                        "  summary    : {}",
+                        if mode == "off" { "Off" } else { "On this Mac" }
+                    );
+                    println!("  Hosted requests already sent cannot be recalled.");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("fotwd: {error}");
+                    ExitCode::FAILURE
+                }
             }
-        },
+        }
         Some("anthropic") => {
             if !args.iter().any(|arg| arg == "--i-acknowledge-egress") {
                 eprintln!("This sends meeting transcripts and notes to api.anthropic.com.");
                 eprintln!("Re-run with --i-acknowledge-egress to select that destination.");
                 return ExitCode::FAILURE;
             }
-            match write(
-                &mut db,
-                &SummarizeSettings {
-                    policy: Some(SummaryPolicy::Anthropic),
-                    acknowledged_egress: true,
-                    ..SummarizeSettings::default()
-                },
-            ) {
+            let settings = SummarizeSettings {
+                policy: Some(SummaryPolicy::Anthropic),
+                cli_enabled: false,
+                acknowledged_egress: true,
+                ..SummarizeSettings::read(&db)
+            };
+            match write(&mut db, &settings) {
                 Ok(()) => {
                     println!("  engine     : anthropic selected; a stored API key is required");
                     ExitCode::SUCCESS
@@ -1648,6 +1894,7 @@ fn engine_command(args: &[String]) -> ExitCode {
                 cli_enabled: true,
                 acknowledged_egress: true,
                 cli_kind: kind,
+                local_model: SummarizeSettings::read(&db).local_model,
                 binary: flag_value(args, "--binary").unwrap_or_else(|| kind.default_binary()),
             };
             match write(&mut db, &settings) {
@@ -1689,7 +1936,7 @@ fn engine_command(args: &[String]) -> ExitCode {
         }
         Some(other) => {
             eprintln!(
-                "usage: fotwd engine [off|local|anthropic --i-acknowledge-egress|\
+                "usage: fotwd engine [off|local [--model MODEL]|download-local MODEL --i-acknowledge-download|anthropic --i-acknowledge-egress|\
                  claude-cli|codex-cli --i-acknowledge-egress [--binary <path>]]"
             );
             eprintln!("fotwd: unknown engine `{other}`");
@@ -2225,7 +2472,7 @@ async fn stt_test(
     use std::time::Instant;
 
     use fotw_pipeline::resample::{Downmixer, Resampler16k};
-    use fotw_stt::{LocalStream, LocalStreamConfig, Source, StreamEvent, WhisperEngine};
+    use fotw_stt::{LocalStream, LocalStreamConfig, Source, WhisperEngine};
 
     let audio = match fotw_audio::wav::read(wav) {
         Ok(a) => a,
@@ -2263,7 +2510,8 @@ async fn stt_test(
             return ExitCode::FAILURE;
         }
         let engine = WhisperEngine::new(&path, settings.language())
-            .with_speech_gate(fotwd::stt::vad_model_path(data_root));
+            .with_speech_gate(fotwd::stt::vad_model_path(data_root))
+            .with_music_gate(fotw_stt::music::evaluation_enabled());
         if let Err(e) = engine.load() {
             eprintln!("fotwd: {e}");
             return ExitCode::FAILURE;
@@ -2280,21 +2528,7 @@ async fn stt_test(
     for piece in pcm.chunks(320) {
         stream.write(piece);
     }
-    let mut lines = 0usize;
-    let print = async {
-        while let Some(event) = events.recv().await {
-            match event {
-                StreamEvent::Final(seg) => {
-                    lines += 1;
-                    let s = seg.start_ms / 1_000;
-                    println!("  [{:02}:{:02}] {}", s / 60, s % 60, seg.text);
-                }
-                StreamEvent::Error(e) => eprintln!("  ! {e}"),
-                _ => {}
-            }
-        }
-    };
-    let (_, ()) = tokio::join!(stream.close(), print);
+    let (lines, status) = finish_stt_test(stream.close(), &mut events).await;
 
     let seconds = pcm.len() as f64 / 16_000.0;
     let took = started.elapsed().as_secs_f64();
@@ -2303,10 +2537,45 @@ async fn stt_test(
         "  {lines} line(s) from {seconds:.1}s of audio in {took:.1}s ({:.1}x real time)",
         seconds / took.max(0.001)
     );
-    if lines == 0 {
+    if status != ExitCode::SUCCESS {
+        eprintln!("  ! transcription diagnostic incomplete");
+    } else if lines == 0 {
         println!("  (nothing recognized: is there speech in the file, and is it loud enough?)");
     }
-    ExitCode::SUCCESS
+    status
+}
+
+#[cfg(any(target_os = "macos", test))]
+async fn finish_stt_test(
+    close: impl std::future::Future<Output = Result<(), fotw_stt::SttError>>,
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<fotw_stt::StreamEvent>,
+) -> (usize, ExitCode) {
+    use fotw_stt::StreamEvent;
+
+    // A successful close acknowledges all final events. If close failed,
+    // drain what is buffered without waiting on a potentially stuck worker.
+    let mut status = ExitCode::SUCCESS;
+    if let Err(error) = close.await {
+        eprintln!("  ! could not complete transcription: {error}");
+        status = ExitCode::FAILURE;
+    }
+    events.close();
+    let mut lines = 0;
+    while let Some(event) = events.recv().await {
+        match event {
+            StreamEvent::Final(seg) => {
+                lines += 1;
+                let s = seg.start_ms / 1_000;
+                println!("  [{:02}:{:02}] {}", s / 60, s % 60, seg.text);
+            }
+            StreamEvent::Error(e) => {
+                eprintln!("  ! {e}");
+                status = ExitCode::FAILURE;
+            }
+            _ => {}
+        }
+    }
+    (lines, status)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -2581,14 +2850,9 @@ async fn summarize_command(root: PathBuf, meeting_id: String, slug: Option<Strin
             return ExitCode::FAILURE;
         }
     };
-    let title = db
-        .meetings()
-        .get(&meeting_id)
-        .map(|m| m.title)
-        .unwrap_or_default();
     let template = match &slug {
         Some(s) => match set.get(s) {
-            Some(t) => t.clone(),
+            Some(t) => t.into(),
             None => {
                 eprintln!(
                     "fotwd: no template `{s}` in {}",
@@ -2606,17 +2870,22 @@ async fn summarize_command(root: PathBuf, meeting_id: String, slug: Option<Strin
         },
         // The divergence from Granola worth shipping: a template can claim a
         // calendar-event-title pattern and become the default for it.
-        None => match set.for_event_title(&title) {
-            Some(t) => t.clone(),
-            None => {
+        None => match fotwd::summarize::SelectedTemplate::for_title(&mut db, &meeting_id, &set) {
+            Ok(Some(t)) => t,
+            Ok(None) => {
                 eprintln!("fotwd: no templates are installed — run `fotwd templates install`");
+                return ExitCode::FAILURE;
+            }
+            Err(e) => {
+                eprintln!("fotwd: {e}");
                 return ExitCode::FAILURE;
             }
         },
     };
-    println!("  template   : {} ({})", template.name, template.slug);
+    let selected = template.template();
+    println!("  template   : {} ({})", selected.name, selected.slug);
 
-    match fotwd::summarize::summarize_meeting_manually(&mut db, store, &meeting_id, &template).await
+    match fotwd::summarize::summarize_meeting_manually(&mut db, store, &meeting_id, template).await
     {
         Ok(fotwd::summarize::ManualSummary {
             outcome: out,
@@ -2669,5 +2938,158 @@ async fn summarize_command(root: PathBuf, meeting_id: String, slug: Option<Strin
             eprintln!("fotwd: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/support/retention_recovery.rs"]
+mod retention_recovery;
+
+#[test]
+fn a_policy_first_saved_during_command_recovery_protects_audio() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut db, tracks) = retention_recovery::archive_during_recovery(
+        root.path(),
+        r#"INSERT OR IGNORE INTO settings (key,value,updated_at,lamport,origin_device_id)
+           VALUES ('retention','{"default_days":90,"budget_bytes":1073741824}',0,0,'fixture')"#,
+    );
+    let args = ["--apply".to_owned()];
+    let result = retention_with_db(&mut db, &root.path().join("sessions"), &args);
+    assert_eq!(result, ExitCode::SUCCESS);
+    assert_eq!(fotwd::retention::settings(&db).unwrap().default_days, 90);
+    assert!(tracks.iter().all(|track| track.is_file()));
+}
+
+#[test]
+fn a_complete_update_can_repair_the_policy_without_running_retention() {
+    for apply in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let sessions = root.path().join("sessions");
+        let residue = sessions.join("checklist.retired");
+        std::fs::create_dir_all(&residue).unwrap();
+        let mut db = Db::open_in_memory(&fotw_store::DbKey::from_bytes([7; 32])).unwrap();
+        db.put_setting(fotwd::retention::SETTINGS_KEY, "{").unwrap();
+        let mut args = vec!["--days", "90", "--budget-gib", "12"];
+        if apply {
+            args.push("--apply");
+        }
+        assert_eq!(
+            retention_with_db(
+                &mut db,
+                &sessions,
+                &args.into_iter().map(str::to_owned).collect::<Vec<_>>()
+            ),
+            ExitCode::SUCCESS
+        );
+        let policy = fotwd::retention::settings(&db).unwrap();
+        assert_eq!(policy.default_days, 90);
+        assert_eq!(policy.budget_bytes, 12 * 1024 * 1024 * 1024);
+        assert!(residue.is_dir());
+    }
+}
+
+#[test]
+fn a_policy_read_failure_tells_the_user_to_retry_and_skips_recovery() {
+    let root = tempfile::tempdir().unwrap();
+    let sessions = root.path().join("sessions");
+    let residue = sessions.join("checklist.retired");
+    std::fs::create_dir_all(&residue).unwrap();
+    let mut db = Db::open_in_memory(&fotw_store::DbKey::from_bytes([7; 32])).unwrap();
+    db.conn()
+        .execute_batch("ALTER TABLE settings RENAME TO unavailable_settings")
+        .unwrap();
+    let args = ["--days", "90", "--budget-gib", "12"].map(str::to_owned);
+    assert_eq!(
+        retention_with_db(&mut db, &sessions, &args),
+        ExitCode::FAILURE
+    );
+    assert!(residue.is_dir());
+    let error = fotwd::retention::settings(&db).unwrap_err().to_string();
+    assert!(
+        error.contains("Retry when the library is available"),
+        "{error}"
+    );
+    assert!(!error.contains("--budget-gib"), "{error}");
+}
+
+#[cfg(test)]
+mod stt_test_status {
+    use super::finish_stt_test;
+    use fotw_stt::{StreamEvent, SttError, SttErrorClass};
+    use std::{future::ready, process::ExitCode};
+
+    fn error() -> SttError {
+        SttError::new(
+            SttErrorClass::Server,
+            "fixture",
+            "synthetic inference failure",
+        )
+    }
+
+    #[tokio::test]
+    async fn stream_error_fails_even_when_close_succeeds() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(StreamEvent::Error(error())).unwrap();
+        assert_eq!(
+            finish_stt_test(ready(Ok(())), &mut rx).await.1,
+            ExitCode::FAILURE
+        );
+    }
+
+    #[tokio::test]
+    async fn close_error_fails_without_a_stream_error() {
+        let (_tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        assert_eq!(
+            finish_stt_test(ready(Err(error())), &mut rx).await.1,
+            ExitCode::FAILURE
+        );
+    }
+
+    #[tokio::test]
+    async fn silence_succeeds_when_the_stream_closes_cleanly() {
+        let (_tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        assert_eq!(
+            finish_stt_test(ready(Ok(())), &mut rx).await,
+            (0, ExitCode::SUCCESS)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_overrun_fails_even_while_the_worker_is_blocked() {
+        use fotw_stt::{LocalStream, LocalStreamConfig, Recognizer, RecognizerFactory, Source};
+        use std::sync::{Arc, Barrier};
+
+        struct BlockedFactory(Arc<Barrier>);
+
+        impl RecognizerFactory for BlockedFactory {
+            fn model(&self) -> &str {
+                "fixture"
+            }
+
+            fn language(&self) -> Option<&str> {
+                None
+            }
+
+            fn create(&self) -> Result<Box<dyn Recognizer>, SttError> {
+                self.0.wait();
+                Err(error())
+            }
+        }
+
+        let release = Arc::new(Barrier::new(2));
+        let (stream, mut rx) = LocalStream::open(
+            LocalStreamConfig::new("fixture", Source::System),
+            Arc::new(BlockedFactory(release.clone())),
+        );
+        for _ in 0..(61 * 50) {
+            stream.write(&[0; 320]);
+        }
+        let status = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            finish_stt_test(stream.close(), &mut rx),
+        )
+        .await;
+        release.wait();
+        assert_eq!(status.unwrap().1, ExitCode::FAILURE);
     }
 }

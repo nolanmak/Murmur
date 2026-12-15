@@ -11,14 +11,14 @@ use std::path::PathBuf;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum StoreError {
-    /// The database was written by a newer build of FlyOnTheWall.
+    /// The database was written by a newer build of Murmur.
     ///
     /// This is a refusal, never a downgrade. Migrations are forward-only, so a
     /// binary that opened a `user_version` it does not understand would run
     /// this-version code against next-version tables and corrupt the library
     /// in ways no backup taken afterwards can undo.
     #[error(
-        "this library was written by a newer version of FlyOnTheWall \
+        "this library was written by a newer version of Murmur \
          (schema v{found}, this build understands up to v{supported}); \
          upgrade the app to open it"
     )]
@@ -59,6 +59,14 @@ pub enum StoreError {
     /// Another editor saved after this caller loaded its snapshot.
     #[error("note revision changed; reload before saving")]
     NoteConflict,
+
+    /// Generated output reached a meeting whose current summary was steered
+    /// in an agent session after the generation began (#372 D11). The
+    /// generated summary is not stored; the steered one stays current.
+    #[error(
+        "a summary steered in an agent session is current; generated output does not replace it"
+    )]
+    SupersededByAgent,
 
     /// Filesystem failure, with the path that caused it.
     #[error("io error while {context} ({path})")]

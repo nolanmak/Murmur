@@ -1,5 +1,8 @@
 //! Clock ownership and durable-prefix evidence use temporary files, not capture.
-use fotw_pipeline::{capture_clock::CaptureOwner, wal::SessionWal};
+use fotw_pipeline::{
+    capture_clock::CaptureOwner,
+    wal::{SessionState, SessionWal},
+};
 use std::io::Write;
 
 #[test]
@@ -36,6 +39,43 @@ fn first_stop_survives_later_drain_and_finalization_without_changing_the_clock()
     assert_eq!(snapshot.checkpoint.system_bytes, 3200);
     assert_eq!(snapshot.checkpoint.mic_bytes, 320);
 }
+
+#[test]
+fn clean_finalize_uses_frozen_capture_end_in_manifest() -> std::io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut wal = SessionWal::create(root.path(), 16_000, 1)?;
+    // Pick a Stop time that cannot coincide with the host's finalization clock.
+    let first_stop = u64::MAX;
+    let elapsed = first_stop - wal.manifest().started_at_ms;
+    wal.write_system(&[0.5; 1_600])?;
+    wal.checkpoint_capture(elapsed, true)?;
+    wal.checkpoint_capture(200, true)?;
+    // Audio drained after the last checkpoint still belongs in the WAL.
+    wal.write_system(&[0.25; 160])?;
+
+    let finalized = SessionState::read(wal.finalize()?)?;
+    assert_eq!(finalized.manifest.ended_at_ms, Some(first_stop));
+    assert_eq!(finalized.system_frames, 1_760);
+    Ok(())
+}
+
+#[test]
+fn finalize_without_a_stop_checkpoint_uses_the_finalization_time() -> std::io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut wal = SessionWal::create(root.path(), 16_000, 1)?;
+    let live_end = u64::MAX;
+    wal.checkpoint_capture(live_end - wal.manifest().started_at_ms, false)?;
+
+    let finalized = SessionState::read(wal.finalize()?)?;
+    assert!(finalized.is_finalized());
+    assert_ne!(
+        finalized.manifest.ended_at_ms,
+        Some(live_end),
+        "a live checkpoint must not replace the finalization clock"
+    );
+    Ok(())
+}
+
 #[test]
 fn audio_after_a_checkpoint_is_retained_and_cannot_claim_a_frozen_complete_clock() {
     let root = tempfile::tempdir().unwrap();
