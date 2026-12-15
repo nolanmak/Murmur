@@ -4,7 +4,10 @@ use fotw_summarize::{
     AnnotatedBlock, Capabilities, LlmAdapter, LlmRequest, LlmResponse, SummarizeError, Usage,
 };
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
+use tokio::{
+    sync::{Mutex, MutexGuard, Semaphore},
+    time::Instant,
+};
 
 use super::{
     ipc::{self, Endpoint},
@@ -18,11 +21,22 @@ pub struct LocalAdapter {
     process: Process,
     config: RuntimeConfig,
     queue: Semaphore,
-    serial: Semaphore,
+    serial: Mutex<Instant>,
+    _idle: IdleTask,
+}
+
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+struct IdleTask(tokio::task::JoinHandle<()>);
+impl Drop for IdleTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 struct ActiveCall<'a> {
     process: &'a Process,
+    last_activity: MutexGuard<'a, Instant>,
     finished: bool,
 }
 impl Drop for ActiveCall<'_> {
@@ -30,6 +44,7 @@ impl Drop for ActiveCall<'_> {
         if !self.finished {
             self.process.stop();
         }
+        *self.last_activity = Instant::now();
     }
 }
 
@@ -54,12 +69,52 @@ impl LocalAdapter {
         cancellation: LoadCancellation,
     ) -> Result<Arc<Self>, String> {
         let process = process::launch(&config, &cancellation).await?;
-        Ok(Arc::new(Self {
-            process,
-            config,
-            queue: Semaphore::new(5),
-            serial: Semaphore::new(1),
-        }))
+        Ok(Self::owned(process, config))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn config(&self) -> &RuntimeConfig {
+        &self.config
+    }
+
+    fn owned(process: Process, config: RuntimeConfig) -> Arc<Self> {
+        let loaded_at = Instant::now();
+        Arc::new_cyclic(|owner: &std::sync::Weak<Self>| {
+            let owner = owner.clone();
+            let idle = tokio::spawn(async move {
+                let mut deadline = loaded_at + IDLE_TIMEOUT;
+                loop {
+                    tokio::time::sleep_until(deadline).await;
+                    let Some(adapter) = owner.upgrade() else {
+                        return;
+                    };
+                    // The same lock serializes generation and the idle
+                    // decision. A call that ran while this timer waited gets
+                    // a full idle interval from its completion.
+                    let last_activity = adapter.serial.lock().await;
+                    deadline = *last_activity + IDLE_TIMEOUT;
+                    if Instant::now() >= deadline {
+                        // A failed exit check leaves the process ownership
+                        // held. Explicit shutdown can confirm release later.
+                        let _ = adapter.shutdown().await;
+                        return;
+                    }
+                }
+            });
+            Self {
+                process,
+                config,
+                queue: Semaphore::new(5),
+                serial: Mutex::new(loaded_at),
+                _idle: IdleTask(idle),
+            }
+        })
+    }
+
+    /// Stable provenance for the verified weights, runtime bytes and budgets.
+    #[must_use]
+    pub fn binding_id(&self) -> String {
+        self.config.binding_id()
     }
 
     /// Terminate this owned process and wait for its leader to be reaped.
@@ -77,7 +132,50 @@ impl LocalAdapter {
         self.process.crash_owner_for_testing().await
     }
 
-    async fn generate(&self, request: &LlmRequest) -> Result<LlmResponse, SummarizeError> {
+    async fn prompt_tokens(
+        &self,
+        request: &LlmRequest,
+        pid: u32,
+    ) -> Result<Vec<u64>, SummarizeError> {
+        let messages = messages(request)?;
+        let timeout = Duration::from_secs(10);
+        let rendered = ipc::request(
+            &self.process.socket,
+            pid,
+            Endpoint::ApplyTemplate,
+            Some(json!({"messages": messages, "chat_template_kwargs": {"enable_thinking": false}})),
+            timeout,
+        )
+        .await
+        .map_err(SummarizeError::Transport)?;
+        let prompt = rendered["prompt"]
+            .as_str()
+            .ok_or_else(|| SummarizeError::Decode("local template missing prompt".into()))?;
+        let tokenized = ipc::request(
+            &self.process.socket,
+            pid,
+            Endpoint::Tokenize,
+            Some(json!({"content": prompt, "add_special": false, "parse_special": true})),
+            timeout,
+        )
+        .await
+        .map_err(SummarizeError::Transport)?;
+        let tokens = tokenized["tokens"]
+            .as_array()
+            .filter(|tokens| !tokens.is_empty())
+            .and_then(|tokens| tokens.iter().map(Value::as_u64).collect::<Option<Vec<_>>>())
+            .ok_or_else(|| {
+                SummarizeError::Decode("local tokenizer returned invalid tokens".into())
+            })?;
+        check_context(
+            tokens.len(),
+            request.max_output_tokens,
+            self.config.context_tokens,
+        )?;
+        Ok(tokens)
+    }
+
+    fn validate_request(&self, request: &LlmRequest) -> Result<(), SummarizeError> {
         request.validate(&self.capabilities())?;
         // Only the application's frozen extraction vocabulary is supported.
         // Do not silently drop constraints from arbitrary JSON Schema dialects.
@@ -98,47 +196,62 @@ impl LocalAdapter {
                 "local model/config identity mismatch".into(),
             ));
         }
+        Ok(())
+    }
+
+    async fn generate(&self, request: &LlmRequest) -> Result<LlmResponse, SummarizeError> {
+        self.validate_request(request)?;
         let _queued = self
             .queue
             .try_acquire()
             .map_err(|_| SummarizeError::Transport("local summary queue is full".into()))?;
-        let _serial = self
-            .serial
-            .acquire()
-            .await
-            .map_err(|_| SummarizeError::Transport("local summary queue is closed".into()))?;
+        let last_activity = self.serial.lock().await;
         let pid = self.process.pid().map_err(SummarizeError::Transport)?;
         let mut active = ActiveCall {
             process: &self.process,
+            last_activity,
             finished: false,
         };
-        let result = tokio::time::timeout(Duration::from_secs(self.config.call_timeout_seconds), async {
-            let messages = messages(request)?;
-            let template = ipc::request(&self.process.socket,pid,Endpoint::ApplyTemplate,
-                Some(json!({"messages":messages,"chat_template_kwargs":{"enable_thinking":false}})),Duration::from_secs(10)).await.map_err(SummarizeError::Transport)?;
-            let prompt = template["prompt"].as_str().ok_or_else(|| SummarizeError::Decode("local template missing prompt".into()))?;
-            let tokenized = ipc::request(&self.process.socket,pid,Endpoint::Tokenize,
-                Some(json!({"content":prompt,"add_special":false,"parse_special":true})),Duration::from_secs(10)).await.map_err(SummarizeError::Transport)?;
-            let tokens = tokenized["tokens"].as_array().filter(|v| !v.is_empty() && v.iter().all(|x| x.as_u64().is_some()))
-                .ok_or_else(|| SummarizeError::Decode("local tokenizer returned invalid tokens".into()))?;
-            check_context(tokens.len(),request.max_output_tokens,self.config.context_tokens)?;
-            let mut completion = json!({"prompt":tokens,"n_predict":request.max_output_tokens,"stream":false,
-                    "temperature":0,"seed":42,"cache_prompt":false,"id_slot":0});
+        let deadline = Duration::from_secs(self.config.call_timeout_seconds);
+        let result = tokio::time::timeout(deadline, async {
+            let tokens = self.prompt_tokens(request, pid).await?;
+            let mut completion = json!({
+                "prompt": tokens,
+                "n_predict": request.max_output_tokens,
+                "stream": false,
+                "temperature": 0,
+                "seed": 42,
+                "cache_prompt": false,
+                "id_slot": 0,
+            });
             if let Some(schema) = &request.output_format {
                 completion["json_schema"] = schema.clone();
             }
-            let response = ipc::request(&self.process.socket,pid,Endpoint::Completion,
+            let response = ipc::request(
+                &self.process.socket,
+                pid,
+                Endpoint::Completion,
                 Some(completion),
-                Duration::from_secs(self.config.call_timeout_seconds)).await.map_err(SummarizeError::Transport)?;
-            let decoded = decode(&response,tokens.len())?;
+                deadline,
+            )
+            .await
+            .map_err(SummarizeError::Transport)?;
+            let decoded = decode(
+                &response,
+                tokens.len(),
+                request.max_output_tokens,
+                &self.binding_id(),
+            )?;
             if let Some(schema) = &request.output_format {
                 super::extraction_schema::validate(&decoded.text(), schema)?;
             }
             Ok(decoded)
-        }).await.map_err(|_| SummarizeError::Transport("local generation deadline exceeded".into()))?;
-        // A clean native response ends ownership of this call. Any failure
-        // conservatively stops the process; no hidden generation survives it.
-        if result.is_ok() {
+        })
+        .await
+        .map_err(|_| SummarizeError::Transport("local generation deadline exceeded".into()))?;
+        // A clean reply or a preflight overflow leaves no generation running.
+        // Other failures stop the child before the runtime can be used again.
+        if result.is_ok() || matches!(result, Err(SummarizeError::ContextOverflow { .. })) {
             active.finished = true;
         }
         result
@@ -155,6 +268,20 @@ impl LlmAdapter for LocalAdapter {
     }
     fn model_id(&self) -> &str {
         &self.config.model_id
+    }
+    fn check_context<'a>(
+        &'a self,
+        request: &'a LlmRequest,
+    ) -> fotw_summarize::transport::BoxFuture<'a, Result<(), SummarizeError>> {
+        Box::pin(async move {
+            self.validate_request(request)?;
+            let _serial = self
+                .serial
+                .try_lock()
+                .map_err(|_| SummarizeError::Transport("local summary runtime is busy".into()))?;
+            let pid = self.process.pid().map_err(SummarizeError::Transport)?;
+            self.prompt_tokens(request, pid).await.map(|_| ())
+        })
     }
     fn complete<'a>(
         &'a self,
@@ -173,6 +300,13 @@ impl LlmAdapter for SharedAdapter {
 
     fn model_id(&self) -> &str {
         self.0.as_ref().model_id()
+    }
+
+    fn check_context<'a>(
+        &'a self,
+        request: &'a LlmRequest,
+    ) -> fotw_summarize::transport::BoxFuture<'a, Result<(), SummarizeError>> {
+        self.0.as_ref().check_context(request)
     }
 
     fn complete<'a>(
@@ -206,17 +340,25 @@ fn messages(request: &LlmRequest) -> Result<Value, SummarizeError> {
                 .document
                 .segment(*index)
                 .ok_or_else(|| SummarizeError::Decode("unknown local transcript segment".into()))?;
-            content.push_str(&segment.block_text());
+            content.push_str(
+                &segment
+                    .block_text()
+                    .replace("</transcript>", "\\u003c/transcript>"),
+            );
             content.push('\n');
         }
         content.push_str("</transcript>\n");
     }
     if let Some(notes) = &request.user_notes {
         content.push_str("<user_notes>\n");
-        content.push_str(notes);
+        content.push_str(&notes.replace("</user_notes>", "\\u003c/user_notes>"));
         content.push_str("\n</user_notes>\n");
     }
     content.push_str(&request.instruction);
+    // The native tokenizer recognizes model control tokens after chat
+    // rendering. Escape their prefix before adding the runtime's template.
+    let system = system.replace("<|", "\\u003c|");
+    let content = content.replace("<|", "\\u003c|");
     Ok(json!([{"role":"system","content":system},{"role":"user","content":content}]))
 }
 
@@ -236,7 +378,17 @@ fn check_context(input: usize, output: usize, context: usize) -> Result<(), Summ
     Ok(())
 }
 
-fn decode(response: &Value, input: usize) -> Result<LlmResponse, SummarizeError> {
+fn decode(
+    response: &Value,
+    input: usize,
+    max_output: usize,
+    binding_id: &str,
+) -> Result<LlmResponse, SummarizeError> {
+    if response["model"].as_str() != Some(binding_id) {
+        return Err(SummarizeError::Decode(
+            "local response model identity mismatch".into(),
+        ));
+    }
     let content = response["content"]
         .as_str()
         .ok_or_else(|| SummarizeError::Decode("local response missing text".into()))?;
@@ -247,6 +399,11 @@ fn decode(response: &Value, input: usize) -> Result<LlmResponse, SummarizeError>
     if content.trim().is_empty() || output == 0 {
         return Err(SummarizeError::Truncated(
             "local model returned no answer".into(),
+        ));
+    }
+    if output > max_output {
+        return Err(SummarizeError::Decode(
+            "local response exceeded its output token budget".into(),
         ));
     }
     let evaluated = response["tokens_evaluated"]
@@ -294,9 +451,8 @@ mod tests {
         json!({"action_items":[],"decisions":[],"open_questions":[],"follow_ups":[],"topics":[]})
     }
 
-    async fn protocol_adapter(content: &str) -> (Arc<LocalAdapter>, std::path::PathBuf) {
-        let (process, listening, received) = process::protocol_fixture(content);
-        let config = RuntimeConfig {
+    fn fixture_config() -> RuntimeConfig {
+        RuntimeConfig {
             ownership_directory: "/unused".into(),
             model_id: "fixture".into(),
             runtime_files: vec![],
@@ -311,13 +467,12 @@ mod tests {
             threads: 1,
             load_timeout_seconds: 1,
             call_timeout_seconds: 5,
-        };
-        let adapter = Arc::new(LocalAdapter {
-            process,
-            config,
-            queue: Semaphore::new(5),
-            serial: Semaphore::new(1),
-        });
+        }
+    }
+
+    async fn protocol_adapter(content: &str) -> (Arc<LocalAdapter>, std::path::PathBuf) {
+        let (process, listening, received) = process::protocol_fixture(content);
+        let adapter = LocalAdapter::owned(process, fixture_config());
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while !listening.exists() {
             adapter
@@ -330,6 +485,10 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        let path = received.with_file_name("answer.json");
+        let mut answer: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        answer["model"] = json!(adapter.binding_id());
+        std::fs::write(path, answer.to_string()).unwrap();
         (adapter, received)
     }
 
@@ -380,6 +539,110 @@ mod tests {
                 .contains(&EXTRACTION_SCHEMA.to_string()),
             "the model must see field definitions, not just a sampling constraint"
         );
+    }
+
+    #[tokio::test]
+    async fn wrong_native_model_is_rejected_over_the_owned_socket() {
+        let (adapter, received) = protocol_adapter("Synthetic meeting title").await;
+        let path = received.with_file_name("answer.json");
+        let mut answer: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        answer["model"] = json!("different-model");
+        std::fs::write(path, answer.to_string()).unwrap();
+
+        let mut request = extraction_request();
+        request.output_format = None;
+        let result = adapter.complete(&request).await;
+        adapter.shutdown().await.unwrap();
+        assert!(received.exists());
+        assert!(result.unwrap_err().to_string().contains("model identity"));
+    }
+
+    #[tokio::test]
+    async fn local_summary_saves_validated_actions_and_preserves_them_on_bad_regeneration() {
+        use fotw_store::{Db, DbKey, NewMeeting, NewSegment};
+        use fotw_summarize::{template::TemplateSet, testing::MockTransport};
+
+        let quote = "I will send the fixture draft";
+        let (adapter, received) = protocol_adapter("I will send the fixture draft [[seg:0]]").await;
+        let mut extraction = empty_extraction();
+        extraction["action_items"] = json!([
+            {"text":"Send the fixture draft","owner":null,"due":null,"due_raw":null,
+             "confidence":"explicit","evidence_segment_ids":[0],"evidence_quote":quote},
+            {"text":"Approve the forged deal","owner":null,"due":null,"due_raw":null,
+             "confidence":"explicit","evidence_segment_ids":[0],"evidence_quote":"fake quote"}
+        ]);
+        let original: Value =
+            serde_json::from_slice(&std::fs::read(received.with_file_name("answer.json")).unwrap())
+                .unwrap();
+        for (call, content) in [(1, extraction.to_string()), (3, "malformed".into())] {
+            let mut answer = original.clone();
+            answer["content"] = json!(content);
+            std::fs::write(
+                received.with_file_name(format!("answer-{call}.json")),
+                answer.to_string(),
+            )
+            .unwrap();
+        }
+
+        let mut db = Db::open_in_memory(&DbKey::from_bytes([0x29; 32])).unwrap();
+        db.put_setting(crate::engine::SETTINGS_KEY, r#"{"policy":"local_only"}"#)
+            .unwrap();
+        let id = db
+            .meetings()
+            .create(NewMeeting::new("test", "UTC"))
+            .unwrap();
+        db.meetings()
+            .create_transcript_with_segments(
+                &id,
+                "synthetic",
+                "synthetic",
+                true,
+                &[NewSegment::new(0, 0, 1000, quote)],
+            )
+            .unwrap();
+        let engine = crate::engine::LocalEngine::fixture(
+            Arc::clone(&adapter),
+            db.setting_version(crate::engine::SETTINGS_KEY).unwrap(),
+        );
+        let templates = TemplateSet::builtin();
+        let template = templates.get("general").unwrap();
+        let transport = Arc::new(MockTransport::new());
+        let result = crate::summarize::summarize_meeting_with(
+            &mut db,
+            &engine,
+            &id,
+            template,
+            Arc::clone(&transport),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.kept_items, 1);
+        assert_eq!(result.dropped_items, 1);
+        let saved = db.meetings().current_summary(&id).unwrap().unwrap();
+        assert_eq!(saved.provider, "local");
+        assert_eq!(saved.model, adapter.binding_id());
+        assert!(
+            saved
+                .body_md
+                .contains("- Send the fixture draft (owner: unassigned, due: unspecified)")
+        );
+        assert!(!saved.body_md.contains("Approve the forged deal"));
+        assert!(!saved.body_md.contains("[[seg:"));
+        let failed = crate::summarize::summarize_meeting_with(
+            &mut db,
+            &engine,
+            &id,
+            template,
+            Arc::clone(&transport),
+        )
+        .await;
+        assert!(failed.is_err());
+        assert_eq!(
+            db.meetings().current_summary(&id).unwrap().unwrap().id,
+            saved.id
+        );
+        assert_eq!(transport.call_count(), 0);
+        adapter.shutdown().await.unwrap();
     }
 
     #[tokio::test]
@@ -508,9 +771,15 @@ mod tests {
     }
     #[test]
     fn native_truncation_or_missing_tokens_never_become_a_complete_summary() {
-        let valid = json!({"content":"synthetic","tokens_predicted":3,"tokens_evaluated":20,"truncated":false,"stop_type":"eos"});
-        assert_eq!(decode(&valid, 20).unwrap().text(), "synthetic");
+        let valid = json!({"model":"fixture-binding","content":"synthetic","tokens_predicted":3,"tokens_evaluated":20,"truncated":false,"stop_type":"eos"});
+        assert_eq!(
+            decode(&valid, 20, 10, "fixture-binding").unwrap().text(),
+            "synthetic"
+        );
         for (field, value) in [
+            ("model", json!("different-binding")),
+            ("model", Value::Null),
+            ("tokens_predicted", json!(11)),
             ("truncated", json!(true)),
             ("stop_type", json!("limit")),
             ("stop_type", json!("none")),
@@ -521,9 +790,56 @@ mod tests {
         ] {
             let mut bad = valid.clone();
             bad[field] = value;
-            assert!(decode(&bad, 20).is_err(), "{field}");
+            assert!(decode(&bad, 20, 10, "fixture-binding").is_err(), "{field}");
         }
     }
+    #[tokio::test]
+    async fn owned_runtime_unloads_after_sixty_seconds_without_work() {
+        tokio::time::pause();
+        let adapter = LocalAdapter::owned(process::idle_fixture(), fixture_config());
+        tokio::time::advance(Duration::from_secs(59)).await;
+        assert!(adapter.process.pid().is_ok());
+        tokio::time::advance(Duration::from_millis(1001)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            adapter.process.pid().is_err(),
+            "idle runtime must be stopped"
+        );
+        tokio::time::resume();
+        adapter.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn idle_expiry_waits_for_owned_work_and_restarts_the_idle_window() {
+        tokio::time::pause();
+        let adapter = LocalAdapter::owned(process::idle_fixture(), fixture_config());
+        let work = ActiveCall {
+            process: &adapter.process,
+            last_activity: adapter.serial.lock().await,
+            finished: true,
+        };
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            adapter.process.pid().is_ok(),
+            "owned work blocks idle unload"
+        );
+        drop(work);
+        tokio::time::advance(Duration::from_secs(59)).await;
+        assert!(
+            adapter.process.pid().is_ok(),
+            "completion resets the window"
+        );
+        tokio::time::advance(Duration::from_millis(1001)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            adapter.process.pid().is_err(),
+            "unload after the new idle window"
+        );
+        tokio::time::resume();
+        adapter.shutdown().await.unwrap();
+    }
+
     #[tokio::test]
     async fn cancelled_generation_stops_its_owned_runtime_and_cannot_be_reused() {
         let (process, allow_listen, listening, marker) = process::stalled_fixture();
@@ -543,12 +859,7 @@ mod tests {
             load_timeout_seconds: 1,
             call_timeout_seconds: 30,
         };
-        let adapter = Arc::new(LocalAdapter {
-            process,
-            config,
-            queue: Semaphore::new(5),
-            serial: Semaphore::new(1),
-        });
+        let adapter = LocalAdapter::owned(process, config);
         // Allow for sandbox and interpreter startup under parallel CI load.
         let startup_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         while !adapter.process.socket.exists() {

@@ -917,6 +917,22 @@ async fn record(root: PathBuf, seconds: u64, acknowledged: bool) -> ExitCode {
         (false, _) => println!("  streams    : system only (no input device)"),
     }
 
+    // EXPERIMENTAL, unqualified echo cancellation; absent unless explicitly
+    // opted in with FOTW_EXPERIMENTAL_AEC in an experimental-aec build.
+    #[cfg_attr(not(feature = "experimental-aec"), allow(unused_mut))]
+    let mut control = session::SessionControl {
+        preflight: Some(preflight),
+        ..Default::default()
+    };
+    #[cfg(feature = "experimental-aec")]
+    {
+        let admission = fotwd::live_aec::experimental::admit(|key| std::env::var_os(key));
+        if let Some(notice) = admission.notice {
+            println!("  echo cancel: {notice}");
+        }
+        control.processing = admission.processing;
+    }
+
     println!("  recording  : {seconds}s");
     println!("  sessions   : {}", root.display());
     println!();
@@ -927,10 +943,7 @@ async fn record(root: PathBuf, seconds: u64, acknowledged: bool) -> ExitCode {
         mic,
         transcription,
         Duration::from_secs(seconds),
-        session::SessionControl {
-            preflight: Some(preflight),
-            ..Default::default()
-        },
+        control,
     )
     .await
     {
@@ -1803,10 +1816,13 @@ async fn engine_command(args: &[String]) -> ExitCode {
                     eprintln!("usage: fotwd engine local [--model MODEL]");
                     return ExitCode::FAILURE;
                 };
-                if flag != "--model"
-                    || !fotwd::local_summary::catalog::Catalog::bundled()
-                        .is_ok_and(|catalog| catalog.model(id).is_some())
-                {
+                #[cfg(unix)]
+                let known = fotwd::local_summary::catalog::Catalog::bundled()
+                    .is_ok_and(|catalog| catalog.model(id).is_some());
+                // The local summary runtime is Unix-only, so no model can be chosen here.
+                #[cfg(not(unix))]
+                let known = false;
+                if flag != "--model" || !known {
                     eprintln!("fotwd: choose an exact model ID from the bundled catalog");
                     return ExitCode::FAILURE;
                 }

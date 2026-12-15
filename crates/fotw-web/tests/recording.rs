@@ -638,3 +638,27 @@ async fn retry_forwards_source_and_session_and_returns_independent_health() {
     assert_eq!(body["capture_health"]["system"]["state"], "healthy");
     assert_eq!(body["capture_health"]["mic"]["state"], "recovering");
 }
+
+// ------------------------------------------- experimental audio processing
+
+/// An experimental canceller is named while it runs; the default recording
+/// carries no such field at all, so its status body is unchanged.
+#[test]
+fn experimental_processing_is_named_only_when_active() {
+    let default = serde_json::to_value(RecordingStatus::recording(1, 2)).unwrap();
+    assert!(default.get("experimental_processing").is_none());
+    let blank = serde_json::to_value(
+        RecordingStatus::recording(1, 2).with_experimental_processing(Some("  ".into())),
+    )
+    .unwrap();
+    assert!(blank.get("experimental_processing").is_none());
+    let active = serde_json::to_value(
+        RecordingStatus::recording(1, 2)
+            .with_experimental_processing(Some("EXPERIMENTAL echo cancellation".into())),
+    )
+    .unwrap();
+    assert_eq!(
+        active["experimental_processing"].as_str(),
+        Some("EXPERIMENTAL echo cancellation")
+    );
+}

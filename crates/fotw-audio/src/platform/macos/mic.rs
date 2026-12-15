@@ -325,6 +325,8 @@ impl crate::tap::AudioTap for MicTap {
     }
 
     fn start(&mut self, sink: Box<dyn FrameSink>) -> Result<StreamFormat, TapError> {
+        // A retained system aggregate may still park physical input starts.
+        NativeAssets::check_system()?;
         NativeAssets::check_mic()?;
         if self.running.is_some() {
             return Err(TapError::platform("mic tap is already started"));

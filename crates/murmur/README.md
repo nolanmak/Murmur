@@ -45,6 +45,11 @@ at `Contents/MacOS/murmur`.
    and paste manually. After a terminal or browser paste, wait for the text
    to appear, then choose **Restore clipboard from local paste…**.
 
+Space and macOS shortcuts such as Command–Space (Spotlight) and Control–Space
+(input source switching, when enabled) keep their system behavior. For
+dictation, hold Control alone or choose **Start dictation** in the Dictation
+menu. Murmur leaves Keyboard Shortcuts settings as configured.
+
 ## Credentials
 
 Inside the app, dictation reads the Deepgram key from one place only: the

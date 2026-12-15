@@ -19,8 +19,8 @@ is explicitly configured and off by default; it validates source-token edit plan
 after confirmed microphone shutdown, before the existing generation/target
 delivery guards. Its separate Offline-all policy forces local speech and bypasses
 cleanup. See [cleanup protocol, privacy and validation](text-cleanup.md). General
-semantic quality and native release-to-paste checks remain open. Explicit
-recovery/history has its own issue.
+semantic quality and native release-to-paste checks remain open. The macOS
+dictation menu offers [transcript recovery and opt-in local history](recovery.md).
 
 ## M3: distribution and portability
 
@@ -30,11 +30,36 @@ No public repository or release is authorized by the current private-development
 
 ## Protocol decision
 
-Deepgram CloseStream requests final audio processing and then emits Metadata.
-Only is_final results enter the normalizer; its committed chunks are drained after
-Metadata. An unexpected socket close, timeout or cancellation fails without insertion.
+After the PCM queue drains, the client sends `CloseStream` and waits for Deepgram's
+terminal `Metadata`. One deadline covers both the write and the drain. The
+WebSocket handshake has its own connection deadline. Only `is_final` results
+enter the normalizer. Terminal metadata lets the normalizer close an utterance
+whose last settled chunk arrived with `speech_final=false`. A socket failure
+or timeout before completion returns an error without releasing buffered text.
+Cancellation continues to invalidate pending delivery through the capture controller.
 The recorder's long-meeting transport closes its client socket immediately
 on close; the new dictation adapter intentionally waits for the provider to finish.
+
+### Verification
+
+| Criterion | Regression evidence |
+| --- | --- |
+| Nova-3, smart formatting, privacy opt-out, authorization and PCM | The [loopback WebSocket tests](../../crates/murmur/tests/streaming.rs) assert the handshake query, token header and little-endian PCM bytes. |
+| Final-only text, repeated IDs and trailing speech | The [transcript tests](../../crates/murmur/tests/transcript.rs) cover repeated normalized IDs. The [in-memory WebSocket tests](../../crates/murmur/src/streaming.rs) cover replay and trailing settled chunks. The loopback script sends an interim and delays the trailing finals until after `CloseStream`. |
+| Empty speech, completion metadata and socket failure | The loopback script covers interim-only completion and disconnection after finals have been buffered. |
+| Connection and finalization deadlines | The loopback tests stall the handshake and separately withhold metadata. The in-memory WebSocket blocks the `CloseStream` write itself. |
+
+The in-memory regressions initially returned a third copy of a repeated chunk
+and exceeded the outer timeout on a blocked write. Both passed after the
+transport change. Loopback and capture tests require permission to bind a
+local TCP listener.
+
+Replay suppression uses matching start, positive duration, text and
+`speech_final` within a connection. Chunks without usable timing, or with changed
+text or endpoint flags, cannot be identified as replays by that rule.
+A live check remains open. With a configured test account, explicitly start a
+dictation, speak through release, and confirm the final words appear once.
+Repeat with silence and confirm the target stays untouched.
 
 ## References
 

@@ -33,6 +33,22 @@ Run these through the built .app, with harmless text and an approved provider ke
 
 No signed or notarized public release exists. Keep any failed case linked to its GitHub issue.
 
+## Release candidate installation and dictation
+
+Use the exact archive identified in the [release record](../RELEASE.md#candidate-evidence).
+Use the shipped offline backend with an explicitly provisioned model for
+these checks. The cloud-specific cases above require separate authorization
+and provider setup. Run the matrix on a separate macOS login and record
+the outcome of each row. No candidate results are recorded here yet.
+
+| Gate | Action and expected result |
+| --- | --- |
+| Fresh-machine setup | Extract the release ZIP and copy Murmur.app to Applications. Verify the extracted app with `codesign --verify --deep --strict`, `xcrun stapler validate` and `spctl -a -vvv -t exec`, each with the installed app path. On a fresh login, launch from Finder and check the documented setup flow. The current library bootstrap requires running `/Applications/Murmur.app/Contents/MacOS/fotwd list` in Terminal to complete the Recovery Key confirmation before opening the app again. Record any first-launch guidance gap. Verify the dashboard and menu bar work and the app requests its own grants. |
+| Space key and macOS Spaces | In TextEdit, tap and hold Space, type across Space with normal rollover, and try a modified Space shortcut. Verify ordinary input and shortcuts survive without starting dictation. Hold Control to start a session, switch Spaces and repeat in a full-screen editor. Verify the indicator remains visible and the app leaves editor focus alone. |
+| Microphone teardown | Watch the macOS recording indicator through normal release, Escape, the capture limit, device loss, sleep/wake, and Quit. Verify capture stops, no stale result appears after cancellation, and a fresh attempt can reacquire a working mic after each recoverable case. Record release timing and any unconfirmed cleanup. |
+| Secure input | Enable Secure Keyboard Entry in Terminal and try the shortcut. Verify no unintended capture or insertion. Separately focus a disposable password field, try dictation, and switch into it while an ordinary dictation is finishing. Verify no text is delivered to the secure field. After leaving secure input, verify a fresh attempt in an ordinary field. |
+| Text insertion | Dictate synthetic Unicode and punctuation twice in TextEdit and a browser input and textarea. Repeat over a selection and record exact field contents. Switch focus during recording and finishing and verify both fields retain their original contents. In supported terminal and editor targets, verify paste occurs once and never submits a command or form. |
+
 ## Local speech release gate on M4
 
 Tracking: nolanmak/murmur-deprecated#58 (implementation PR #59) and
@@ -114,3 +130,16 @@ synthetic field text in the result record.
 Record each attempt with its observed result and status (pass, fail or blocked).
 For failed or blocked checks, include the stage reached and the linked issue or
 dependency. A paste-dispatched status alone does not verify field contents.
+
+## M1 menu bar and first-run acceptance
+
+| Criterion | Repository evidence | Real Mac check pending |
+| --- | --- | --- |
+| App bundle | [Bundle recipe](../../justfile) and [Info.plist](../../packaging/Info.plist) specify `Murmur.app`, `com.flyonthewall.fotw` and the microphone usage string. | Build with `just bundle`, inspect the packaged plist, then launch using the intended signing identity to verify the prompt identifies Murmur. |
+| Indicator and menu | [Indicator model tests](../../crates/murmur/tests/indicator.rs), [cancellation tests](../../crates/murmur/tests/space_hotkey.rs), [late completion tests](../../crates/murmur/tests/completion.rs) and [embedded menu fixture](../../crates/murmur/tests/embedded_menu.rs). Quit is owned by the host menu. | In a full-screen TextEdit window, confirm Recording, Finishing and a microphone error stay visible without changing app or caret focus. Cancel from the menu and with Escape in both phases, including Escape during a pending Control hold after a menu start. Confirm Copy Last copies only on selection and Quit releases capture. |
+| Permission setup | [Permission model tests](../../crates/murmur/tests/permissions.rs) and the [native start and delivery gates](../../crates/murmur/src/platform/macos.rs). | On a fresh test account, refuse Microphone and then Accessibility separately. Try Control and menu starts, verify no capture or insertion, and use Set up permissions to open the corresponding pane. Grant access, reopen if prompted for Input Monitoring, then repeat with access revoked before delivery where macOS permits it. |
+| Space shortcuts | [Control key mapping tests](../../crates/murmur/tests/control_key.rs) and [user guidance](../../crates/murmur/README.md#build). | With Spotlight and input source shortcuts enabled, use Command–Space and Control–Space normally. Confirm no dictation starts when the chord is entered before the hold threshold. Check the menu guidance and compare Keyboard Shortcuts settings before and after. |
+
+A Control hold that crosses the threshold can start capture before another key
+is pressed. The next key cancels the attempt and the listen-only tap passes the
+shortcut through. Ad-hoc builds can require renewed privacy grants after a rebuild.

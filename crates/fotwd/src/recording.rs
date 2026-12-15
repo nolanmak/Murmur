@@ -248,6 +248,8 @@ struct Live {
     /// So `status()` can report a provider failure while the meeting is still
     /// running, rather than leaving it to be discovered in an empty file.
     errors: SttErrors,
+    /// Label of an explicitly enabled experimental processor; `None` by default.
+    experimental: Option<String>,
 }
 
 /// The recorder state and its exact stop target, observed for native controls.
@@ -511,6 +513,7 @@ impl DaemonRecorder {
             discard: None,
             finalization_claimed: false,
             errors: control.errors.clone(),
+            experimental: None,
         });
         drop(slot);
 
@@ -598,6 +601,28 @@ impl DaemonRecorder {
         }
         ready.set_preparing(transcription.needs_preparation());
 
+        // EXPERIMENTAL, unqualified echo cancellation: only an explicit
+        // FOTW_EXPERIMENTAL_AEC opt-in in an experimental-aec build loads
+        // anything. Off (the default) leaves `processing` unset, so the
+        // recording takes exactly the default path. A refused opt-in records
+        // without it rather than blocking the meeting. Admitted last, with no
+        // fallible step before dispatch, so the session always takes native
+        // ownership and the slot stays reserved until its teardown finishes.
+        #[cfg(feature = "experimental-aec")]
+        {
+            let admission = crate::live_aec::experimental::admit(|key| std::env::var_os(key));
+            if let Some(notice) = &admission.notice {
+                eprintln!("fotwd: {notice}");
+            }
+            // Named in status (and the dashboard) only when it actually loaded.
+            if admission.processing.is_some()
+                && let Some(live) = self.live.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+            {
+                live.experimental.clone_from(&admission.notice);
+            }
+            control.processing = admission.processing;
+        }
+
         let root = self.root.clone();
         let live = Arc::clone(&self.live);
         let ceiling = self.ceiling;
@@ -634,7 +659,7 @@ impl DaemonRecorder {
             let error = if preparing {
                 "local backup model preparation timed out; capture was not started. Waiting for native preparation to release its resources."
             } else {
-                "recording setup timed out; waiting for native setup to release its resources before another Start. A blocked Core Audio HAL may require restarting coreaudiod and the app."
+                "Recording setup timed out. If Start stays unavailable, restart the app."
             }.to_owned();
             // Deadlines bound the caller, not an OS operation. Every mode keeps
             // its native owner until spawn_session actually completes cleanup.
@@ -1470,9 +1495,53 @@ mod capture_retry_tests {
     use fotw_web::recorder::{CaptureDelivery, CaptureSource};
 
     #[tokio::test]
-    async fn retry_is_fenced_by_session_identity_source_health_and_stop() {
+    async fn only_an_admitted_experimental_processor_is_named_in_status() {
+        let scratch = tempfile::tempdir().unwrap();
         let recorder = DaemonRecorder::with_parts(
-            PathBuf::from("unused-capture-health-fixture"),
+            scratch.path().join("sessions"),
+            tokio::runtime::Handle::current(),
+            SegmentTap::default(),
+            ReadyTap::default(),
+            Box::new(|| panic!("this test must not open audio")),
+            Box::new(|| panic!("this test must not open transcription")),
+            Box::new(|_, _| panic!("this test must not persist anything")),
+            Duration::from_secs(60),
+            Duration::from_secs(1),
+        );
+        for label in [None, Some("EXPERIMENTAL echo cancellation".to_owned())] {
+            let ready = crate::session::ReadySignal::new();
+            ready.signal_capture("fixture".into(), 1000);
+            *recorder.live.lock().unwrap() = Some(Live {
+                speech: crate::speech_status::SpeechMonitor::default(),
+                capture_health: crate::capture_health::CaptureMonitor::default(),
+                ready,
+                stop: StopSignal::new(),
+                started_at_ms: 1000,
+                stopped_at_ms: None,
+                discard: None,
+                finalization_claimed: false,
+                errors: SttErrors::new(),
+                experimental: label.clone(),
+            });
+            assert_eq!(recorder.status().experimental_processing, label);
+            let mut slot = recorder.live.lock().unwrap();
+            let finishing = stop_live(slot.as_mut().unwrap());
+            assert_eq!(
+                finishing.experimental_processing, label,
+                "kept while finishing"
+            );
+            *slot = None;
+        }
+    }
+
+    #[tokio::test]
+    async fn retry_is_fenced_by_session_identity_source_health_and_stop() {
+        // Stop writes an audit event beside the sessions root, so the root
+        // needs a parent this test owns.
+        let scratch = tempfile::tempdir().unwrap();
+        let sessions = scratch.path().join("sessions");
+        let recorder = DaemonRecorder::with_parts(
+            sessions.clone(),
             tokio::runtime::Handle::current(),
             SegmentTap::default(),
             ReadyTap::default(),
@@ -1504,6 +1573,7 @@ mod capture_retry_tests {
             discard: None,
             finalization_claimed: false,
             errors: SttErrors::new(),
+            experimental: None,
         });
         assert!(recorder.is_busy(), "a recording holds the recorder");
         assert_eq!(
@@ -1536,6 +1606,20 @@ mod capture_retry_tests {
         assert!(
             !monitor.take_retry(CaptureSource::Mic),
             "Stop cancels a queued retry"
+        );
+        let audited: Vec<_> = AuditLog::at(&sessions)
+            .read()
+            .unwrap()
+            .into_iter()
+            .map(|event| event.kind)
+            .collect();
+        assert_eq!(
+            audited,
+            [AuditKind::WebStopRequested {
+                active: true,
+                session_id: Some("current-fixture".into()),
+            }],
+            "Stop is audited beside this test's sessions root"
         );
         assert!(
             recorder
@@ -1571,6 +1655,7 @@ fn stop_live(live: &mut Live) -> RecordingStatus {
         };
         return status
             .with_transcription_error(live.errors.latest())
+            .with_experimental_processing(live.experimental.clone())
             .with_speech_status(live.speech.snapshot());
     }
     let ended_at_ms = *live.stopped_at_ms.get_or_insert(now_ms());
@@ -1588,6 +1673,7 @@ fn stop_live(live: &mut Live) -> RecordingStatus {
         .with_speech_status(live.speech.snapshot())
         .with_capture_health(live.capture_health.snapshot())
         .with_transcription_error(live.errors.latest())
+        .with_experimental_processing(live.experimental.clone())
         .with_session_id(live.ready.session_id())
 }
 
@@ -1620,6 +1706,7 @@ fn live_status(live: &Live, ceiling: Duration) -> RecordingStatus {
     .with_speech_status(live.speech.snapshot())
     .with_capture_health(live.capture_health.snapshot())
     .with_transcription_error(live.errors.latest())
+    .with_experimental_processing(live.experimental.clone())
     .with_session_id(live.ready.session_id());
     if live.ready.is_ready() {
         status.with_auto_stop_at_ms(

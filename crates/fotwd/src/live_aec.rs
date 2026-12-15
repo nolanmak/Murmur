@@ -1,5 +1,6 @@
 //! Recording-side AEC coordination. Native clock alignment is independent of ASR.
 mod coordinator;
+pub mod experimental;
 mod request;
 pub use coordinator::Coordinator;
 use fotw_pipeline::{

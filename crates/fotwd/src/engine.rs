@@ -275,12 +275,28 @@ pub enum Engine {
 pub struct LocalEngine {
     config: crate::local_summary::RuntimeConfig,
     settings_version: fotw_store::SettingVersion,
+    /// A runtime the test already owns, used instead of launching one.
+    #[cfg(test)]
+    pub(crate) fixture: Option<std::sync::Arc<crate::local_summary::LocalAdapter>>,
 }
 
 #[cfg(target_os = "macos")]
 impl LocalEngine {
     pub(crate) fn config(&self) -> &crate::local_summary::RuntimeConfig {
         &self.config
+    }
+
+    /// An engine that serves every job from `adapter` and never shuts it down.
+    #[cfg(test)]
+    pub(crate) fn fixture(
+        adapter: std::sync::Arc<crate::local_summary::LocalAdapter>,
+        settings_version: fotw_store::SettingVersion,
+    ) -> Engine {
+        Engine::Local(Box::new(Self {
+            config: adapter.config().clone(),
+            settings_version,
+            fixture: Some(adapter),
+        }))
     }
 }
 
@@ -410,6 +426,8 @@ pub fn resolve_engine_detailed(store: &dyn KeyStore, db: &Db) -> EngineResolutio
             EngineResolution::Engine(Engine::Local(Box::new(LocalEngine {
                 config,
                 settings_version: version,
+                #[cfg(test)]
+                fixture: None,
             })))
         });
     }
@@ -1001,6 +1019,20 @@ mod tests {
         Db::open_in_memory(&DbKey::from_bytes([0x01; 32])).unwrap()
     }
 
+    // These tests resolve the test executable without running it.
+    fn executable_fixture() -> String {
+        std::env::current_exe()
+            .and_then(|path| {
+                path.into_os_string().into_string().map_err(|_| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "the test executable path cannot be stored in settings",
+                    )
+                })
+            })
+            .unwrap()
+    }
+
     fn enable(db: &mut Db, kind: CliKind, binary: &str) {
         let settings = SummarizeSettings {
             policy: None,
@@ -1024,7 +1056,7 @@ mod tests {
             )
             .unwrap();
         let mut db = db();
-        enable(&mut db, CliKind::Codex, "/bin/sh"); // an executable that exists
+        enable(&mut db, CliKind::Codex, &executable_fixture());
         assert!(
             matches!(resolve_engine(&store, &db), Some(Engine::Anthropic { .. })),
             "an explicit key is explicit configuration and must win"
@@ -1035,8 +1067,7 @@ mod tests {
     fn codex_is_chosen_when_it_is_the_configured_kind() {
         let store = InMemoryKeyStore::new();
         let mut db = db();
-        // `/bin/sh` stands in for a real, resolvable binary on every unix CI.
-        enable(&mut db, CliKind::Codex, "/bin/sh");
+        enable(&mut db, CliKind::Codex, &executable_fixture());
         assert!(matches!(
             resolve_engine(&store, &db),
             Some(Engine::Codex { .. })
@@ -1047,7 +1078,7 @@ mod tests {
     fn the_claude_kind_still_resolves_to_the_claude_engine() {
         let store = InMemoryKeyStore::new();
         let mut db = db();
-        enable(&mut db, CliKind::Claude, "/bin/sh");
+        enable(&mut db, CliKind::Claude, &executable_fixture());
         assert!(matches!(
             resolve_engine(&store, &db),
             Some(Engine::ClaudeCli { .. })
@@ -1061,7 +1092,12 @@ mod tests {
         let mut db = db();
         db.put_setting(
             SETTINGS_KEY,
-            r#"{"cli_enabled":true,"acknowledged_egress":true,"binary":"/bin/sh"}"#,
+            &serde_json::json!({
+                "cli_enabled": true,
+                "acknowledged_egress": true,
+                "binary": executable_fixture(),
+            })
+            .to_string(),
         )
         .unwrap();
         assert_eq!(SummarizeSettings::read(&db).cli_kind, CliKind::Claude);
@@ -1081,7 +1117,7 @@ mod tests {
             cli_enabled: true,
             acknowledged_egress: false, // enabled, but not acknowledged
             cli_kind: CliKind::Codex,
-            binary: "/bin/sh".to_owned(),
+            binary: executable_fixture(),
         };
         db.put_setting(SETTINGS_KEY, &serde_json::to_string(&settings).unwrap())
             .unwrap();

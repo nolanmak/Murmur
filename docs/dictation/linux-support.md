@@ -1,7 +1,7 @@
 # Linux desktop support
 
 The implementation target for native acceptance is Ubuntu 24.04 LTS (amd64)
-with GNOME 46, tested in both GNOME on Wayland and GNOME on Xorg. The target
+with GNOME 46 in both GNOME on Wayland and GNOME on Xorg. The target
 audio service is PipeWire with its PulseAudio-compatible server and a USB
 Audio Class microphone selected as the default input. This is the proposed
 test environment. Native runs on this target and microphone availability
@@ -11,10 +11,11 @@ remain open.
 
 | Capability | X11 | Wayland | Headless |
 | --- | --- | --- | --- |
-| Desktop startup and window indicator | GTK window startup required | GTK window startup required | Startup exits with an error |
+| Desktop startup | Working GTK display required | Working GTK display required | Startup exits with an error |
+| Window indicator | Requires a mapped GTK status label | Same | Unsupported |
 | Session bus | Reports missing, failed or ready independently | Reports missing, failed or ready independently | Desktop probes skipped |
 | Manual dictation audio | Requires successful PulseAudio input preflight | Same | Unavailable through desktop entry point |
-| Global shortcut | Unsupported | Unsupported | Unsupported |
+| Global shortcut | Hold Control on XI2 2.1+ | Optional portal-managed chord. Native acceptance open. | Unsupported |
 | Automatic insertion | Unsupported | Unsupported | Unsupported |
 | Clipboard copy | Requires GTK clipboard and selection notification support | Same | Unsupported |
 
@@ -22,11 +23,15 @@ GTK initializes the display and reports the backend it actually opened.
 A failed display initialization with a display hint reports an unavailable
 display. A failed initialization without a hint reports a missing graphical
 session. Rust bounds the startup handshake to five seconds and reaps a failed
-frontend. An advertised local D-Bus address is checked with a request to the
-bus itself with a one-second deadline. Missing, disconnected and unresponsive
+frontend. On shutdown, Rust cancels active dictation, closes the frontend
+input and gives the frontend one second to exit before terminating it. The
+adapter checks an advertised local D-Bus address with a request to the bus
+itself and a one-second deadline. Missing, disconnected and unresponsive
 buses leave manual controls available.
-The Linux adapter has no portal integration. A portal denial is covered as a
-synthetic failed capability and there are no live portal requests.
+On Wayland, the shortcut control requests a GlobalShortcuts session only
+after an explicit click. Denial and revocation return the user to manual
+controls. The target matrix and recovery checks are in the
+[Wayland acceptance notes](wayland.md).
 
 The audio preflight verifies that the recorder is executable and that the
 audio server recognizes a default input other than a monitor. Recording access
@@ -57,10 +62,10 @@ separate processes. On the target distribution the runtime packages include
 | Criterion | Automated evidence | Native evidence still open |
 | --- | --- | --- |
 | Target inventory | Target above | Record distro/version, architecture, desktop/version, session backend, audio service and whether a microphone is available |
-| Display and bus detection | [Capability tables](../src/platform/linux/capabilities.rs) and `startup_handshake_gates_audio_and_reports_partial_support` in [Linux desktop tests](../src/platform/linux.rs) | Open X11 and Wayland sessions. Exercise absent and invalid displays, and absent and disconnected buses |
-| Independent capabilities | Capability tables and `unavailable_controls_do_not_prevent_window_feedback` | Check audio preflight and stream startup, copy into a destination and verify window status |
-| Startup and dictation lifecycle | `headless_frontend_is_reaped_even_if_it_waits_for_input` verifies failed startup cleanup. `manual_stop_review_and_copy_then_cancel_late_completion` uses the shared [dictation controller](../src/core.rs) and exercises cancellation | Verify bounded headless exit, plus repeated manual start, stop, cancel and close with fixture input |
-| Native dependencies and macOS contracts | Dependency table above, [hotkey contract](../tests/hotkey.rs), [completion contract](../tests/completion.rs) and [macOS clipboard test](../tests/macos_clipboard.rs) | Run macOS native checks and [GTK indicator layout checks](../tests/linux_indicator_layout.py) at both scales |
+| Display and bus detection | [Capability tables](../../crates/murmur/src/platform/linux/capabilities.rs) and `startup_handshake_gates_audio_and_reports_partial_support` in [Linux desktop tests](../../crates/murmur/src/platform/linux.rs) | Open X11 and Wayland sessions. Exercise absent and invalid displays, and absent and disconnected buses |
+| Independent capabilities | Capability tables, `indicator_failure_leaves_manual_controls_available`, and `unavailable_controls_do_not_prevent_window_feedback` | Check audio preflight and stream startup, copy into a destination and verify window status |
+| Startup and dictation lifecycle | `headless_frontend_is_reaped_even_if_it_waits_for_input` verifies failed startup cleanup. `frontend_that_disconnects_without_exiting_is_reaped` exercises shutdown of an unresponsive frontend. `manual_stop_review_and_copy_then_cancel_late_completion` uses the shared [dictation controller](../../crates/murmur/src/core.rs) and exercises cancellation | Verify bounded headless exit, plus repeated manual start, stop, cancel and close with fixture input |
+| Native dependencies and macOS contracts | Dependency table above, [hotkey contract](../../crates/murmur/tests/hotkey.rs), [completion contract](../../crates/murmur/tests/completion.rs) and [macOS clipboard test](../../crates/murmur/tests/macos_clipboard.rs) | Run macOS native checks and [GTK indicator layout checks](../../crates/murmur/tests/linux_indicator_layout.py) at both scales |
 
 Before implementation, `rustc --edition 2024 --test src/platform/linux/capabilities.rs -o /tmp/murmur-capability-tests`
 failed with `E0433` for the missing `DisplayProbe` and `E0425` for `detect`.
@@ -69,6 +74,58 @@ test binary reported `2 passed; 0 failed`. The offline run of
 `cargo test --locked --lib platform::linux` reported `6 passed; 0 failed`.
 Those tests use synthetic inputs and a stub frontend.
 
+For the indicator regression, a standalone `rustc --edition 2024 --test`
+build of the startup handshake and its tests failed at
+`indicator_failure_leaves_manual_controls_available` because the old
+handshake rejected the independent indicator status. Repeating the same
+build and test after the change reported `3 passed; 0 failed`.
+The offline run of `cargo test --locked -p murmur --lib platform::linux`
+then reported `8 passed; 0 failed` on macOS using the synthetic Linux adapter
+fixtures. The offline run of `cargo test --locked -p murmur --test hotkey --test completion`
+reported 17 passing shared lifecycle tests.
+
 Keep native evidence to product and version labels, availability results and
 synthetic fixture outcomes. Omit display addresses, bus addresses, device
 identifiers, hostnames, paths, personal audio and transcript text.
+
+### X11 Control shortcut validation
+
+The X11 frontend uses XI2 2.1 or later and the distribution's `libX11.so.6`
+and `libXi.so.6` (`libx11-6` and `libxi6` on Ubuntu). A hold starts after
+350 ms. Releasing both Control keys stops capture and opens transcript review.
+Escape or another key pressed during the hold cancels the shortcut capture.
+The observer takes no keyboard grab, so the same keystrokes reach the focused
+application. It cannot detect another application independently observing
+the same hold. When registration fails, the window reports the failure and
+offers manual Start and Stop. Native Wayland windows are outside the X11
+observer's scope.
+
+The frontend checks focus and the server keymap on each poll. A focus change,
+a discrepancy with the event stream, or a polling gap discards the shortcut
+attempt and requires a fresh Control press after both keys are up. The Rust
+controller disables the shortcut for the current run if the frontend stops
+reporting keyboard state for 500 ms. Reopen Murmur to retry registration.
+
+| Shortcut criterion | Regression coverage | Native status |
+| --- | --- | --- |
+| Hold threshold, left/right Control, overlap, repeat and one stop | [Fake-clock sequences](../../crates/murmur/tests/x11_shortcut.rs) and [XI2 smoke test](../../crates/murmur/tests/linux_x11_shortcut.py) | Open |
+| Quick taps and chords pass through. Escape discards the result | Fake-clock sequences and XI2 smoke test | Terminal, editor and browser checks open |
+| Focus/session loss, missing release and shutdown | Fake-clock sequences, XI2 focus case and [desktop lifecycle tests](../../crates/murmur/src/platform/linux.rs) | Open |
+| Registration failure remains visible and manual capture remains available | Desktop capability and lifecycle tests | Open |
+| macOS hotkey behavior | Existing `control_key`, `space_hotkey`, `hotkey` and `sleep_shortcut` tests | Native macOS input checks open |
+
+Before the adapter existed, a temporary harness imported the shared hold
+module and included the fake-clock tests.
+`rustc --edition 2024 --test /tmp/murmur-x11-policy.rs -o /tmp/murmur-x11-policy`
+reported `error[E0432]: unresolved import murmur::x11_shortcut`.
+After implementation, `cargo test --offline --locked -p murmur --test x11_shortcut`
+reported five passed and zero failed.
+
+On a disposable Xorg desktop, run
+`python3 crates/murmur/tests/linux_x11_shortcut.py` with `xdotool` installed.
+This sends synthetic X11 press and release events and checks observer output
+and delivery to a focused GTK window. It requires neither root nor access to
+input devices. Repeat the tap, chord, left/right hold, overlap, Escape and
+focus-switch cases with a disposable terminal, editor and local browser field.
+Use synthetic capture input and verify one review result on release and none
+on cancellation. The existing Linux transcript review and Copy flow applies.

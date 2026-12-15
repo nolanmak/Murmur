@@ -57,10 +57,53 @@ pub struct RuntimeConfig {
     pub output_tokens: usize,
     /// CPU threads; selected by resource admission, not inferred from RAM alone.
     pub threads: usize,
-    /// Declared cold-load deadline for this configuration.
+    /// Declared cold-load deadline for this configuration, defaulting to 60 seconds.
+    #[serde(default = "default_load_timeout_seconds")]
     pub load_timeout_seconds: u64,
-    /// Declared per-call deadline, including rendering and tokenization.
+    /// Declared per-call deadline including rendering and tokenization, defaulting to 120 seconds.
+    #[serde(default = "default_call_timeout_seconds")]
     pub call_timeout_seconds: u64,
+}
+
+impl RuntimeConfig {
+    pub(super) fn binding_id(&self) -> String {
+        let mut runtime: Vec<_> = self
+            .runtime_files
+            .iter()
+            .map(|file| {
+                (
+                    file.path.file_name().and_then(|name| name.to_str()),
+                    &file.sha256,
+                )
+            })
+            .collect();
+        runtime.sort_unstable();
+        let weights: Vec<_> = std::iter::once(&self.model)
+            .chain(&self.model_shards)
+            .map(|file| &file.sha256)
+            .collect();
+        let binding = serde_json::json!({
+            "protocol": 1,
+            "executable": self.executable,
+            "runtime": runtime,
+            "weights": weights,
+            "context_tokens": self.context_tokens,
+            "output_tokens": self.output_tokens,
+        });
+        let digest: String = Sha256::digest(binding.to_string())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        format!("sha256:{digest}")
+    }
+}
+
+fn default_load_timeout_seconds() -> u64 {
+    60
+}
+
+fn default_call_timeout_seconds() -> u64 {
+    120
 }
 
 /// Cancellation request for one owned model load. Requesting cancellation is
@@ -499,7 +542,7 @@ pub(super) async fn launch(
             "--model".into(),
             model.first_path.to_string_lossy().into_owned(),
             "--alias".into(),
-            config.model_id.clone(),
+            config.binding_id(),
             "--ctx-size".into(),
             config.context_tokens.to_string(),
             "--threads".into(),
@@ -737,6 +780,30 @@ fn inherit_file(command: &mut Command, file: &File) {
 }
 
 #[cfg(test)]
+pub(super) fn idle_fixture() -> Process {
+    let root = tempfile::tempdir().unwrap();
+    let child = Command::new("/bin/sleep")
+        .arg("30")
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let pid = child.id().unwrap();
+    Process {
+        child: Arc::new(Mutex::new(child)),
+        pid,
+        group_pid: pid,
+        supervision: None,
+        stopped: Arc::new(AtomicBool::new(false)),
+        monitor: None,
+        socket: root.path().join("unused.sock"),
+        _root: root,
+        _models: None,
+        lease: None,
+    }
+}
+
+#[cfg(test)]
 /// Own a fixture that waits for permission to listen after binding its socket.
 pub(super) fn stalled_fixture() -> (Process, PathBuf, PathBuf, PathBuf) {
     let root = tempfile::Builder::new()
@@ -803,7 +870,8 @@ pub(super) fn protocol_fixture(content: &str) -> (Process, PathBuf, PathBuf) {
 s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
 s.bind('owned.sock');s.listen(1)
 pathlib.Path('listening').write_text('ready')
-for _ in range(3):
+completed=0
+while True:
  c,_=s.accept()
  data=b''
  while b'\r\n\r\n' not in data:
@@ -824,7 +892,9 @@ for _ in range(3):
  elif path==b'/tokenize': answer=json.dumps({'tokens':[1,2,3]}).encode()
  elif path==b'/completion':
   pathlib.Path('completion.json').write_bytes(body)
-  answer=pathlib.Path('answer.json').read_bytes()
+  candidate=pathlib.Path(f'answer-{completed}.json')
+  answer=(candidate if candidate.exists() else pathlib.Path('answer.json')).read_bytes()
+  completed+=1
  else: raise RuntimeError('unexpected fixture endpoint')
  c.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: '+str(len(answer)).encode()+b'\r\n\r\n'+answer)
  c.close()

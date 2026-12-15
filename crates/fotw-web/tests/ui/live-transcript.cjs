@@ -17,7 +17,7 @@ function harness(notes) {
     addEventListener(k,f){this.listeners[k]=f;} setAttribute(k,v){this[k]=v;}
   }
   const root=new Element('body');
-  const nodes=new Map(['list','detail','status','record','record-objection','live','elapsed','consent','consent-label','recording','recording-limit','return-live','capture-health','speech-health'].map(id=>{let n=root.appendChild(new Element('div'));n.id=id;return [id,n];}));
+  const nodes=new Map(['list','search','detail','status','record','record-objection','live','elapsed','consent','consent-label','recording','recording-limit','experimental-processing','return-live','capture-health','speech-health'].map(id=>{let n=root.appendChild(new Element('div'));n.id=id;return [id,n];}));
   const all=(n=root)=>[n,...n.children.flatMap(all)];
   const document={createElement:t=>new Element(t),getElementById:id=>all().find(n=>n.id===id)||null};
   const windowEvents = new Map();
@@ -687,4 +687,114 @@ test('a failed Start consumes its acknowledgement', async () => {
   assert.equal(consent.checked, false);
   await h.ctx.onRecord();
   assert.equal(calls, 1);
+});
+
+test('an experimental canceller is labelled while recording and cleared when idle',()=>{
+  const h=harness();const note=h.nodes.get('experimental-processing');
+  h.ctx.renderRecording({state:'recording',session_id:'B',started_at_ms:1000});
+  assert.equal(note.hidden,true,'the default recording shows no label');
+  h.ctx.renderRecording({state:'recording',session_id:'B',started_at_ms:1000,experimental_processing:'EXPERIMENTAL echo cancellation (LocalVQE v1.4, unqualified)'});
+  assert.equal(note.hidden,false);
+  assert.match(note.textContent,/EXPERIMENTAL echo cancellation/);
+  assert.match(note.textContent,/is on/);
+  assert.doesNotMatch(note.textContent,/is cleaning/,'admission is not proof that intervals were processed');
+  assert.match(note.textContent,/original/i);
+  h.ctx.renderRecording({state:'finishing',session_id:'B',started_at_ms:1000,experimental_processing:'EXPERIMENTAL echo cancellation'});
+  assert.equal(note.hidden,false,'still named while the meeting finishes');
+  h.ctx.refreshLibrary=()=>{};h.ctx.renderRecording({state:'idle'});
+  assert.equal(note.hidden,true);assert.equal(note.textContent,'');
+});
+test('a mid-meeting auth handoff marks both tracks independently and preserves first speech', () => {
+  const h = harness();
+  start(h);
+  h.ctx.appendDeltas([d(0, 17000, 'cloud words'), d(1, 600000, 'local words'), d(2, 601000, 'mic words', 'mic')]);
+  const update = {state: 'recording', session_id: 'B', speech_status: [
+    {source: 'system', provider: 'whispercpp', model: 'small.en', state: 'local', epoch: 1,
+      from_ms: 600000, from_provider: 'deepgram', switch_reason: 'auth'},
+    {source: 'mic', provider: 'deepgram', model: 'nova', state: 'cloud', epoch: 0},
+  ]};
+  h.nodes.get('detail').scrollTop = 900;
+  h.ctx.renderRecording(update);
+  h.ctx.renderRecording(update);
+  const rows = h.document.getElementById('segments').textContent;
+  const marker = /System audio switched from Deepgram to Whisper \/ small\.en/;
+  assert.match(rows, marker);
+  assert.ok(rows.indexOf('cloud words') < rows.search(marker));
+  assert.ok(rows.search(marker) < rows.indexOf('local words'));
+  assert.doesNotMatch(rows, /Microphone switched/);
+  const copy = h.ctx.livePayload();
+  assert.match(copy.text, /00:00:00.*cloud words/);
+  assert.match(copy.text, /00:09:43.*local words/);
+  assert.equal(copy.text.match(/System audio switched/g)?.length, 1);
+  assert.match(copy.html, marker);
+  h.ctx.refreshLibrary = () => {};
+  h.ctx.renderRecording({state: 'idle'});
+  assert.match(h.ctx.livePayload().text, marker);
+  start(h, 'C');
+  assert.doesNotMatch(h.ctx.livePayload().text, marker);
+});
+
+test('saved transcript and copy include the switch in capture order without changing speaker times', () => {
+  const h = harness();
+  const detail = {
+    meeting: {id: 'saved-B', title: 'Saved', started_at_ms: 1000},
+    segments: [d(0, 17000, 'cloud words'), d(1, 600000, 'local words')],
+    speech_provenance: [
+      {source: 'system', epoch: 0, provider: 'deepgram', from_sample: 0},
+      {source: 'system', epoch: 1, provider: 'whispercpp', model: 'small.en', from_sample: 9600000, reason: 'auth'},
+    ],
+  };
+  h.ctx.actionsRow = () => null;
+  h.ctx.mountGithubSync = () => {};
+  h.ctx.mountSharingDocument = () => {};
+  h.ctx.renderDetail(detail);
+  assert.match(h.document.getElementById('segments').textContent, /cloud wordsRecording 10:00.*System audio switched.*local words/);
+  const payload = h.ctx.storedTranscriptPayload(detail);
+  assert.match(payload.text, /cloud words\n.*System audio switched from Deepgram to Whisper \/ small\.en.*\n.*00:09:43.*local words/);
+  assert.match(payload.html, /credentials refused/);
+});
+
+test('an in-flight library refresh cannot replace results for a new search', async () => {
+  const h = harness();
+  const search = h.nodes.get('search');
+  search.value = '';
+  let respond;
+  h.ctx.api = () => new Promise(resolve => { respond = resolve; });
+  const loading = h.ctx.loadMeetings();
+  search.value = 'agenda';
+  h.ctx.renderHits([{ meeting_id: 'A', meeting_title: 'Planning', source: 'notes', snippet: 'agenda' }]);
+  respond({ meetings: [] });
+  await loading;
+  assert.match(h.nodes.get('list').textContent, /Planning/);
+});
+
+test('an unavailable library reports the error in the library pane', async () => {
+  const h = harness();
+  h.nodes.get('search').value = '';
+  h.ctx.api = async () => { throw Error('unavailable'); };
+  await h.ctx.loadMeetings();
+  assert.match(h.nodes.get('list').textContent, /Could not load the library/);
+});
+
+test('a failed saved meeting load leaves a way back to the active recording', async () => {
+  const h = harness();
+  start(h);
+  h.ctx.api = async () => { throw Error('unavailable'); };
+  await h.ctx.openMeeting('A');
+  assert.match(h.nodes.get('detail').textContent, /Could not open that meeting/);
+  assert.equal(h.nodes.get('return-live').hidden, false);
+  assert.equal(h.nodes.get('return-live').textContent, 'Return to recording');
+  h.ctx.renderRecording({ state: 'finishing', session_id: 'B' });
+  assert.equal(h.nodes.get('return-live').textContent, 'Return to recording');
+  h.ctx.showLive();
+  assert.equal(h.ctx.liveIsShowing(), true);
+});
+
+test('a background library load leaves an active search alone', async () => {
+  const h = harness();
+  h.nodes.get('search').value = 'agenda';
+  let requests = 0;
+  h.ctx.api = async () => { requests++; return { meetings: [] }; };
+  await h.ctx.loadMeetings();
+  assert.equal(requests, 0);
 });

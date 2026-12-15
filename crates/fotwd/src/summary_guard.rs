@@ -192,6 +192,17 @@ impl LlmAdapter for GuardedAdapter<'_> {
     fn model_id(&self) -> &str {
         self.inner.model_id()
     }
+    fn check_context<'a>(
+        &'a self,
+        request: &'a LlmRequest,
+    ) -> BoxFuture<'a, Result<(), SummarizeError>> {
+        Box::pin(async move {
+            (self.check)()?;
+            let result = self.inner.check_context(request).await;
+            (self.check)()?;
+            result
+        })
+    }
     fn complete<'a>(
         &'a self,
         request: &'a LlmRequest,

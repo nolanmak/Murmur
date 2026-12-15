@@ -882,7 +882,7 @@ pub async fn run_provider_raw_with_preparation(
                     }
                     Err(failure) => {
                         // No transcript content is logged, only why.
-                        eprintln!("local streaming failed: {}", failure.reason);
+                        eprintln!("local streaming failed; trying batch inference");
                         let engine = fallback.as_ref().map(crate::local_stt::LocalTranscriber::engine);
                         retry_on_batch(fallback, &profile.language, &failure.pcm, control.clone())
                             .await
