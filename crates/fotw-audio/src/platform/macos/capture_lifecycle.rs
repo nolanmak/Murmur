@@ -2,6 +2,8 @@
 //! unconfirmed; never free callback state while its registration may still run.
 use crate::{CleanupState, TapError};
 use std::mem::ManuallyDrop;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::Duration;
 
 pub(super) trait CaptureAssets {
     type Proc: Copy;
@@ -82,8 +84,56 @@ impl<A: CaptureAssets> CaptureOwner<A> {
         }
         Ok(self)
     }
+    /// Start a private aggregate on a separate thread so its owner can
+    /// destroy it even if AudioDeviceStart never returns.
+    pub fn start_aggregate(
+        mut self,
+        cancelled: &dyn Fn() -> bool,
+        launch: impl FnOnce(&A, A::Proc) -> Result<Receiver<Result<(), String>>, String>,
+    ) -> Result<Self, TapError> {
+        let cancellation = || TapError::platform("system tap setup cancelled");
+        if cancelled() {
+            return Err(self.failed_setup(cancellation()));
+        }
+        let assets = self.assets.as_mut().expect("owned assets");
+        let proc = match assets.register() {
+            Ok(proc) => proc,
+            Err(error) => return Err(self.failed_setup(TapError::platform(error))),
+        };
+        self.proc = Some(proc);
+        if cancelled() {
+            return Err(self.failed_setup(cancellation()));
+        }
+        let result = match launch(assets, proc) {
+            Ok(result) => result,
+            Err(error) => return Err(self.failed_setup(TapError::platform(error))),
+        };
+        let setup = loop {
+            if cancelled() {
+                break cancellation();
+            }
+            match result.recv_timeout(Duration::from_millis(10)) {
+                Ok(Ok(())) if cancelled() => break cancellation(),
+                Ok(Ok(())) => {
+                    self.start_attempted = true;
+                    return Ok(self);
+                }
+                Ok(Err(error)) => break TapError::platform(error),
+                Err(RecvTimeoutError::Disconnected) => {
+                    break TapError::platform("system tap start worker exited");
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        };
+        // Stop and IOProc unregistration may serialize behind the pending
+        // start. Destroy the private aggregate itself to retire its IOProc.
+        Err(Self::setup_error(setup, self.close_inner(&mut || {}, true)))
+    }
     fn failed_setup(&mut self, setup: TapError) -> TapError {
-        match self.close() {
+        Self::setup_error(setup, self.close())
+    }
+    fn setup_error(setup: TapError, cleanup: Result<(), TapError>) -> TapError {
+        match cleanup {
             Err(TapError::Cleanup { state, message }) => TapError::Cleanup {
                 state,
                 message: format!("{setup}; {message}"),
@@ -95,6 +145,13 @@ impl<A: CaptureAssets> CaptureOwner<A> {
         self.close_observed(&mut || {})
     }
     pub fn close_observed(&mut self, stopped: &mut dyn FnMut()) -> Result<(), TapError> {
+        self.close_inner(stopped, false)
+    }
+    fn close_inner(
+        &mut self,
+        stopped: &mut dyn FnMut(),
+        abort_aggregate: bool,
+    ) -> Result<(), TapError> {
         let Some(mut assets) = self.assets.take() else {
             return self
                 .failure
@@ -103,10 +160,10 @@ impl<A: CaptureAssets> CaptureOwner<A> {
         };
         // ManuallyDrop also retains the callback during an unexpected unwind.
         let mut errors = Vec::new();
-        let mut capture_stopped = !self.start_attempted;
+        let mut capture_stopped = !self.start_attempted && !abort_aggregate;
         let mut unregistered = self.proc.is_none();
         let mut notified = false;
-        if let Some(proc) = self.proc {
+        if let Some(proc) = self.proc.filter(|_| !abort_aggregate) {
             if self.start_attempted {
                 match assets.stop(proc) {
                     Ok(()) => {
@@ -129,13 +186,21 @@ impl<A: CaptureAssets> CaptureOwner<A> {
             stopped();
         }
         let mut released = false;
-        if unregistered {
-            assets.drain();
+        if unregistered || abort_aggregate {
+            if unregistered {
+                assets.drain();
+            }
             match assets.release_device() {
-                Ok(()) => match assets.release_tap() {
-                    Ok(()) => released = true,
-                    Err(error) => errors.push(error),
-                },
+                Ok(()) => {
+                    if abort_aggregate {
+                        capture_stopped = true;
+                        stopped();
+                    }
+                    match assets.release_tap() {
+                        Ok(()) => released = true,
+                        Err(error) => errors.push(error),
+                    }
+                }
                 Err(error) => errors.push(error),
             }
         }
@@ -147,7 +212,8 @@ impl<A: CaptureAssets> CaptureOwner<A> {
             CleanupState::Unconfirmed
         };
         if released {
-            // All native references have been removed and queued callbacks drained.
+            // Normal close drains the callback queue. On aggregate abort, Core
+            // Audio owns its copy of the block and queue until destruction.
             // SAFETY: this is the unique owned value, consumed exactly once.
             unsafe { ManuallyDrop::drop(&mut assets) };
         }
@@ -261,6 +327,43 @@ mod tests {
             weak,
         )
     }
+    #[test]
+    fn pending_aggregate_start_is_destroyed_without_waiting_for_start() {
+        let (assets, native, _) = assets(None);
+        let launched = std::cell::Cell::new(false);
+        let (_pending_start, result) = std::sync::mpsc::channel();
+        let err = CaptureOwner::owned(assets)
+            .start_aggregate(&|| launched.get(), |_, _| {
+                launched.set(true);
+                Ok(result)
+            })
+            .err()
+            .expect("pending start should be cancelled");
+
+        assert!(err.to_string().contains("cancelled"));
+        assert_eq!(
+            *native.events.lock().unwrap(),
+            ["register", "destroy_device", "destroy_tap", "drop_assets"]
+        );
+    }
+
+    #[test]
+    fn failed_aggregate_start_releases_native_resources() {
+        let (assets, native, _) = assets(None);
+        let (send, result) = std::sync::mpsc::channel();
+        send.send(Err("injected start failure".into())).unwrap();
+        let err = CaptureOwner::owned(assets)
+            .start_aggregate(&|| false, |_, _| Ok(result))
+            .err()
+            .expect("injected start failure");
+
+        assert!(err.to_string().contains("injected start failure"));
+        assert_eq!(
+            *native.events.lock().unwrap(),
+            ["register", "destroy_device", "destroy_tap", "drop_assets"]
+        );
+    }
+
     #[test]
     fn normal_close_unregisters_before_releasing_callback_queue_and_device() {
         let (assets, native, callback) = assets(None);

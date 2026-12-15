@@ -64,7 +64,10 @@ header {
   border-bottom: 1px solid var(--line);
 }
 
-h1 {
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 15px;
   margin: 0;
   white-space: nowrap;
@@ -323,6 +326,14 @@ button, summary { min-height: 36px; }
 
 .callout-note > .callout-label {
   color: var(--accent);
+}
+
+.transcript-switch {
+  margin: 10px 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  font-size: 0.85rem;
 }
 
 /* Three columns rather than three inline spans: without this the offset, the
@@ -654,6 +665,13 @@ button, summary { min-height: 36px; }
   background: #fff4d6;
   color: #493100;
 }
+.experimental-processing {
+  margin: 0;
+  padding: 0.6rem 1rem;
+  background: #efe6ff;
+  color: #3a1a6b;
+  font-weight: 600;
+}
 .recording-limit.ending-soon {
   background: #ffdf8c;
   color: #493100;
@@ -737,6 +755,7 @@ button, summary { min-height: 36px; }
 }
 .note-editor [role="status"] { font-size: 12px; color: var(--muted); }
 .note-editor .actions { flex-wrap: wrap; }
+.note-editor .note-body { overflow-wrap: anywhere; }
 
 .note-editor button {
   min-height: 36px; padding: 6px 10px; border: 1px solid var(--line);

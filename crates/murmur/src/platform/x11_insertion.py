@@ -31,7 +31,7 @@ class Delivery:
             self.target.kind != "editable"
             or self.target.identity is None
             or not text.strip()
-            or any(unicodedata.category(char) in ("Cc", "Cs") for char in text)
+            or any(unicodedata.category(char) in ("Cc", "Cs", "Zl", "Zp") for char in text)
             or self.backend.observe() != self.target
         ):
             return "review"
@@ -97,6 +97,7 @@ class X11:
         self.selection_notify = self.display.query_extension("XFIXES").first_event
         self.selection_revision = 0
         self.root = self.display.screen().root
+        self.active_window = self.atom("_NET_ACTIVE_WINDOW")
         self.window = self.root.create_window(
             0, 0, 1, 1, 0, X.CopyFromParent, X.InputOnly
         )
@@ -140,7 +141,7 @@ class X11:
 
     def focus_window(self):
         focus = self.display.get_input_focus().focus
-        active = self.root.get_full_property(self.atom("_NET_ACTIVE_WINDOW"), self.atom("WINDOW"))
+        active = self.root.get_full_property(self.active_window, self.atom("WINDOW"))
         if not hasattr(focus, "query_tree") or active is None or len(active.value) != 1:
             return None
         active_id = int(active.value[0])
@@ -152,6 +153,7 @@ class X11:
         return None
 
     def begin(self):
+        self.root.change_attributes(event_mask=self.x.PropertyChangeMask)
         target = self.observe()
         if target.kind != "editable":
             return target
@@ -255,8 +257,14 @@ class X11:
             return Observation(None, "unknown")
 
     def handle(self, event):
-        from Xlib.protocol import event as events
-
+        if event.type == self.x.PropertyNotify:
+            if (
+                self.watched_focus is not None
+                and self.xid(event.window) == self.root.id
+                and event.atom == self.active_window
+            ):
+                self.lost_focus = True
+            return
         if event.type in (self.x.FocusOut, self.x.DestroyNotify):
             if self.xid(event.window) == self.watched_focus:
                 self.lost_focus = True
@@ -272,6 +280,8 @@ class X11:
             return
         if event.type != self.x.SelectionRequest:
             return
+        from Xlib.protocol import event as events
+
         requestor = event.requestor
         prop = event.property or event.target
         offered = self.offers.get(self.xid(event.owner), {})
@@ -394,8 +404,9 @@ class X11:
         self.display.grab_server()
         try:
             if (
-                self.owner() != owner or self.lost_focus
-                or self.focus_window() != target.identity[:2]
+                self.focus_window() != target.identity[:2]
+                or self.owner() != owner
+                or self.lost_focus
             ):
                 return False
             if any(self.display.query_keymap()):

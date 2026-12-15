@@ -22,9 +22,10 @@
 //! 5. `AudioDeviceCreateIOProcIDWithBlock` on a **dedicated serial dispatch
 //!    queue**. Passing `None` silently fails to register the block on
 //!    macOS 26 — always pass `Some`.
-//! 6. `AudioDeviceStart`.
+//! 6. `AudioDeviceStart` runs on a worker. During setup cancellation the
+//!    owner can destroy the aggregate and process tap while start is pending.
 //!
-//! Teardown explicitly stops and unregisters the callback, drains its queue,
+//! Teardown of a running tap stops and unregisters the callback, drains its queue,
 //! then destroys the aggregate and process tap. Unconfirmed cleanup retains
 //! callback lifetimes and blocks subsequent capture until process restart.
 
@@ -169,7 +170,11 @@ impl SystemTap {
         })
     }
 
-    fn build(&mut self, sink: Box<dyn FrameSink>) -> Result<Running, TapError> {
+    fn build(
+        &mut self,
+        sink: Box<dyn FrameSink>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Running, TapError> {
         // --- 1. Describe the tap -----------------------------------------
         let mut desc = exclusion_description(&self.excluded)?;
         desc.set_name(Some(ns::str!(c"FlyOnTheWall system audio")));
@@ -252,7 +257,7 @@ impl SystemTap {
             assets.set_callback(block, queue);
             Ok(format)
         })?;
-        let capture = prepared.start_prepared()?;
+        let capture = prepared.start_aggregate(cancelled, NativeAssets::launch_system_start)?;
         Ok(Running { format, capture })
     }
 }
@@ -432,7 +437,18 @@ impl crate::tap::AudioTap for SystemTap {
     }
 
     fn start(&mut self, sink: Box<dyn FrameSink>) -> Result<StreamFormat, TapError> {
+        self.start_cancellable(sink, &|| false)
+    }
+
+    fn start_cancellable(
+        &mut self,
+        sink: Box<dyn FrameSink>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<StreamFormat, TapError> {
         NativeAssets::check_system()?;
+        if cancelled() {
+            return Err(TapError::platform("system tap setup cancelled"));
+        }
         if self.running.is_some() {
             return Err(TapError::platform("tap is already started"));
         }
@@ -442,7 +458,7 @@ impl crate::tap::AudioTap for SystemTap {
         if let Some(failure) = &self.cleanup_failure {
             return Err(failure.error());
         }
-        match self.build(sink) {
+        match self.build(sink, cancelled) {
             Ok(running) => {
                 let format = running.format;
                 self.running = Some(running);

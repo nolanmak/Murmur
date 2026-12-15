@@ -89,6 +89,10 @@ pub fn apply_plan(raw: &str, language: &str, plan: &Plan) -> Option<String> {
     if plan.remove.is_empty() && plan.breaks.is_empty() {
         return Some(raw.to_owned());
     }
+    // Rendering from tokens is safe only if it preserves the existing layout.
+    if !raw.split(' ').eq(tokens.iter().copied()) {
+        return None;
+    }
     let word = |s: &str| {
         s.trim_matches([',', '.', ';', ':', '!', '?'])
             .to_lowercase()
@@ -135,6 +139,9 @@ pub fn apply_plan(raw: &str, language: &str, plan: &Plan) -> Option<String> {
         // Only a single explicitly corrected source token may be replaced by
         // the following retained token. No clause deletion or generated text.
         if i == tokens.len()
+            || tokens[start..i]
+                .iter()
+                .any(|t| t.ends_with(['.', '!', '?']))
             || word(tokens[start]).ends_with("n't")
             || word(tokens[start]).ends_with("n’t")
             || matches!(
@@ -219,30 +226,35 @@ pub async fn process(
     if raw.len() > MAX_TEXT_BYTES || deadline.is_zero() {
         return Ok(outcome(Disposition::Fallback));
     }
+    let expires = tokio::time::Instant::now() + deadline;
     let request = adapter.propose(Request {
         text: raw,
         language,
     });
-    let request = tokio::time::timeout(deadline, request);
+    let timeout = tokio::time::sleep_until(expires);
     tokio::pin!(request);
+    tokio::pin!(timeout);
     let mut cancel = tokio::time::interval(Duration::from_millis(5));
     let result = loop {
         tokio::select! {
             biased;
             _ = cancel.tick() => if control.load(Ordering::Acquire) == 2 { return Err("Cancelled".into()); },
-            result = &mut request => break result,
+            _ = &mut timeout => break None,
+            result = &mut request => break Some(result),
         }
     };
     if control.load(Ordering::Acquire) == 2 {
         return Err("Cancelled".into());
     }
     let Some(text) = result
-        .ok()
         .and_then(Result::ok)
         .and_then(|plan| apply_plan(raw, language, &plan))
     else {
         return Ok(outcome(Disposition::Fallback));
     };
+    if tokio::time::Instant::now() >= expires {
+        return Ok(outcome(Disposition::Fallback));
+    }
     Ok(Outcome {
         disposition: if text == raw {
             Disposition::Raw
