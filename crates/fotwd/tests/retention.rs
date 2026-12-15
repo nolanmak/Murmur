@@ -929,3 +929,32 @@ fn an_explicit_meeting_lifetime_is_frozen_and_expires_the_entire_meeting() {
     assert!(db.export_meeting(&id).is_err());
     assert!(db.meeting_was_deleted(&id).unwrap());
 }
+
+#[test]
+fn missing_meeting_lifetime_error_points_at_the_dashboard_setting() {
+    let root = tmpdir("meeting-lifetime-message");
+    let db = db_at(&root);
+    let error = retention::configured_meeting_days(&db).unwrap_err();
+    assert!(error.contains("Settings → Meeting retention"), "{error}");
+    assert!(error.contains("--meeting-days"), "{error}");
+}
+
+#[test]
+fn dashboard_retention_control_reads_unset_and_saves_future_lifetime() {
+    use fotw_web::retention::{RetentionControl, RetentionSettingsDoc};
+    let root = tmpdir("meeting-lifetime-control");
+    let control = retention::MeetingRetentionControl::new(db_at(&root));
+    let unset = control.read();
+    assert_eq!(unset.meeting_days, None);
+    assert_eq!(unset.error, None);
+    control
+        .set(RetentionSettingsDoc { meeting_days: 1826 })
+        .unwrap();
+    assert_eq!(control.read().meeting_days, Some(1826));
+    assert!(
+        control
+            .set(RetentionSettingsDoc { meeting_days: 0 })
+            .is_err()
+    );
+    assert_eq!(control.read().meeting_days, Some(1826));
+}

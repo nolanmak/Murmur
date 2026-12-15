@@ -125,6 +125,9 @@ just ci                           # core checks for your platform and the standa
 ```
 
 See [Building and testing](CONTRIBUTING.md#building-and-testing) for the local recipes and additional hosted checks.
+For an unsigned installable app, run `just bundle`. See the
+[release guide](docs/RELEASE.md) for Developer ID signing, notarization and
+candidate QA.
 For the optional bundled WebRTC comparison, see [native AEC build prerequisites](tools/aec-eval/README.md#optional-native-webrtc-comparison).
 
 ## First run
@@ -280,7 +283,7 @@ A backup of this folder contains your meeting audio in the clear, and retention 
 
 ## Stack
 
-Pure Rust, plus whisper.cpp, which is compiled from source for on-device transcription. A daemon (`fotwd`) owns capture, STT and storage, serves the dashboard on `127.0.0.1` to your own browser, and is also the command line for everything the dashboard does not cover. A separate `fotw` binary has two capture diagnostics, `doctor` and `record`. A thin AppKit shell in Rust (`fotw-shell`) supplies the menu-bar item, consent prompt and recording indicator through the app-bundle serving doorway or `fotwd shell`. The native and dashboard controls share one recorder and canonical-library owner; the remaining physical acceptance is tracked in [#58](https://github.com/nolanmak/Murmur/issues/58). It all runs from one `.app` bundle, because the capture grant belongs to a signed bundle — a macOS TCC requirement, not a UI framework choice. The release path (`just release-sign`, `just notarize`) exists, but no signed build has been published. No Tauri, no Electron, no Swift, no Xcode.
+The default app uses Rust and compiles whisper.cpp from source for on-device transcription. A daemon (`fotwd`) owns capture, STT and storage, serves the dashboard on `127.0.0.1` to your own browser, and is also the command line for everything the dashboard does not cover. A separate `fotw` binary has two capture diagnostics, `doctor` and `record`. A thin AppKit shell in Rust (`fotw-shell`) supplies the menu-bar item, consent prompt and recording indicator through the app-bundle serving doorway or `fotwd shell`. The native and dashboard controls share one recorder and canonical-library owner; the remaining physical acceptance is tracked in [#58](https://github.com/nolanmak/Murmur/issues/58). It all runs from one `.app` bundle, because the capture grant belongs to a signed bundle — a macOS TCC requirement, not a UI framework choice. The opt-in speech helper uses Swift. Developer ID signing and notarization recipes are available, and signed release-candidate QA is pending.
 
 ## Scope
 
@@ -289,7 +292,5 @@ macOS 14.4+ first (Core Audio process taps, Developer ID, no Mac App Store). The
 ## License
 
 Murmur is licensed under the Apache License 2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE). No GPL/AGPL code enters the tree, and `cargo deny check licenses` enforces the dependency license allowlist in CI.
-
-The app icon (`packaging/AppIcon.svg`, `packaging/AppIcon.icns`) and the dashboard favicon (`crates/fotw-web/ui/favicon.svg`) are derived from ["Fly"](https://game-icons.net/1x1/delapouite/fly.html) by Delapouite, licensed under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). The fly is recoloured green and set on a transparent background for the favicon, and on a rounded dark tile for the app icon.
 
 Notices and license texts for the third-party Rust crates and the C libraries compiled into the app (SQLCipher, SQLite, OpenSSL and libopus) are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), which `just licenses` regenerates.
