@@ -96,9 +96,28 @@ cargo test -p fotwd --test cli_runner
 
 Normal builds omit the live AEC coordinator and recording-pump adapter.
 `cargo test -p fotwd --features experimental-aec` explicitly enables their
-synthetic integration tests. `just ci` runs both default and explicitly enabled checks. This flag selects no
-native backend, downloads no weights and does not qualify a canceller for release. Durable processing journals
+synthetic integration tests. `just ci` runs both default and explicitly enabled checks. The feature alone
+selects no backend, downloads no weights and does not qualify a canceller for release. Durable processing journals
 and replay remain readable without it. Acceptance in #72 remains open.
+
+An `experimental-aec` build can opt one recording into the **experimental, unqualified** LocalVQE v1.4
+backend. It is off unless all three variables are set:
+
+```sh
+FOTW_EXPERIMENTAL_AEC=localvqe-v1.4 \
+FOTW_EXPERIMENTAL_AEC_LIBRARY=/abs/path/liblocalvqe.dylib \
+FOTW_EXPERIMENTAL_AEC_MODEL=/abs/path/localvqe-v1.4-aec-200K-f32.gguf \
+  cargo run -p fotwd --features experimental-aec -- record 60
+```
+
+Nothing is downloaded. Build the runtime and fetch the pinned weights yourself, as described in
+`tools/aec-eval/README.md`. The model must be exactly 2,924,224 bytes with SHA256
+`b6e43138588a83bfe903ab5e143b4020b91c1e1629f5a575ac5855ff0003c731`, and it is checked before the runtime is
+opened. The v1.2 model is refused. When the backend is active, the CLI prints an `echo cancel: EXPERIMENTAL ...`
+line, and canonical microphone audio carries a `localvqe` processing declaration. A refused opt-in records without
+it and says why. With the flag unset or `off`, recording is byte-for-byte the default
+(`crates/fotwd/tests/experimental_aec_off.rs`). The backend does not meet the unchanged qualification gates: it
+fails the timing-fault fixture (5.56 dB against 6 dB), and physical-room acceptance has not been run.
 
 ### Local summary runtime development
 

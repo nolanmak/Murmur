@@ -45,6 +45,9 @@ pub enum Error {
     /// The model file could not be read.
     #[error("LocalVQE model could not be read: {0}")]
     Io(#[from] std::io::Error),
+    /// The model path is not a regular file (a pipe, device or directory).
+    #[error("LocalVQE model is not a regular file")]
+    NotFile,
     /// The file length matches no allowed pinned model.
     #[error("unapproved LocalVQE model size")]
     Size,
@@ -65,6 +68,21 @@ pub enum Error {
     MissingReference,
 }
 
+/// Open without blocking on a FIFO or device, then require a regular file.
+fn open_regular(path: &Path) -> Result<std::fs::File, Error> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    // O_NONBLOCK makes opening a writerless FIFO return at once; it has no
+    // effect on reads from a regular file.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(Error::NotFile);
+    }
+    Ok(file)
+}
+
 /// Verify `path` against `allowed` without loading native code.
 ///
 /// # Errors
@@ -75,7 +93,7 @@ pub fn verify(
 ) -> Result<&'static PinnedModel, Error> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
-    let file = std::fs::File::open(path)?;
+    let file = open_regular(path)?;
     let size = file.metadata()?.len();
     if !allowed.iter().any(|m| m.bytes == size) {
         return Err(Error::Size);
@@ -112,7 +130,7 @@ fn read_verified(
 ) -> Result<(&'static PinnedModel, Vec<u8>), Error> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
-    let file = std::fs::File::open(path)?;
+    let file = open_regular(path)?;
     let size = file.metadata()?.len();
     if !allowed.iter().any(|m| m.bytes == size) {
         return Err(Error::Size);
@@ -569,6 +587,33 @@ mod tests {
         // v1.2's length is not admitted when only v1.4 is allowed.
         let path = temp("fotw-localvqe-v12-len", &vec![0; 5_173_088]);
         assert!(matches!(verify(&path, &[&V1_4_AEC]), Err(Error::Size)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_is_refused_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("model.gguf");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        // No writer ever opens the pipe: a blocking open would hang here.
+        let (done, wait) = std::sync::mpsc::channel();
+        let path = fifo.clone();
+        std::thread::spawn(move || {
+            let _ = done.send((
+                matches!(verify(&path, &[&V1_4_AEC]), Err(Error::NotFile)),
+                // SAFETY: refused before any library is loaded.
+                matches!(
+                    unsafe { Runtime::load(Path::new("/no/such"), &path, &[&V1_4_AEC], 1) },
+                    Err(Error::NotFile)
+                ),
+            ));
+        });
+        let refused = wait
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("opening a FIFO model must not block");
+        assert_eq!(refused, (true, true));
     }
 
     #[test]
