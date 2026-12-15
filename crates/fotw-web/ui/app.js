@@ -54,6 +54,7 @@ const el = {
   noteDrafts: document.getElementById("note-drafts"),
   recording: document.getElementById("recording"),
   recordingLimit: document.getElementById("recording-limit"),
+  experimentalProcessing: document.getElementById("experimental-processing"),
   captureHealth: document.getElementById("capture-health"),
   speechHealth: document.getElementById("speech-health"),
   liveStatus: document.getElementById("live-status"),
@@ -1356,6 +1357,20 @@ function paintRecordButton() {
 // The session the live view last opened itself for.
 let autoOpenedSession = null;
 
+// An explicitly enabled, unqualified processor (experimental echo
+// cancellation) is named for as long as the meeting is live or finishing.
+// Default recordings carry no such field, so nothing is shown.
+function paintExperimentalProcessing(body) {
+  if (!el.experimentalProcessing) return;
+  const label = recState !== "idle" && typeof body.experimental_processing === "string"
+    ? body.experimental_processing.trim()
+    : "";
+  el.experimentalProcessing.hidden = label === "";
+  el.experimentalProcessing.textContent = label === ""
+    ? ""
+    : label + " is cleaning microphone audio for transcription. The original audio is kept unchanged.";
+}
+
 function renderRecording(body) {
   noteClock?.update(body);
   if (body.session_id && body.session_id !== objectedSession) {
@@ -1378,6 +1393,7 @@ function renderRecording(body) {
   adoptSavedLive();
   autoStopAt = body.auto_stop_at_ms ?? null;
   paintRecordingLimit();
+  paintExperimentalProcessing(body);
   showRecordingControls(true);
   // A recording started anywhere (this tab, the menu bar, the meeting
   // pop-up) opens the live view once per session, when it is first seen

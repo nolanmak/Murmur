@@ -17,7 +17,7 @@ function harness(notes) {
     addEventListener(k,f){this.listeners[k]=f;} setAttribute(k,v){this[k]=v;}
   }
   const root=new Element('body');
-  const nodes=new Map(['list','detail','status','record','record-objection','live','elapsed','consent','consent-label','recording','recording-limit','return-live','capture-health','speech-health'].map(id=>{let n=root.appendChild(new Element('div'));n.id=id;return [id,n];}));
+  const nodes=new Map(['list','detail','status','record','record-objection','live','elapsed','consent','consent-label','recording','recording-limit','experimental-processing','return-live','capture-health','speech-health'].map(id=>{let n=root.appendChild(new Element('div'));n.id=id;return [id,n];}));
   const all=(n=root)=>[n,...n.children.flatMap(all)];
   const document={createElement:t=>new Element(t),getElementById:id=>all().find(n=>n.id===id)||null};
   const windowEvents = new Map();
@@ -687,4 +687,18 @@ test('a failed Start consumes its acknowledgement', async () => {
   assert.equal(consent.checked, false);
   await h.ctx.onRecord();
   assert.equal(calls, 1);
+});
+
+test('an experimental canceller is labelled while recording and cleared when idle',()=>{
+  const h=harness();const note=h.nodes.get('experimental-processing');
+  h.ctx.renderRecording({state:'recording',session_id:'B',started_at_ms:1000});
+  assert.equal(note.hidden,true,'the default recording shows no label');
+  h.ctx.renderRecording({state:'recording',session_id:'B',started_at_ms:1000,experimental_processing:'EXPERIMENTAL echo cancellation (LocalVQE v1.4, unqualified)'});
+  assert.equal(note.hidden,false);
+  assert.match(note.textContent,/EXPERIMENTAL echo cancellation/);
+  assert.match(note.textContent,/original audio is kept/i);
+  h.ctx.renderRecording({state:'finishing',session_id:'B',started_at_ms:1000,experimental_processing:'EXPERIMENTAL echo cancellation'});
+  assert.equal(note.hidden,false,'still named while the meeting finishes');
+  h.ctx.refreshLibrary=()=>{};h.ctx.renderRecording({state:'idle'});
+  assert.equal(note.hidden,true);assert.equal(note.textContent,'');
 });

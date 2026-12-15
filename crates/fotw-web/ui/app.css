@@ -654,6 +654,13 @@ button, summary { min-height: 36px; }
   background: #fff4d6;
   color: #493100;
 }
+.experimental-processing {
+  margin: 0;
+  padding: 0.6rem 1rem;
+  background: #efe6ff;
+  color: #3a1a6b;
+  font-weight: 600;
+}
 .recording-limit.ending-soon {
   background: #ffdf8c;
   color: #493100;
