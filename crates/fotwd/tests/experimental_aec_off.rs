@@ -87,10 +87,62 @@ fn files(dir: &Path) -> Vec<PathBuf> {
 
 /// Record two seconds of generated system and microphone audio.
 async fn record(control: SessionControl) -> BTreeMap<String, String> {
-    record_with(control, true).await
+    record_anchored(control, Duration::ZERO).await.0
 }
 
-async fn record_with(control: SessionControl, expect_raw: bool) -> BTreeMap<String, String> {
+/// Content digests, plus each canonical leg's anchor (first absolute 16 kHz
+/// sample). Anchors are host-clock measurements of when each leg's first
+/// buffer arrived (#86), so they are checked against that rule rather than
+/// compared byte-for-byte.
+async fn record_anchored(
+    control: SessionControl,
+    system_start_delay: Duration,
+) -> (BTreeMap<String, String>, BTreeMap<String, u64>) {
+    let mut digests = record_with(control, true, system_start_delay).await;
+    let anchors: BTreeMap<String, u64> = digests
+        .iter()
+        .filter_map(|(name, value)| {
+            let leg = name.strip_prefix("anchor:")?;
+            Some((leg.to_owned(), value.parse().unwrap()))
+        })
+        .collect();
+    digests.retain(|name, _| !name.starts_with("anchor:"));
+    assert_eq!(anchors.len(), 2, "both legs are transcribed: {anchors:?}");
+    // Session t0 is the earlier leg's first buffer, so one anchor is zero.
+    assert_eq!(anchors.values().min(), Some(&0), "{anchors:?}");
+    (digests, anchors)
+}
+
+/// Starts its inner tap late, as a descheduled capture thread does on a loaded
+/// machine. The session measures each leg's first buffer on the host clock.
+struct LateStart(Box<dyn AudioTap>, Duration);
+impl AudioTap for LateStart {
+    fn id(&self) -> &TapId {
+        self.0.id()
+    }
+    fn format(&self) -> StreamFormat {
+        self.0.format()
+    }
+    fn format_is_authoritative(&self) -> bool {
+        self.0.format_is_authoritative()
+    }
+    fn start(
+        &mut self,
+        sink: Box<dyn fotw_audio::FrameSink>,
+    ) -> Result<StreamFormat, fotw_audio::TapError> {
+        std::thread::sleep(self.1);
+        self.0.start(sink)
+    }
+    fn stop(&mut self) -> Result<(), fotw_audio::TapError> {
+        self.0.stop()
+    }
+}
+
+async fn record_with(
+    control: SessionControl,
+    expect_raw: bool,
+    system_start_delay: Duration,
+) -> BTreeMap<String, String> {
     // Unpaced for the byte comparison; real-time when the backend must run,
     // so capture timestamps follow the host clock processing is timed on.
     let (speed, seconds) = if expect_raw {
@@ -101,7 +153,10 @@ async fn record_with(control: SessionControl, expect_raw: bool) -> BTreeMap<Stri
     let root = tempfile::tempdir().unwrap();
     let outcome = session::run_with_control(
         root.path(),
-        source(fixture(7, seconds), TapId::system_default(), speed),
+        Box::new(LateStart(
+            source(fixture(7, seconds), TapId::system_default(), speed),
+            system_start_delay,
+        )),
         Some(source(
             fixture(11, seconds),
             TapId::mic("fixture-mic"),
@@ -175,7 +230,8 @@ async fn record_with(control: SessionControl, expect_raw: bool) -> BTreeMap<Stri
                     hash.update(sample.to_le_bytes());
                 }
             }
-            format!("{first}+{}:{}", at - first, hex(hash.finalize()))
+            digests.insert(format!("anchor:{name}"), first.to_string());
+            format!("{}:{}", at - first, hex(hash.finalize()))
         } else {
             hex(Sha256::digest(std::fs::read(&path).unwrap()))
         };
@@ -206,6 +262,22 @@ fn archives(recording: &BTreeMap<String, String>) -> Vec<(&str, &str)> {
         .filter(|(name, _)| name.ends_with(".pcm"))
         .map(|(name, digest)| (name.as_str(), digest.as_str()))
         .collect()
+}
+
+/// CI on a loaded macOS runner saw `system.stt16` anchored at 16 instead of 0
+/// with identical PCM. The anchor is the host-clock gap between the legs' first
+/// buffers (#86), so scheduling moves it in every build, flag or no flag. A
+/// late system leg reproduces that deterministically; the recordings must
+/// still compare equal, and the anchor must show the measured lateness.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_leg_moves_only_its_measured_anchor() {
+    let (on_time, _) = record_anchored(SessionControl::new(), Duration::ZERO).await;
+    let (late, anchors) = record_anchored(SessionControl::new(), Duration::from_millis(30)).await;
+    assert_eq!(late, on_time);
+    // 30 ms late is at least 480 samples; generous upper bound for scheduling.
+    let system = anchors["system.stt16"];
+    assert!((480..16_000).contains(&system), "{anchors:?}");
+    assert_eq!(anchors["mic.stt16"], 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -259,7 +331,7 @@ async fn flag_on_with_supplied_assets_declares_processed_microphone_audio() {
     assert_eq!(admission.notice.as_deref(), Some(LABEL));
     let mut control = SessionControl::new();
     control.processing = admission.processing;
-    let recording = record_with(control, false).await;
+    let recording = record_with(control, false, Duration::ZERO).await;
     assert!(
         recording.keys().any(|name| name.contains("processing")),
         "processing evidence: {recording:?}"
