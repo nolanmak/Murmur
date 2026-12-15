@@ -116,7 +116,10 @@ fn the_justfile_asks_about_the_dev_cert_folder_it_signs_with() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "FlyOnTheWall Dev");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "FlyOnTheWall Dev"
+    );
 }
 
 fn which_just() -> Option<std::path::PathBuf> {
