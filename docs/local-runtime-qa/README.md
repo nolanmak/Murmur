@@ -123,11 +123,11 @@ not change production speech scheduling or cancellation behavior.
 
 Keep independent runtimes. The small.en benchmark establishes a cost worth
 investigating: Murmur took about 402 ms longer per request during concurrent
-inference, and loading idle FlyOnTheWall increased peak sampled summed RSS by
+inference, and loading idle Murmur increased peak sampled summed RSS by
 about 758 MiB in the Murmur-active condition. The first figure measures a
 short burst of contention. The second measures additional process residency,
 including recognizer state and runtime overhead. Any latency or memory benefit
-from sharing is still unmeasured. FlyOnTheWall now defaults to Parakeet Unified
+from sharing is still unmeasured. Murmur now defaults to Parakeet Unified
 for on-device meetings, so the Whisper baseline applies to the optional
 small.en path. See the [local speech setup](../../README.md#or-transcribe-on-this-mac).
 
