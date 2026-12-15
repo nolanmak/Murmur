@@ -105,7 +105,7 @@ fn agent_voice_settings_are_saved_under_application_support() {
 #[test]
 fn removed_session_commands_are_gone() {
     // The separate-session agent (agentd, agent run/send/…) was removed:
-    // voice goes to the session you are in (Control+Option dictation).
+    // voice goes to the session you are in.
     let home = tempfile::tempdir().unwrap();
     for args in [
         &["agent", "run", "claude"][..],

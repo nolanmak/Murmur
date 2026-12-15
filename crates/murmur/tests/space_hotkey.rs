@@ -48,7 +48,7 @@ fn escape_cancels_and_release_cannot_insert() {
     let a = h.key(Key::Escape, 400);
     assert!(a.consume);
     assert_eq!(a.command, Some(Command::Cancel));
-    assert_eq!(h.key(Key::Up, 500).command, Some(Command::Finish));
+    assert_eq!(h.key(Key::Up, 500).command, None);
 }
 
 #[test]
