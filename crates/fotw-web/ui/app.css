@@ -64,7 +64,10 @@ header {
   border-bottom: 1px solid var(--line);
 }
 
-h1 {
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 15px;
   margin: 0;
   white-space: nowrap;
