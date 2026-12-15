@@ -205,7 +205,7 @@ bundle profile="release":
     echo "✓ assembled {{app}}"
 
 # THIRD_PARTY_NOTICES.md holds the notices and license texts for what fotwd
-# links, plus the icon credit, and `bundle` copies it into the app. Run this
+# links, and `bundle` copies it into the app. Run this
 # after any Cargo.lock change and commit the result. The cargo-about config
 # and template live in packaging/licenses/.
 # Regenerate THIRD_PARTY_NOTICES.md from Cargo.lock.
