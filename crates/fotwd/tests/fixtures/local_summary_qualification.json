@@ -1,0 +1,25 @@
+[
+  {
+    "id": "large-32k",
+    "model_sha256": "cb97c82026eb68a39755987978a2814dd7ec052e7ecd00335037e53ecbdfe40c",
+    "runtime_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "report_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "configuration_sha256": "8888888888888888888888888888888888888888888888888888888888888888",
+    "model_entrypoint": "model-00001-of-00002.gguf",
+    "report_revision": "synthetic-v1",
+    "score_basis_points": 9900,
+    "languages": [
+      "en"
+    ],
+    "redistribution": "Preserve source license and attribution",
+    "context_tokens": 32768,
+    "output_tokens": 1024,
+    "threads": 4,
+    "minimum_macos": "14.4",
+    "physical_bytes": 549755813888,
+    "peak_private_bytes": 182536110080,
+    "peak_shared_bytes": 5368709120,
+    "estimated_peak_bytes": 193273528320,
+    "estimated_completion_ms": 900000
+  }
+]

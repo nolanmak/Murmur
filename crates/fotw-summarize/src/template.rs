@@ -651,8 +651,8 @@ impl TemplateSet {
     }
 }
 
-/// Where templates live: `~/.flyonthewall/templates`, overridable with
-/// `FOTW_TEMPLATES_DIR`.
+/// Where templates live: `~/.murmur/templates`, or `~/.flyonthewall/templates`
+/// where that folder already exists, overridable with `FOTW_TEMPLATES_DIR`.
 ///
 /// A dotfile directory in `$HOME` rather than the app data root from §9.2,
 /// because issue #36's stated advantage is that a user can `git init` this
@@ -660,13 +660,27 @@ impl TemplateSet {
 /// discoverable in a shell nor a place anyone expects to keep a repository.
 #[must_use]
 pub fn default_templates_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("FOTW_TEMPLATES_DIR") {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    templates_dir_in(std::env::var("FOTW_TEMPLATES_DIR").ok(), home.as_deref())
+}
+
+/// [`default_templates_dir`] for a given override and home folder. The folder
+/// named before the app became Murmur is kept where it exists: it may be a
+/// repository its owner shares, and moving it would break that.
+#[must_use]
+pub fn templates_dir_in(env_override: Option<String>, home: Option<&std::path::Path>) -> PathBuf {
+    if let Some(dir) = env_override {
         return PathBuf::from(dir);
     }
-    std::env::var("HOME").map_or_else(
-        |_| PathBuf::from(".flyonthewall/templates"),
-        |h| PathBuf::from(h).join(".flyonthewall/templates"),
-    )
+    let Some(home) = home else {
+        return PathBuf::from(".murmur/templates");
+    };
+    let legacy = home.join(".flyonthewall/templates");
+    if legacy.is_dir() {
+        legacy
+    } else {
+        home.join(".murmur/templates")
+    }
 }
 
 // ------------------------------------------------------------------ internals

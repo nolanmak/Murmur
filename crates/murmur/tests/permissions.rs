@@ -131,6 +131,19 @@ fn several_missing_grants_are_all_named() {
 }
 
 #[test]
+fn all_missing_grant_names_fit_the_idle_pill_on_ad_hoc_builds() {
+    let snapshot = Snapshot {
+        microphone: Access::Undetermined,
+        accessibility: false,
+        input_monitoring: false,
+        ad_hoc: true,
+    };
+    let pill = shorten(&snapshot.warning().unwrap());
+    assert_eq!(pill, "Microphone, Accessibility, Input Monitoring off");
+    assert!(pill.chars().count() <= NOTICE_CHARS);
+}
+
+#[test]
 fn ad_hoc_builds_explain_that_old_grants_do_not_carry_over() {
     let snapshot = Snapshot {
         accessibility: false,

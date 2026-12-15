@@ -206,6 +206,23 @@ mod tests {
     }
 
     #[test]
+    fn the_header_shows_the_bundled_murmur_logo_beside_its_name() {
+        let html = Ui::get("index.html").unwrap();
+        let html = std::str::from_utf8(&html.data).unwrap();
+        let (_, header) = html.split_once("<header>").unwrap();
+        let (header, _) = header.split_once("</header>").unwrap();
+        let heading = header.trim_start().strip_prefix("<h1").unwrap();
+        let (heading, _) = heading.split_once("</h1>").unwrap();
+        let (logo, name) = heading.split_once("/>").unwrap();
+
+        assert_eq!(name.trim(), "Murmur");
+        assert!(logo.contains("<img "));
+        assert!(heading.contains("src=\"/assets/favicon.svg\""));
+        assert!(heading.contains("alt=\"\""));
+        assert!(Ui::get("favicon.svg").is_some());
+    }
+
+    #[test]
     fn the_shell_loads_no_remote_anything() {
         let html = Ui::get("index.html").unwrap();
         let html = String::from_utf8(html.data.into_owned()).unwrap();

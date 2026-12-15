@@ -1608,7 +1608,7 @@ pub fn parse_yaml_scalar(s: &str) -> String {
 }
 
 /// Eastern wall-clock labels derived from one recording's capture start.
-pub struct TranscriptClock(Option<jiff::Zoned>);
+pub struct TranscriptClock(Option<jiff::ZonedDateTime>);
 
 impl TranscriptClock {
     /// Anchor clock labels to the original UTC capture timestamp.
@@ -1635,7 +1635,7 @@ impl TranscriptClock {
         else {
             return elapsed;
         };
-        let at = at.to_zoned(start.time_zone().clone());
+        let at = at.to_zoned_datetime(start.time_zone().clone());
         let format = if at.date() == start.date() {
             "%-I:%M:%S %p %Z"
         } else {

@@ -44,17 +44,10 @@ fn main() {
             println!("{}", murmur::bundle::RUN_IN_APP);
             Ok(())
         }
-        #[cfg(not(target_os = "macos"))]
-        "run" => {
-            #[cfg(target_os = "linux")]
-            {
-                murmur::platform::linux::run()
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                Err("Desktop dictation requires macOS or Linux".to_string())
-            }
-        }
+        #[cfg(target_os = "linux")]
+        "run" => murmur::platform::linux::run(),
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        "run" => Err("Desktop dictation requires macOS or Linux".into()),
         _ => Err("Unknown command; use --help".to_string()),
     };
     if let Err(error) = result {
