@@ -309,6 +309,14 @@ impl std::fmt::Debug for StopTarget {
     }
 }
 
+#[derive(Default)]
+struct SessionSlot {
+    active: Option<Live>,
+    // Persistence can finish after the slot frees. Each capture owns its
+    // result, so late failures cannot overwrite a newer meeting's outcome.
+    last_capture: Option<session::ReadySignal>,
+}
+
 /// Starts and stops real recordings on the UI's behalf.
 pub struct DaemonRecorder {
     root: PathBuf,
@@ -328,7 +336,7 @@ pub struct DaemonRecorder {
     /// Told when a meeting lands in the library, so an open tab can refetch
     /// without being reloaded (#78).
     on_ready: ReadyTap,
-    live: Arc<Mutex<Option<Live>>>,
+    live: Arc<Mutex<SessionSlot>>,
     start_visibility: Option<StartVisibility>,
     lifecycle: Arc<crate::recorder_lifecycle::Lifecycle>,
     /// The post-meeting cleanup worker (#246), bound once the daemon has one.
@@ -375,7 +383,7 @@ impl DaemonRecorder {
             .closing
             .store(true, std::sync::atomic::Ordering::Release);
         let mut slot = self.live.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(live) = slot.as_mut() {
+        if let Some(live) = slot.active.as_mut() {
             stop_live(live);
         }
     }
@@ -384,7 +392,7 @@ impl DaemonRecorder {
     #[must_use]
     pub fn shutdown_status(&self) -> crate::recorder_lifecycle::ShutdownStatus {
         let slot = self.live.lock().unwrap_or_else(|e| e.into_inner());
-        self.lifecycle.status(slot.is_some())
+        self.lifecycle.status(slot.active.is_some())
     }
 
     /// Refuse new recordings because the process is about to restart, or
@@ -401,9 +409,15 @@ impl DaemonRecorder {
     #[must_use]
     pub fn observe(&self) -> RecorderObservation {
         let slot = self.live.lock().unwrap_or_else(|e| e.into_inner());
-        slot.as_ref().map_or_else(
+        slot.active.as_ref().map_or_else(
             || RecorderObservation {
-                status: RecordingStatus::idle(),
+                status: RecordingStatus {
+                    last_failure: slot
+                        .last_capture
+                        .as_ref()
+                        .and_then(session::ReadySignal::save_failure),
+                    ..RecordingStatus::idle()
+                },
                 stop_target: None,
             },
             |live| RecorderObservation {
@@ -421,7 +435,7 @@ impl DaemonRecorder {
     /// If the attempt ended or was replaced, without changing a successor.
     pub fn stop_observed(&self, target: &StopTarget) -> Result<RecordingStatus, RecorderError> {
         let mut slot = self.live.lock().unwrap_or_else(|e| e.into_inner());
-        let live = slot.as_mut().ok_or(RecorderError::NotRecording)?;
+        let live = slot.active.as_mut().ok_or(RecorderError::NotRecording)?;
         if !live.ready.same_session(&target.0) {
             return Err(RecorderError::Failed(
                 "recording changed; refresh its status".into(),
@@ -487,7 +501,7 @@ impl DaemonRecorder {
                 "recording start cancelled before capture".into(),
             ));
         }
-        if slot.is_some() {
+        if slot.active.is_some() {
             return Err(RecorderError::AlreadyRecording);
         }
 
@@ -503,7 +517,7 @@ impl DaemonRecorder {
         ready.set_preparing(true);
         let started_at_ms = now_ms();
         let capture_health = control.capture_health.clone();
-        *slot = Some(Live {
+        slot.active = Some(Live {
             speech: control.speech.clone(),
             capture_health: capture_health.clone(),
             ready: ready.clone(),
@@ -616,7 +630,12 @@ impl DaemonRecorder {
             }
             // Named in status (and the dashboard) only when it actually loaded.
             if admission.processing.is_some()
-                && let Some(live) = self.live.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+                && let Some(live) = self
+                    .live
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .active
+                    .as_mut()
             {
                 live.experimental.clone_from(&admission.notice);
             }
@@ -664,7 +683,11 @@ impl DaemonRecorder {
             // Deadlines bound the caller, not an OS operation. Every mode keeps
             // its native owner until spawn_session actually completes cleanup.
             let slot = live.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(owner) = slot.as_ref().filter(|s| s.ready.same_session(&ready)) {
+            if let Some(owner) = slot
+                .active
+                .as_ref()
+                .filter(|s| s.ready.same_session(&ready))
+            {
                 owner.errors.record(error.clone());
             }
             ready.fail(error.clone());
@@ -777,7 +800,7 @@ impl DaemonRecorder {
             finish_deadlines: FinishDeadlines::default(),
             on_segment,
             on_ready,
-            live: Arc::new(Mutex::new(None)),
+            live: Arc::new(Mutex::new(SessionSlot::default())),
             start_visibility: None,
             lifecycle: Arc::default(),
             post_pass: Arc::default(),
@@ -825,6 +848,7 @@ impl DaemonRecorder {
         self.live
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .active
             .is_some()
     }
 
@@ -1109,7 +1133,7 @@ impl RecorderControl for DaemonRecorder {
     fn stop(&self) -> Result<RecordingStatus, RecorderError> {
         let (outcome, session_id) = {
             let mut slot = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            match slot.as_mut() {
+            match slot.active.as_mut() {
                 Some(live) => (Ok(stop_live(live)), live.ready.session_id()),
                 None => (Err(RecorderError::NotRecording), None),
             }
@@ -1128,7 +1152,7 @@ impl RecorderControl for DaemonRecorder {
     fn object(&self, session_id: &str) -> Result<RecordingStatus, RecorderError> {
         let completion = {
             let mut slot = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            let live = slot.as_mut().ok_or(RecorderError::NotRecording)?;
+            let live = slot.active.as_mut().ok_or(RecorderError::NotRecording)?;
             if live.ready.session_id().as_deref() != Some(session_id) {
                 return Err(RecorderError::Failed(
                     "This recording has changed or finished.".into(),
@@ -1172,7 +1196,7 @@ impl RecorderControl for DaemonRecorder {
         source: fotw_web::recorder::CaptureSource,
     ) -> Result<(), RecorderError> {
         let slot = self.live.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(live) = slot.as_ref() else {
+        let Some(live) = slot.active.as_ref() else {
             return Err(RecorderError::NotRecording);
         };
         if live.stop.is_stopped()
@@ -1200,7 +1224,7 @@ impl RecorderControl for DaemonRecorder {
 /// Releases only this reservation if pre-dispatch I/O fails or unwinds.
 /// Once dispatched, the session task owns cleanup, including native retention.
 struct PendingStart {
-    live: Arc<Mutex<Option<Live>>>,
+    live: Arc<Mutex<SessionSlot>>,
     ready: crate::session::ReadySignal,
     stop: StopSignal,
     armed: bool,
@@ -1218,10 +1242,15 @@ impl Drop for PendingStart {
     }
 }
 
-fn clear_session_slot(live: &Arc<Mutex<Option<Live>>>, ready: &crate::session::ReadySignal) {
+fn clear_session_slot(live: &Arc<Mutex<SessionSlot>>, ready: &crate::session::ReadySignal) {
     let mut slot = live.lock().unwrap_or_else(|e| e.into_inner());
-    if slot.as_ref().is_some_and(|s| s.ready.same_session(ready)) {
-        *slot = None;
+    if let Some(active) = slot.active.as_ref()
+        && active.ready.same_session(ready)
+    {
+        if ready.capture_started_at_ms().is_some() {
+            slot.last_capture = active.discard.is_none().then(|| ready.clone());
+        }
+        slot.active = None;
     }
 }
 
@@ -1235,7 +1264,7 @@ async fn spawn_session(
     ceiling: Duration,
     control: SessionControl,
     started_at_ms: u64,
-    live: Arc<Mutex<Option<Live>>>,
+    live: Arc<Mutex<SessionSlot>>,
     finish: Arc<SessionFinisher>,
     on_ready: ReadyTap,
     mut work: crate::recorder_lifecycle::WorkLease,
@@ -1291,7 +1320,8 @@ async fn spawn_session(
     // Start requests cannot multiply blocked model instances.
     let discard = {
         let mut slot = live.lock().unwrap_or_else(|e| e.into_inner());
-        slot.as_mut()
+        slot.active
+            .as_mut()
             .filter(|active| active.ready.same_session(&ready))
             .and_then(|active| {
                 active.finalization_claimed = true;
@@ -1334,6 +1364,9 @@ async fn spawn_session(
         return;
     }
 
+    if outcome.is_err() && ready.capture_started_at_ms().is_some() {
+        ready.report_save_failure("The last meeting was not saved because audio capture failed.");
+    }
     if speech.has_retained_native_worker() {
         let live = Arc::clone(&live);
         let ready = ready.clone();
@@ -1386,7 +1419,7 @@ async fn spawn_session(
             }
             // Blocking work — Opus encoding and SQLite — off the runtime.
             let root2 = root.clone();
-            tokio::task::spawn_blocking(move || {
+            let saved = tokio::task::spawn_blocking(move || {
                 let persisted = (finish)(&root2, &outcome, conference_url.as_deref());
                 if persisted.is_ok() {
                     work.saved();
@@ -1394,11 +1427,18 @@ async fn spawn_session(
                 // The blocking owner retains this lease even if its awaiting
                 // async task is cancelled or unwinds before the save returns.
                 drop(work);
-                persisted.ok().flatten()
+                persisted
             })
-            .await
-            .ok()
-            .flatten()
+            .await;
+            match saved {
+                Ok(Ok(id)) => id,
+                Ok(Err(())) | Err(_) => {
+                    ready.report_save_failure(
+                        "Could not confirm that the last meeting was saved to your library.",
+                    );
+                    None
+                }
+            }
         }
         Err(e) => {
             if ready.session_id().is_some() || ready.capture_started_at_ms().is_some() {
@@ -1511,7 +1551,7 @@ mod capture_retry_tests {
         for label in [None, Some("EXPERIMENTAL echo cancellation".to_owned())] {
             let ready = crate::session::ReadySignal::new();
             ready.signal_capture("fixture".into(), 1000);
-            *recorder.live.lock().unwrap() = Some(Live {
+            recorder.live.lock().unwrap().active = Some(Live {
                 speech: crate::speech_status::SpeechMonitor::default(),
                 capture_health: crate::capture_health::CaptureMonitor::default(),
                 ready,
@@ -1525,12 +1565,12 @@ mod capture_retry_tests {
             });
             assert_eq!(recorder.status().experimental_processing, label);
             let mut slot = recorder.live.lock().unwrap();
-            let finishing = stop_live(slot.as_mut().unwrap());
+            let finishing = stop_live(slot.active.as_mut().unwrap());
             assert_eq!(
                 finishing.experimental_processing, label,
                 "kept while finishing"
             );
-            *slot = None;
+            slot.active = None;
         }
     }
 
@@ -1563,7 +1603,7 @@ mod capture_retry_tests {
         monitor.publish(CaptureSource::Mic, source_status(DeliveryState::Exhausted));
         let ready = crate::session::ReadySignal::new();
         ready.signal_capture("current-fixture".into(), 1000);
-        *recorder.live.lock().unwrap() = Some(Live {
+        recorder.live.lock().unwrap().active = Some(Live {
             speech: crate::speech_status::SpeechMonitor::default(),
             capture_health: monitor.clone(),
             ready,
