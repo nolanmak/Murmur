@@ -1584,6 +1584,7 @@ struct ReadyInner {
     capture_ended_at_ms: std::sync::OnceLock<u64>,
     ready: std::sync::Mutex<bool>,
     failure: std::sync::OnceLock<String>,
+    save_failure: std::sync::OnceLock<&'static str>,
     preparing: AtomicBool,
     capture_setup: AtomicBool,
     woke: std::sync::Condvar,
@@ -1624,6 +1625,18 @@ impl ReadySignal {
     pub(crate) fn same_session(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
+    // Keep paths, OS errors and provider diagnostics out of the status API.
+    pub(crate) fn report_save_failure(&self, message: &'static str) {
+        let _ = self.0.save_failure.set(message);
+    }
+
+    pub(crate) fn save_failure(&self) -> Option<String> {
+        self.0
+            .save_failure
+            .get()
+            .map(|message| (*message).to_owned())
+    }
+
     pub(crate) fn failure(&self) -> Option<String> {
         self.0.failure.get().cloned()
     }
@@ -2240,31 +2253,15 @@ async fn run_unsupervised(
         ring_losses,
         archive_warnings,
         capture_lease,
-    } = match tokio::time::timeout(deadlines.join, pump_counts).await {
-        Ok(Ok(counts)) => counts?,
-        // The sender went with the thread.
-        Ok(Err(_)) => return Err("pump panicked".to_string()),
-        Err(_) => {
-            // The one path that really does strand a session, and it says so
-            // rather than filing it under "the recovery path will get it".
-            // It will not: `promote::pending` takes a directory only when the
-            // manifest has both `ended_at_ms` and `claim`, and this one has
-            // neither — `finalize` never ran, and `claim` is written by
-            // `retention::promote_session`, which is downstream of here.
-            return Err(format!(
-                "the pump did not hand back its counts within {:?} of being \
-                 told to stop, so the recorder has been freed and the session \
-                 at {} abandoned mid-write. Its manifest has neither \
-                 `ended_at_ms` nor a `claim`, both of which `promote::pending` \
-                 requires, so nothing will collect it: the audio is on disk \
-                 and has to be imported by hand. A pump stuck this long is \
-                 stuck in a write this process cannot cancel — check the disk \
-                 the library lives on.",
-                deadlines.join,
-                dir.display()
-            ));
-        }
-    };
+    } = join_pump(
+        pump_counts,
+        deadlines.join,
+        &dir,
+        &control.ready,
+        [sys_stt.as_deref(), mic_stt.as_deref()],
+        [sys_collector.as_ref(), mic_collector.as_ref()],
+    )
+    .await?;
 
     // Read after the taps are stopped, so these are final counts rather than a
     // snapshot taken mid-meeting. A tap the deadline gave up on is the
@@ -2681,24 +2678,15 @@ pub async fn run_supervised(
         ring_losses,
         archive_warnings,
         capture_lease,
-    } = match tokio::time::timeout(deadlines.join, pump_counts).await {
-        Ok(Ok(counts)) => counts?,
-        Ok(Err(_)) => return Err("pump panicked".to_string()),
-        Err(_) => {
-            return Err(format!(
-                "the pump did not hand back its counts within {:?} of being \
-                 told to stop, so the recorder has been freed and the session \
-                 at {} abandoned mid-write. Its manifest has neither \
-                 `ended_at_ms` nor a `claim`, both of which `promote::pending` \
-                 requires, so nothing will collect it: the audio is on disk \
-                 and has to be imported by hand. A pump stuck this long is \
-                 stuck in a write this process cannot cancel — check the disk \
-                 the library lives on.",
-                deadlines.join,
-                dir.display()
-            ));
-        }
-    };
+    } = join_pump(
+        pump_counts,
+        deadlines.join,
+        &dir,
+        &control.ready,
+        [sys_stt.as_deref(), mic_stt.as_deref()],
+        [sys_collector.as_ref(), mic_collector.as_ref()],
+    )
+    .await?;
 
     let system_buffers = sys_counters.snapshot();
     let mic_snapshot = mic_counters.snapshot();
@@ -2756,6 +2744,61 @@ pub async fn run_supervised(
         stt_errors: control.errors.drain(),
         capture_warnings: Some(capture_warnings),
     })
+}
+
+/// Both capture backends must release speech even if the pump still holds
+/// its own stream references. A failed pump has no transcript to collect.
+async fn join_pump(
+    counts: tokio::sync::oneshot::Receiver<Result<PumpCounts, String>>,
+    deadline: Duration,
+    dir: &Path,
+    ready: &ReadySignal,
+    streams: [Option<&LegStream>; 2],
+    collectors: [Option<&tokio::task::JoinHandle<()>>; 2],
+) -> Result<PumpCounts, String> {
+    let error = match tokio::time::timeout(deadline, counts).await {
+        Ok(Ok(Ok(counts))) => return Ok(counts),
+        Ok(Ok(Err(error))) => error,
+        Ok(Err(_)) => "pump panicked".to_owned(),
+        Err(_) => {
+            ready.report_save_failure(
+                "The last meeting was not saved to your library because writing audio timed out. Check the disk where your library is stored. Any remaining audio must be imported manually.",
+            );
+            format!(
+                "the pump did not hand back its counts within {:?} of being \
+                 told to stop, so the recorder has been freed and the session \
+                 at {} abandoned mid-write. Its manifest has neither \
+                 `ended_at_ms` nor a `claim`, both of which `promote::pending` \
+                 requires, so nothing will collect it: the audio is on disk \
+                 and has to be imported by hand. A pump stuck this long is \
+                 stuck in a write this process cannot cancel — check the disk \
+                 the library lives on.",
+                deadline,
+                dir.display()
+            )
+        }
+    };
+    for collector in collectors.into_iter().flatten() {
+        collector.abort();
+    }
+    let close = async |stream: Option<&LegStream>| {
+        match stream {
+            // Do not replace the pump deadline with an unbounded network wait.
+            Some(leg @ LegStream::Deepgram(socket))
+                if tokio::time::timeout(Duration::from_secs(1), leg.finish())
+                    .await
+                    .is_err() =>
+            {
+                socket.abort();
+            }
+            Some(LegStream::DurableLocal { stream, .. } | LegStream::Failover { stream, .. }) => {
+                stream.abort();
+            }
+            Some(LegStream::Deepgram(_)) | None => {}
+        }
+    };
+    tokio::join!(close(streams[0]), close(streams[1]));
+    Err(error)
 }
 
 /// Drain one leg's transcript events into the shared sink.
@@ -7190,6 +7233,67 @@ mod supervised_recovery_tests {
 #[cfg(test)]
 mod local_collector_shutdown_tests {
     use super::*;
+
+    #[test]
+    fn abandoned_pump_closes_both_stalled_streams_and_cancels_collectors() {
+        // Never drive this runtime. Neither socket can connect or acknowledge
+        // a flush, exactly the case that needs a bounded fallback.
+        let stalled = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let legs = {
+            let _entered = stalled.enter();
+            [Source::System, Source::Mic].map(|source| {
+                let config =
+                    DeepgramStreamConfig::new("fixture", DeepgramConfig::new("fixture", source));
+                let (socket, events) = DeepgramStream::open(config);
+                (LegStream::Deepgram(socket), events)
+            })
+        };
+        let [(system, sys_events), (mic, mic_events)] = legs;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (_pump, counts) = tokio::sync::oneshot::channel();
+            let collectors = [sys_events, mic_events].map(|events| {
+                spawn_leg_collector(
+                    "fixture",
+                    events,
+                    Arc::default(),
+                    SttErrors::default(),
+                    SegmentTap::default(),
+                    crate::speech_status::SpeechMonitor::default(),
+                )
+            });
+            let ready = ReadySignal::new();
+            let result = join_pump(
+                counts,
+                Duration::ZERO,
+                Path::new("fixture"),
+                &ready,
+                [Some(&system), Some(&mic)],
+                collectors.each_ref().map(Some),
+            )
+            .await;
+            assert!(result.is_err());
+            assert!(ready.save_failure().unwrap().contains("disk"));
+            for leg in [system, mic] {
+                assert!(matches!(leg, LegStream::Deepgram(socket) if socket.is_closed()));
+            }
+            for collector in collectors {
+                assert!(
+                    tokio::time::timeout(Duration::from_secs(1), collector)
+                        .await
+                        .unwrap()
+                        .unwrap_err()
+                        .is_cancelled()
+                );
+            }
+        });
+    }
 
     #[tokio::test]
     async fn closed_event_finishes_collector_even_if_model_still_owns_sender() {

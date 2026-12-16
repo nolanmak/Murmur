@@ -203,6 +203,10 @@ pub struct RecordingStatus {
     /// so an older client's stored body still deserializes.
     #[serde(default)]
     pub ended_at_ms: Option<u64>,
+    /// User-facing failure of the last recording, while idle. Kept in memory
+    /// until the next capture, including when no library row could be created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_failure: Option<String>,
     /// What the transcription provider last failed with, or `null`.
     ///
     /// Surfaced live rather than only at the end. Two Deepgram bugs each
@@ -238,6 +242,7 @@ impl RecordingStatus {
             started_at_ms: None,
             elapsed_ms: None,
             ended_at_ms: None,
+            last_failure: None,
             transcription_error: None,
             capture_health: None,
             preparation_cancel_requested: false,
@@ -274,6 +279,7 @@ impl RecordingStatus {
             started_at_ms: Some(started_at_ms),
             elapsed_ms: Some(elapsed_ms),
             ended_at_ms: None,
+            last_failure: None,
             transcription_error: None,
             capture_health: None,
             preparation_cancel_requested: false,
@@ -296,6 +302,7 @@ impl RecordingStatus {
             started_at_ms: Some(started_at_ms),
             elapsed_ms: Some(ended_at_ms.saturating_sub(started_at_ms)),
             ended_at_ms: Some(ended_at_ms),
+            last_failure: None,
             transcription_error: None,
             capture_health: None,
             preparation_cancel_requested: false,

@@ -706,6 +706,7 @@ button, summary { min-height: 36px; }
 }
 /* The automatic stop is always visible while recording; the last five
    minutes are emphasized without relying on browser notifications. */
+#recording-failure,
 .recording-limit {
   margin: 0;
   padding: 0.6rem 1rem;
