@@ -207,9 +207,13 @@ impl Controller {
             Ok(db) => Mutex::new(db),
             Err(e) => return self.failed(meeting, &format!("could not open the library: {e}")),
         };
-        let paths = {
+        let (key, paths) = {
             let db = db.lock().unwrap_or_else(|e| e.into_inner());
-            [Channel::Mic, Channel::System].map(|c| track_path(&db, &self.data_root, meeting, c))
+            (
+                db.media_key().clone(),
+                [Channel::Mic, Channel::System]
+                    .map(|c| track_path(&db, &self.data_root, meeting, c)),
+            )
         };
         let open = move |channel: Channel| -> Result<Option<Box<dyn PcmSource>>, String> {
             let path = match channel {
@@ -217,7 +221,9 @@ impl Controller {
                 Channel::System => &paths[1],
             };
             match path.as_ref().map_err(Clone::clone)? {
-                Some(path) => Ok(Some(Box::new(OpusTrack::open(path)?) as Box<dyn PcmSource>)),
+                Some(path) => Ok(Some(Box::new(OpusTrack::from_reader(
+                    key.open(path).map_err(|e| e.to_string())?,
+                )?) as Box<dyn PcmSource>)),
                 None => Ok(None),
             }
         };
@@ -341,20 +347,26 @@ mod tests {
         db.meetings()
             .create_transcript(&id, "fotw-speechd", "parakeet-unified", true)
             .unwrap();
-        let rel = format!("media/{id}/system.opus");
+        let rel = format!("media/{id}/system.opus.age");
         std::fs::create_dir_all(dir.join(format!("media/{id}"))).unwrap();
-        let mut w = fotw_pipeline::opus::OpusOggWriter::create(dir.join(&rel), 16_000).unwrap();
+        let mut sink = db
+            .media_key()
+            .encrypt(std::fs::File::create(dir.join(&rel)).unwrap())
+            .unwrap();
+        let mut w = fotw_pipeline::opus::OpusOggWriter::new(&mut sink, 16_000).unwrap();
         let tone: Vec<f32> = (0..16_000 * 40)
             .map(|i| 0.3 * (i as f32 * 0.05).sin())
             .collect();
         w.push_f32(&tone).unwrap();
         w.finish().unwrap();
+        let bytes = sink.finish().unwrap().metadata().unwrap().len();
         db.upsert_recording(
             &id,
             &NewRecording {
+                encrypted: true,
                 channel: "system".into(),
                 rel_path: rel,
-                bytes: 1,
+                bytes,
                 duration_ms: 40_000,
                 sample_rate_hz: 16_000,
             },

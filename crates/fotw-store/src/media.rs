@@ -38,6 +38,8 @@ pub const CAPTURE_REVIEW_PREFIX: &str = "capture_calendar_review:";
 /// One Opus track, as promotion hands it over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewRecording {
+    /// Whether the file is an age envelope.
+    pub encrypted: bool,
     /// `mic` or `system`.
     pub channel: String,
     /// Path relative to the data root (§9.7 invariant 5).
@@ -396,10 +398,6 @@ pub(crate) fn upsert_recording(
         })?;
 
     let now = now_ms();
-    // `encrypted = 0`, deliberately and honestly. §10 specifies media at
-    // rest under `age` (STREAM/ChaCha20-Poly1305); that is not built yet,
-    // and a column that claims otherwise would be a lie the export and
-    // backup paths would then repeat to the user.
     let changed = conn.execute(
         "INSERT INTO recordings (
              id, meeting_id, channel, rel_path, codec, container,
@@ -407,9 +405,10 @@ pub(crate) fn upsert_recording(
              encrypted, state, created_at, updated_at, lamport,
              origin_device_id
          ) VALUES (?1, ?2, ?3, ?4, 'opus', 'ogg', ?5, 1, 24000, ?6, ?7,
-                   0, 'complete', ?8, ?8, 0, ?9)
+                   ?10, 'complete', ?8, ?8, 0, ?9)
          ON CONFLICT (meeting_id, channel) DO UPDATE SET
              rel_path    = excluded.rel_path,
+             encrypted   = excluded.encrypted,
              sample_rate = excluded.sample_rate,
              duration_ms = excluded.duration_ms,
              bytes       = excluded.bytes,
@@ -427,6 +426,7 @@ pub(crate) fn upsert_recording(
             i64::try_from(rec.bytes).unwrap_or(i64::MAX),
             now,
             origin,
+            rec.encrypted,
         ],
     )?;
     if changed != 1 {

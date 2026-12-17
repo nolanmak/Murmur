@@ -19,7 +19,7 @@ use fotw_audio::platform::file::{FileAudioSource, ReplaySpeed};
 use fotw_audio::wav::WavData;
 use fotw_audio::{AudioTap, SampleFormat, StreamFormat, TapId};
 use fotw_stt::{Recognized, Recognizer, RecognizerFactory, SttError, TranscriptSegment};
-use fotw_web::recorder::CaptionStatus;
+use fotw_web::recorder::{CaptionStatus, CaptureSource};
 use fotwd::captions::{
     CaptionEngine, CaptionEvent, CaptionSession, CaptionText, OpenError, OpenFuture,
 };
@@ -89,6 +89,8 @@ impl CaptionEngine for Captions {
         let fail = self.fail;
         Box::pin(async move {
             if fail {
+                // Exercise retries when opening the engine takes time.
+                tokio::time::sleep(Duration::from_millis(200)).await;
                 return Err(OpenError::Failed("scripted caption failure".into()));
             }
             let (audio, mut pcm) = mpsc::channel::<Vec<i16>>(64);
@@ -134,8 +136,24 @@ async fn record(name: &str, captions: Option<Captions>) -> Run {
         SegmentTap::new(move |seg, kind| sink.lock().unwrap().push((seg.clone(), kind)));
     let speech = control.speech.clone();
     let stop = control.stop.clone();
+    let wait_for_pause = captions.as_ref().is_some_and(|engine| engine.fail);
+    let monitor = speech.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        if wait_for_pause {
+            // Retries need fresh audio. Keep feeding the leg until it pauses,
+            // with a deadline so a missing transition still fails the test.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+            while tokio::time::Instant::now() < deadline {
+                if monitor.snapshot().iter().any(|s| {
+                    s.source == CaptureSource::System && s.captions == Some(CaptionStatus::Paused)
+                }) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        } else {
+            tokio::time::sleep(Duration::from_millis(1_500)).await;
+        }
         stop.stop();
     });
     let mut legs = LocalLegs::for_session(Arc::new(Final), "placeholder", false, true);
@@ -158,7 +176,7 @@ async fn record(name: &str, captions: Option<Captions>) -> Run {
     let captions = speech
         .snapshot()
         .into_iter()
-        .find(|s| s.source == fotw_web::recorder::CaptureSource::System)
+        .find(|s| s.source == CaptureSource::System)
         .and_then(|s| s.captions);
     let tapped = tapped.lock().unwrap().clone();
     Run {

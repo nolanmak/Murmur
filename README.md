@@ -2,13 +2,13 @@
 
 Formerly FlyOnTheWall. The app's identity (bundle identifier, keychain service, data folder) is unchanged, so an existing library and its permissions carry over; see the [release note](docs/RENAME_TO_MURMUR.md).
 
-An open-source, local-first meeting recorder for macOS, with hold-Control voice dictation built in ([dictation](crates/murmur/README.md), off until you turn it on). It captures system audio and your microphone as two separate streams with **no bot joining the call**, transcribes them live through **Deepgram with your own API key** or **on your Mac with whisper.cpp**, and turns each finished meeting into a title, a summary that cites the transcript, and action items whose evidence is checked, using a summary engine you choose. The meeting library is a SQLCipher-encrypted database on your own disk. **The recorded audio beside it is not encrypted yet** — see [Privacy](#privacy).
+An open-source, local-first meeting recorder for macOS, with hold-Control voice dictation built in ([dictation](crates/murmur/README.md), off until you turn it on). It captures system audio and your microphone as two separate streams with **no bot joining the call**, transcribes them live through **Deepgram with your own API key** or **on your Mac with whisper.cpp**, and turns each finished meeting into a title, a summary that cites the transcript, and action items whose evidence is checked, using a summary engine you choose. The meeting library is a SQLCipher-encrypted database on your own disk. New archived recordings are encrypted with age — see [Privacy](#privacy).
 
 > **Status: pre-release.** macOS only (14.4 or later), built from source. There are no signed or prebuilt releases. Capture, live Deepgram transcription, the encrypted library, summaries, exports and the web dashboard are implemented and wired together; the largest gaps are listed under [Known gaps](#known-gaps). **[docs/REQUIREMENTS.md](docs/REQUIREMENTS.md)** is the 2026-08 design record, not a description of the current code; work is tracked in [issues](https://github.com/nolanmak/Murmur/issues).
 
 ### Known gaps
 
-- **Audio is not encrypted at rest** ([#56](https://github.com/nolanmak/Murmur/issues/56)). Only the database is.
+- **Live and retained session files and older plaintext recordings remain unencrypted.**
 - **Two speech-to-text engines: Deepgram, or whisper.cpp on your Mac.** Choose local Whisper, Deepgram, or Deepgram with offline backup in the dashboard’s Transcription panel. Model setup is explicit and checksum-verified ([#33](https://github.com/nolanmak/Murmur/issues/33)); Apple’s SpeechAnalyzer is not used. Recovery work remains tracked in [#12](https://github.com/nolanmak/Murmur/issues/12). `fotwd key set` already accepts `elevenlabs` and `openai` keys, but nothing uses them yet.
 - **Native controls require signed-app laptop acceptance.** App-bundle serving launches and `fotwd shell` connect the menu bar, consent prompt and nonactivating recording indicator to the same recorder as the dashboard. Owned AppKit controls and device-free regressions pass; actual LaunchServices/TCC, global hotkey/focus, fullscreen and device acceptance remain open in [#58](https://github.com/nolanmak/Murmur/issues/58). See [native behavior and evidence](docs/native-connected-shell-progress.md).
 - **Notes are editable during and after recording.** Autosave, explicit retry, revision conflicts and recording-time block anchors are implemented. Acknowledged recording drafts are recoverable from the encrypted library; unacknowledged keystrokes can still be lost in a crash. Physical keyboard/IME and the remaining editor acceptance are tracked in [#122](https://github.com/nolanmak/Murmur/issues/122) and [#13](https://github.com/nolanmak/Murmur/issues/13); see [notes behavior and limits](docs/notes-editor.md).
@@ -83,11 +83,11 @@ proposed end-of-call detection policy.
 |---|---|---|
 | `db.sqlite3` | meetings, transcripts, notes, summaries, meeting documents, settings | **yes** — SQLCipher, with the key in the macOS keychain |
 | `sessions/<id>/` | a meeting not yet archived: raw audio (`system.pcm`, `mic.pcm`) and its transcript (`stt.jsonl`) | **no** |
-| `media/<yyyy>/<mm>/<id>/` | archived audio (`system.opus`, `mic.opus`) | **no** ([#56](https://github.com/nolanmak/Murmur/issues/56)) |
+| `media/<yyyy>/<mm>/<id>/` | new archived audio (`system.opus.age`, `mic.opus.age`) | **yes** — age. Older `.opus` files remain plaintext |
 | `audit.jsonl`, `fotwd.log` | the recording audit trail and the daemon's diagnostics | no |
-| anything `export`, `export-all` or `export-okf` writes | the meetings you exported | no, by design; the commands that write files say so |
+| text that `export`, `export-all` or `export-okf` writes | the meetings you exported | no, by design; the commands that write files say so |
 
-Nothing marked no needs a key to read: the transcript text in `sessions/<id>/stt.jsonl` and in every export is plain text, `audit.jsonl` and `fotwd.log` are plain-text logs that identify meetings by id (`audit.jsonl` also records export paths, which include meeting titles), and `export-all --audio` copies the audio files unchanged. Paths are relative to the data folder under [Where your data lives](#where-your-data-lives). FileVault encrypts the whole disk while the Mac is off. It does not cover a backup or sync copy of that folder, or another app running as you. Those are the cases the database encryption exists for, and today they expose the audio.
+Nothing marked no needs a key to read: the transcript text in `sessions/<id>/stt.jsonl` and in every export is plain text, `audit.jsonl` and `fotwd.log` are plain-text logs that identify meetings by id (`audit.jsonl` also records export paths, which include meeting titles), and `export-all --audio` copies the audio files unchanged. Paths are relative to the data folder under [Where your data lives](#where-your-data-lives). FileVault encrypts the whole disk while the Mac is off. It does not cover a backup or sync copy of that folder, or another app running as you. These copies can expose unfinished sessions and older plaintext recordings. Exported `.age` files still require the original library key.
 
 ### What leaves your machine
 
@@ -239,7 +239,7 @@ The meeting library is SQLCipher-encrypted with a 32-byte key that lives in the 
 
 **If the keychain entry is lost and you do not have that string, nobody can open your library. Not you, not us.** A wiped machine, a restore onto new hardware, or a keychain that no longer recognises the app all produce that state.
 
-The Recovery Key protects the database. It does nothing for the audio files, which are not encrypted (see [Privacy](#privacy)).
+The recovered library key also opens encrypted recordings. See [Privacy](#privacy) for the limits.
 
 Write it on paper. Then:
 
@@ -260,7 +260,7 @@ The library and the audio live in `~/Library/Application Support/com.flyonthewal
 |---|---|
 | `db.sqlite3`, with its `-wal` and `-shm` files | the encrypted library |
 | `db.sqlite3.recovery` | the library key, sealed under your Recovery Key |
-| `media/` | archived audio, **unencrypted** |
+| `media/` | new encrypted recordings and any older plaintext recordings |
 | `models/` | On-device speech models, which you install yourself: Whisper files, and Parakeet under `models/speechd/` |
 | `sessions/` | meetings not yet archived, raw audio and transcript, **unencrypted** |
 | `audit.jsonl` | who started each recording and the consent warning shown |
@@ -275,7 +275,7 @@ Summary templates, once installed, live in `~/.murmur/templates` (or `$FOTW_TEMP
 - **`~/.murmur/templates`** (or `~/.flyonthewall/templates` on an older install), if you have edited templates.
 - **Your Recovery Key**, on paper, somewhere other than this Mac and its backups.
 
-A backup of this folder contains your meeting audio in the clear, and retention deletes audio from `media/` on its own schedule, so a backup may hold audio the app has already removed.
+Backups can contain plaintext session files and older recordings. A backup may also hold audio that retention has since removed from `media/`.
 
 ## Development
 

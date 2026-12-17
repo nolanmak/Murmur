@@ -1,6 +1,6 @@
 # Murmur — Requirements & Scoping
 
-> **This is the design record from 2026-08, not a description of the current code.** It is the requirements and design document Murmur was planned from, with corrections added inline as parts were built. Where it differs from the code or the [README](../README.md), the code and the README are authoritative. The two differences that matter most: speech-to-text is Deepgram only today, and recorded audio (session `.pcm` files while recording, `media/…/*.opus` afterwards) is not yet encrypted at rest. Only the library database is encrypted.
+> **This is the design record from 2026-08, not a description of the current code.** It is the requirements and design document Murmur was planned from, with corrections added inline as parts were built. Where it differs from the code or the [README](../README.md), the code and the README are authoritative. The two differences that matter most: speech-to-text is Deepgram only today, and session files and legacy audio can remain plaintext even though new archived audio uses age.
 
 **Status:** Draft v1 · **Date:** 2026-08-09 · **Owner:** nolanmak
 
@@ -33,7 +33,7 @@ An open-source, local-first desktop meeting recorder. Captures system audio + mi
 
 ## 1. What this is
 
-Murmur is a macOS menu-bar app that records both sides of a meeting — the microphone (you) and the system audio output (everyone else) — as two independent streams, with no bot joining the call and no vendor backend in the audio path. It transcribes with a provider the user chooses and pays for directly (Deepgram, ElevenLabs, OpenAI, or fully on-device), then produces a document that fuses the transcript with the sparse notes the user typed during the call. Transcripts, notes and summaries live in an encrypted SQLite database on the user's own disk. *(2026-09: recorded audio sits beside that database and is not yet encrypted at rest, see §9.5 correction 6; Deepgram is the only speech-to-text provider implemented so far.)*
+Murmur is a macOS menu-bar app that records both sides of a meeting — the microphone (you) and the system audio output (everyone else) — as two independent streams, with no bot joining the call and no vendor backend in the audio path. It transcribes with a provider the user chooses and pays for directly (Deepgram, ElevenLabs, OpenAI, or fully on-device), then produces a document that fuses the transcript with the sparse notes the user typed during the call. Transcripts, notes and summaries live in an encrypted SQLite database on the user's own disk. *(2026-09: see §9.5 correction 6 for archived audio encryption; Deepgram is the only speech-to-text provider implemented so far.)*
 
 ### Why not just use Granola, Otter, or a bot?
 
@@ -255,7 +255,7 @@ graph TB
         LLM["LlmAdapter<br/>anthropic · openai · ollama"]
         VAL["Evidence + citation validator"]
         DB[("SQLCipher SQLite<br/>WAL · FTS5")]
-        MEDIA["media/ · Opus (age encryption not yet implemented)"]
+        MEDIA["media/ · age-encrypted Opus"]
     end
 
     subgraph UI["WKWebView UI"]
@@ -819,7 +819,6 @@ Root is the app-local data dir — macOS `~/Library/Application Support/com.flyo
 <root>/db.sqlite3 (+ -wal, -shm)
 <root>/sessions/<ulid>/            # live WAL session dirs (§5.4)
 <root>/media/<yyyy>/<mm>/<meeting_id>/{mic.opus.age, system.opus.age, raw-<provider>.json.zst}
-                                   # .age is not implemented: audio ships as mic.opus / system.opus, unencrypted (§9.5 correction 6)
 <root>/backups/{auto-<ts>.db, pre-migration-<n>-<ts>.db}
 <root>/plugins/<plugin-id>/
 ~/.flyonthewall/templates/<slug>.md   # NOT under <root> — see below
@@ -975,7 +974,7 @@ Two **mono Opus streams** per meeting at 24 kbps VBR, `OPUS_APPLICATION_VOIP`, 2
 >
 > **5. §9.2 defines the two locations but nothing ever moved a session between them, and the section reads as if something did.** `sessions/<ulid>/` and `media/<yyyy>/<mm>/<meeting_id>/` both existed on paper; in the shipped code, audio was written to the first and never left it, `media/` was never created, and the retention engine — correct, tested, and never invoked — had nothing to look at. The promotion step is now `fotw-pipeline/src/promote.rs`: claim → encode → publish (`.part` + `rename`) → stamp → verify → retire, resumable after a crash at any point, with the session directory kept as the only copy until every published track has been re-stat'd at the byte length that was recorded.
 >
-> **6. §9.2's `media/…/{mic.opus.age, system.opus.age}` is aspirational, and what ships is `mic.opus` / `system.opus` in the clear.** §10 specifies media encrypted with `age` (STREAM/ChaCha20-Poly1305) under an HKDF subkey; no `age` dependency exists in the workspace and nothing encrypts a media file today. That is recorded honestly rather than papered over — `recordings.encrypted` is written as `0`, not as the column's default of `1` — but it is a real data-at-rest gap: the library database is SQLCipher-encrypted and the audio beside it is not, so the threat model §10 describes (unencrypted backups, other user-space apps reading the folder) is only half covered. Either build the `age` layer or amend §9.2 and §10 to say audio is plaintext; leaving the `.age` suffix in the layout while writing plaintext is the version that misleads.
+> **6. New archived audio uses age.** The existing SQLCipher master remains unchanged for database compatibility. HKDF-SHA256 with info `media` derives the age X25519 identity from that same recoverable master. Published files use `.opus.age`, ciphertext byte counts and `recordings.encrypted = 1`. Older plaintext recordings and active or retained session files remain unencrypted.
 
 ### 9.6 "Delete this meeting" — exact semantics
 
@@ -1017,7 +1016,7 @@ Sync is a non-goal, but these keep the door open at ~2 weeks instead of a rewrit
 
 **Never-log rules, each with a test.** A `tracing` layer holds live key fingerprints and redacts any log field containing a registered secret. The HTTP wrapper strips `Authorization`, `xi-api-key`, `Token`, `x-api-key` before any request/response is logged. Transcript text, note text, meeting titles and attendee names are unreachable from the logging subsystem — enforced by a wrapper type whose `Debug`/`Display` redacts, plus a CI lint.
 
-**Encryption at rest, default on.** 32-byte master key from the OS CSPRNG stored as a keychain binary secret; HKDF-SHA256 subkeys for `db` and `media`; raw-key `PRAGMA key` so no PBKDF2 runs per open; media encrypted with `age` (STREAM/ChaCha20-Poly1305) — **not yet implemented: recorded audio is stored unencrypted today, see §9.5 correction 6**. Because FTS5 lives *inside* the encrypted DB, encryption leaks no index. **A Recovery Key is mandatory and unskippable at first run** — losing the keychain entry without it is permanent data loss. Note the threat model: FileVault already covers a stolen powered-off laptop; what this defends is unencrypted backups (Time Machine to a NAS, folder-sync tools) and other user-space apps reading the file.
+**Encryption at rest, default on.** 32-byte master key from the OS CSPRNG stored as a keychain binary secret; HKDF-SHA256 subkey for `media`; raw-key `PRAGMA key` so no PBKDF2 runs per open; media encrypted with `age` (STREAM/ChaCha20-Poly1305) (see §9.5 correction 6). Because FTS5 lives *inside* the encrypted DB, encryption leaks no index. **A Recovery Key is mandatory and unskippable at first run** — losing the keychain entry without it is permanent data loss. Note the threat model: FileVault already covers a stolen powered-off laptop; what this defends is unencrypted backups (Time Machine to a NAS, folder-sync tools) and other user-space apps reading the file.
 
 > **Correction (2026-08-13), from building the Recovery Key (issue #38).** Four things in the paragraph above are wrong or missing, and three of them are load-bearing.
 >
