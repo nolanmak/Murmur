@@ -22,6 +22,7 @@ experimental-aec = ["fotw-pipeline/localvqe"]
 test-guards = []
 
 [dependencies]
+fotw-media = { path = "../fotw-media" }
 futures-util = { workspace = true, features = ["std"] }
 fotw-audio = { path = "../fotw-audio" }
 fotw-pipeline = { path = "../fotw-pipeline" }

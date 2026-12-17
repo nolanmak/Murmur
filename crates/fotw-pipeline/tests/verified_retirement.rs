@@ -96,7 +96,7 @@ fn published() -> (
 ) {
     let (root, dir) = encoded();
     fotw_pipeline::promote::claim(&dir, "owned-fixture", 1_786_579_200_000).unwrap();
-    let promotion = fotw_pipeline::promote::publish(&dir, root.path()).unwrap();
+    let promotion = fotw_pipeline::promote::publish(&key(), &dir, root.path()).unwrap();
     fotw_pipeline::promote::stamp(&dir, &promotion).unwrap();
     (root, dir, promotion)
 }
@@ -110,7 +110,7 @@ fn same_size_corrupt_published_audio_cannot_authorize_directory_retirement() {
     bytes[n - 1] ^= 1;
     std::fs::write(path, bytes).unwrap();
     let raw = std::fs::read(dir.join("system.pcm")).unwrap();
-    assert!(fotw_pipeline::promote::retire(&dir, root.path()).is_err());
+    assert!(fotw_pipeline::promote::retire(&key(), &dir, root.path()).is_err());
     assert_eq!(std::fs::read(dir.join("system.pcm")).unwrap(), raw);
 }
 
@@ -118,8 +118,12 @@ fn same_size_corrupt_published_audio_cannot_authorize_directory_retirement() {
 fn modern_capture_ownership_also_protects_directory_retirement() {
     let (root, dir, _) = published();
     let owner = fotw_pipeline::capture_clock::CaptureOwner::recover(&dir).unwrap();
-    assert!(fotw_pipeline::promote::retire(&dir, root.path()).is_err());
+    assert!(fotw_pipeline::promote::retire(&key(), &dir, root.path()).is_err());
     assert!(dir.join("system.pcm").exists());
     drop(owner);
-    assert!(fotw_pipeline::promote::retire(&dir, root.path()).is_ok());
+    assert!(fotw_pipeline::promote::retire(&key(), &dir, root.path()).is_ok());
+}
+
+fn key() -> fotw_media::MediaKey {
+    fotw_media::MediaKey::derive(&[42; 32])
 }

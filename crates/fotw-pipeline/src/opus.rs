@@ -882,6 +882,13 @@ fn final_granule<R: Read + Seek>(rdr: R) -> Result<u64, OpusError> {
 }
 
 impl<R: Read + Seek> OpusStreamReader<R> {
+    /// Validate the entire saved track (including the last age tag), then rewind.
+    pub fn from_archive(mut rdr: R, out_rate: u32) -> Result<Self, OpusError> {
+        let archive = inspect_complete_archive(&mut rdr)?;
+        rdr.rewind()?;
+        Self::new(rdr, out_rate, archive.final_granule)
+    }
+
     fn new(rdr: R, out_rate: u32, last_granule: u64) -> Result<Self, OpusError> {
         if !SUPPORTED_RATES.contains(&out_rate) {
             return Err(OpusError::UnsupportedRate(out_rate));

@@ -215,6 +215,16 @@ fn a_normally_encrypted_library_opens_with_only_the_recovery_key() {
         "the master key was never stored in the keychain"
     );
 
+    // Encrypt a multi-chunk recording with the original library identity.
+    let audio = vec![0x55; 150_000];
+    let ciphertext = {
+        let db = fotwd::open_library_with(&f.root, &f.store, &mut Scripted::new(), KDF_FOR_TESTS)
+            .unwrap();
+        let mut writer = db.media_key().encrypt(Vec::new()).unwrap();
+        std::io::Write::write_all(&mut writer, &audio).unwrap();
+        writer.finish().unwrap()
+    };
+
     // The disaster: the keychain is gone. A wiped machine, a restore onto new
     // hardware, or an ACL bound to a code signature that no longer matches
     // (issue #53).
@@ -246,6 +256,10 @@ fn a_normally_encrypted_library_opens_with_only_the_recovery_key() {
     // Guard 3: the data is actually there. A bug that re-created the library
     // would open cleanly and be empty.
     let mut db = outcome.db;
+    let mut reader = db.media_key().decrypt(ciphertext.as_slice()).unwrap();
+    let mut restored = Vec::new();
+    std::io::Read::read_to_end(&mut reader, &mut restored).unwrap();
+    assert_eq!(restored, audio);
     assert_eq!(
         meeting_titles(&mut db),
         vec!["Quarterly review with Priya".to_owned()],

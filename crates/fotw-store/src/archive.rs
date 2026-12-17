@@ -38,9 +38,8 @@
 //! parent directory has, and it will be picked up by whatever backs that
 //! directory up. The README written into the archive root says exactly this,
 //! the manifest carries `"encryption": "none"`, and the CLI makes the user
-//! acknowledge it before a bulk export runs. Audio is not encrypted in the
-//! data root either (#56), so [`ArchiveOptions::include_audio`] copies those
-//! files unchanged.
+//! acknowledge it before a bulk export runs. [`ArchiveOptions::include_audio`] copies
+//! recordings unchanged, preserving age encryption where present.
 //!
 //! # Conflict policy, and why not `INSERT OR IGNORE`
 //!
@@ -100,8 +99,7 @@ const README_TMP_FILE: &str = ".flyonthewall-archive-readme.tmp";
 pub const PLAINTEXT_WARNING: &str = "\
 This archive is NOT ENCRYPTED.
 
-Your Murmur library database is encrypted; the audio files beside it are
-not. This directory is plain text: every transcript, every note and every
+Your Murmur library database is encrypted. The exported text is plain text: every transcript, every note and every
 summary in it can be read by anyone — or any program — that can read these
 files. That is deliberate, because an export another tool cannot open is not an
 export. It is also the thing to understand before you copy this directory to a
@@ -110,8 +108,9 @@ shared drive, a synced folder or a backup service.
 Two consequences worth stating outright:
 
   * Deleting a meeting inside Murmur does not reach into this directory.
-  * If you asked for audio, the recordings here are unchanged copies of the
-    audio files Murmur keeps on disk, which are not encrypted either.
+  * Audio is copied unchanged. Older plaintext audio is readable by anyone.
+    Encrypted .age files require the original library key. Keep the original
+    recovery file and Recovery Key to restore access.
 
 library.json         the manifest, and the tables shared across meetings
 meetings/<id>.json   one meeting each, complete: segments, word timings,
@@ -128,7 +127,7 @@ media/...            audio, only if you asked for it
 pub struct ArchiveOptions {
     /// Copy the audio too. **Off by default** — audio is the overwhelming
     /// majority of the bytes (§9.5: ~20 GB/year for a heavy user) and it is
-    /// the part a user is least likely to want a second plaintext copy of.
+    /// copied as stored, including any legacy plaintext recordings.
     pub include_audio: bool,
     /// The app data root that `*_rel_path` columns are relative to (§9.7
     /// invariant 5). Required for any file copying; without it the archive is
@@ -984,17 +983,14 @@ mod tests {
     }
 
     #[test]
-    fn the_readme_never_implies_the_stored_audio_is_encrypted() {
-        // Only the database is encrypted; the audio beside it is not (#56).
-        // Calling the archived recordings "decrypted" would tell the user the
-        // originals were protected.
+    fn the_readme_explains_unchanged_audio_copies() {
         let flat = PLAINTEXT_WARNING
             .to_lowercase()
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
         assert!(!flat.contains("decrypted"));
-        assert!(flat.contains("library database is encrypted; the audio files beside it are not"));
+        assert!(flat.contains("encrypted .age files require the original library key"));
     }
 
     #[test]

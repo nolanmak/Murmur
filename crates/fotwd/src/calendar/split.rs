@@ -75,7 +75,12 @@ pub(super) fn confirm(db: &mut Db, id: &str) -> Result<(), String> {
             return Err("Audio is still being archived. Try again when it is ready.".into());
         }
     }
-    let (staged, tracks) = stage_audio(db.path().and_then(Path::parent), &tracks, offset)?;
+    let (staged, tracks) = stage_audio(
+        db.media_key(),
+        db.path().and_then(Path::parent),
+        &tracks,
+        offset,
+    )?;
     let created = db.update_setting(&key, |db, current| {
         if current.as_deref() != Some(&snapshot)
             && current
@@ -150,6 +155,7 @@ pub(super) fn confirm(db: &mut Db, id: &str) -> Result<(), String> {
 }
 
 fn stage_audio(
+    key: &fotw_media::MediaKey,
     root: Option<&Path>,
     tracks: &[(String, String)],
     offset_ms: u64,
@@ -174,11 +180,19 @@ fn stage_audio(
         {
             return Err("Invalid saved audio track.".into());
         }
-        let mut reader = OpusStreamReader::open(root.join(relative), RATE_HZ).map_err(error)?;
-        let paths = [0, 1].map(|side| staged.path().join(format!("{side}-{channel}.ogg")));
+        let mut reader =
+            OpusStreamReader::from_archive(key.open(&root.join(relative)).map_err(error)?, RATE_HZ)
+                .map_err(error)?;
+        let paths = [0, 1].map(|side| staged.path().join(format!("{side}-{channel}.opus.age")));
+        let create = |path: &Path| key.encrypt(std::fs::File::create_new(path)?);
+        let mut sinks = [
+            create(&paths[0]).map_err(error)?,
+            create(&paths[1]).map_err(error)?,
+        ];
+        let [left, right] = &mut sinks;
         let mut writers = [
-            OpusOggWriter::create(&paths[0], RATE_HZ).map_err(error)?,
-            OpusOggWriter::create(&paths[1], RATE_HZ).map_err(error)?,
+            OpusOggWriter::new(left, RATE_HZ).map_err(error)?,
+            OpusOggWriter::new(right, RATE_HZ).map_err(error)?,
         ];
         let mut samples = Vec::new();
         let mut position = 0u64;
@@ -195,19 +209,24 @@ fn stage_audio(
             position += count as u64;
             samples.clear();
         }
-        for (index, (writer, path)) in writers.into_iter().zip(paths).enumerate() {
-            let stats = writer.finish().map_err(error)?;
-            let file = std::fs::File::open(&path).map_err(error)?;
+        let [left, right] = writers;
+        let stats = [
+            left.finish().map_err(error)?,
+            right.finish().map_err(error)?,
+        ];
+        for (index, (sink, path)) in sinks.into_iter().zip(paths).enumerate() {
+            let file = sink.finish().map_err(error)?;
             file.sync_all().map_err(error)?;
             let rel_path: PathBuf = path.strip_prefix(root).map_err(error)?.into();
             output[index].push(NewRecording {
+                encrypted: true,
                 channel: channel.clone(),
                 rel_path: rel_path
                     .to_str()
                     .ok_or("Invalid split audio path.")?
                     .to_owned(),
                 bytes: file.metadata().map_err(error)?.len(),
-                duration_ms: stats.duration_ms(),
+                duration_ms: stats[index].duration_ms(),
                 sample_rate_hz: RATE_HZ,
             });
         }
@@ -354,12 +373,14 @@ mod tests {
             writer.finish().unwrap();
             tracks.push((channel.to_owned(), relative));
         }
-        let (_staged, clips) = stage_audio(Some(root.path()), &tracks, 750).unwrap();
+        let key = fotw_media::MediaKey::derive(&[42; 32]);
+        let (_staged, clips) = stage_audio(&key, Some(root.path()), &tracks, 750).unwrap();
         for (clip, duration) in clips.iter().zip([750, 1_250]) {
             assert_eq!(clip.len(), 2);
             for track in clip {
-                let decoded = fotw_pipeline::opus::decode_ogg_opus_file(
-                    root.path().join(&track.rel_path),
+                assert!(track.encrypted);
+                let decoded = fotw_pipeline::opus::decode_ogg_opus(
+                    key.open(&root.path().join(&track.rel_path)).unwrap(),
                     RATE_HZ,
                 )
                 .unwrap();

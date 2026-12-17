@@ -31,6 +31,7 @@ use crate::migrations;
 /// is what makes them uncatchable-by-omission instead.
 pub struct Db {
     conn: Connection,
+    media_key: Option<fotw_media::MediaKey>,
     path: Option<PathBuf>,
 }
 
@@ -91,6 +92,13 @@ impl Db {
         Ok(db)
     }
 
+    /// The media identity derived from the recovered or original library master.
+    pub fn media_key(&self) -> &fotw_media::MediaKey {
+        self.media_key
+            .as_ref()
+            .expect("only plaintext test databases lack a master key")
+    }
+
     /// Borrow the underlying connection for reads and ad-hoc statements.
     #[must_use]
     pub fn conn(&self) -> &Connection {
@@ -116,7 +124,11 @@ impl Db {
     /// Run the pragma sequence and prove the key is right.
     fn finish_open(conn: Connection, path: Option<PathBuf>, key: Option<&DbKey>) -> Result<Self> {
         bootstrap(&conn, key)?;
-        Ok(Self { conn, path })
+        Ok(Self {
+            conn,
+            path,
+            media_key: key.map(DbKey::media_key),
+        })
     }
 }
 

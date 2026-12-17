@@ -88,7 +88,7 @@ impl PcmSource for Box<dyn PcmSource> {
 
 /// An archived Opus track.
 pub struct OpusTrack {
-    reader: OpusStreamReader<std::fs::File>,
+    reader: OpusStreamReader<Box<dyn fotw_media::MediaRead>>,
     total: u64,
     scratch: Vec<f32>,
 }
@@ -100,7 +100,13 @@ impl OpusTrack {
     ///
     /// When the file is missing or is not an Ogg Opus track.
     pub fn open(path: &Path) -> Result<Self, String> {
-        let reader = OpusStreamReader::open(path, RATE).map_err(|e| e.to_string())?;
+        Self::from_reader(Box::new(
+            std::fs::File::open(path).map_err(|e| e.to_string())?,
+        ))
+    }
+
+    pub(super) fn from_reader(input: Box<dyn fotw_media::MediaRead>) -> Result<Self, String> {
+        let reader = OpusStreamReader::from_archive(input, RATE).map_err(|e| e.to_string())?;
         let total = reader
             .total_samples()
             .ok_or_else(|| "the saved track has no end position".to_owned())?;

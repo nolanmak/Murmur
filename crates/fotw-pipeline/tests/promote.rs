@@ -16,9 +16,15 @@
 //!    complete.** Bytes land under a `.part` name and reach the final name by
 //!    `rename(2)`, so a partial file is never mistakable for a finished track.
 
+use std::io::Read;
 use std::path::Path;
 
-use fotw_pipeline::opus::decode_ogg_opus_file;
+fn decode_ogg_opus_file(
+    path: impl AsRef<Path>,
+    rate: u32,
+) -> Result<fotw_pipeline::opus::DecodedOpus, fotw_pipeline::opus::OpusError> {
+    fotw_pipeline::opus::decode_ogg_opus(key().open(path.as_ref()).unwrap(), rate)
+}
 use fotw_pipeline::promote::{
     self, MEDIA_DIR, PromoteError, media_rel_dir, publish, retire, stamp,
 };
@@ -95,9 +101,9 @@ fn a_retried_archive_generation_is_published_and_verified_before_retirement() {
     let encoded = fotw_pipeline::wal::encode_session(&dir).unwrap();
     assert!(encoded.system.file.contains('/'));
     let expected = std::fs::read(dir.join(&encoded.system.file)).unwrap();
-    let promoted = publish(&dir, &root).unwrap();
+    let promoted = publish(&key(), &dir, &root).unwrap();
     let media = root.join(&promoted.tracks[0].rel_path);
-    assert_eq!(std::fs::read(&media).unwrap(), expected);
+    assert_eq!(decrypted(&media), expected);
     stamp(&dir, &promoted).unwrap();
     let original = std::fs::read(dir.join("manifest.json")).unwrap();
     let mut forged: serde_json::Value = serde_json::from_slice(&original).unwrap();
@@ -108,14 +114,14 @@ fn a_retried_archive_generation_is_published_and_verified_before_retirement() {
     )
     .unwrap();
     assert!(
-        retire(&dir, &root).is_err(),
+        retire(&key(), &dir, &root).is_err(),
         "published verification must retain source path identity"
     );
     assert!(dir.join("system.pcm").exists());
     std::fs::write(dir.join("manifest.json"), original).unwrap();
-    retire(&dir, &root).unwrap();
+    retire(&key(), &dir, &root).unwrap();
     assert!(!dir.exists());
-    assert_eq!(std::fs::read(media).unwrap(), expected);
+    assert_eq!(decrypted(&media), expected);
 }
 
 #[test]
@@ -132,7 +138,7 @@ fn promotion_publishes_media_but_preserves_audio_needed_for_pending_transcriptio
     replay.sync().unwrap();
     drop(replay);
     let saved = std::fs::read(dir.join("system.stt16")).unwrap();
-    let promotion = promote::promote(&dir, &root).unwrap();
+    let promotion = promote::promote(&key(), &dir, &root).unwrap();
     assert_eq!(
         promotion.tracks.len(),
         2,
@@ -148,11 +154,11 @@ fn promotion_publishes_media_but_preserves_audio_needed_for_pending_transcriptio
     assert_eq!(std::fs::read(dir.join("system.stt16")).unwrap(), saved);
     assert!(dir.join("system.pcm").is_file());
     assert!(
-        retire(&dir, &root).is_err(),
+        retire(&key(), &dir, &root).is_err(),
         "direct retirement must also preserve pending input"
     );
     // Repeating promotion after a restart must preserve the same pending work.
-    assert_eq!(promote::promote(&dir, &root).unwrap(), promotion);
+    assert_eq!(promote::promote(&key(), &dir, &root).unwrap(), promotion);
     assert_eq!(std::fs::read(dir.join("system.stt16")).unwrap(), saved);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -172,14 +178,14 @@ fn only_matching_complete_replay_with_no_live_writer_can_be_retired() {
     assert!(reader.mark_complete(137 * 16 + 16_000).is_err());
     reader.mark_complete(137 * 16 + 32_000).unwrap();
     acknowledge_projection(&dir, &id, ReplaySource::System, 137 * 16 + 32_000);
-    let promotion = promote::promote(&dir, &root).unwrap();
+    let promotion = promote::promote(&key(), &dir, &root).unwrap();
     assert!(
         dir.exists(),
         "a live writer must prevent retirement even with a matching proof"
     );
     drop(reader);
     drop(replay);
-    assert_eq!(promote::promote(&dir, &root).unwrap(), promotion);
+    assert_eq!(promote::promote(&key(), &dir, &root).unwrap(), promotion);
     assert!(!dir.exists());
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -200,7 +206,7 @@ fn appending_after_completion_invalidates_the_retirement_proof() {
     acknowledge_projection(&dir, &id, ReplaySource::System, 16_000);
     replay.append(&[456; 16_000]).unwrap();
     drop(replay);
-    promote::promote(&dir, &root).unwrap();
+    promote::promote(&key(), &dir, &root).unwrap();
     assert!(
         dir.exists(),
         "new audio must not inherit an earlier completion receipt"
@@ -208,7 +214,7 @@ fn appending_after_completion_invalidates_the_retirement_proof() {
     reader.mark_complete(32_000).unwrap();
     acknowledge_projection(&dir, &id, ReplaySource::System, 32_000);
     drop(reader);
-    promote::promote(&dir, &root).unwrap();
+    promote::promote(&key(), &dir, &root).unwrap();
     assert!(!dir.exists());
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -239,18 +245,18 @@ fn invalid_completion_identity_or_corruption_never_authorizes_audio_retirement()
         let mut invalid = valid.clone();
         invalid[field] = value;
         std::fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
-        promote::promote(&dir, &root).unwrap();
+        promote::promote(&key(), &dir, &root).unwrap();
         assert!(dir.exists(), "invalid {field} permitted retirement");
     }
     for invalid in [b"{".to_vec(), vec![b'x'; 4_097]] {
         std::fs::write(&path, invalid).unwrap();
-        promote::promote(&dir, &root).unwrap();
+        promote::promote(&key(), &dir, &root).unwrap();
         assert!(dir.exists(), "corrupt proof permitted retirement");
     }
     reader.mark_complete(32_000).unwrap();
     acknowledge_projection(&dir, &id, ReplaySource::System, 32_000);
     drop(reader);
-    promote::promote(&dir, &root).unwrap();
+    promote::promote(&key(), &dir, &root).unwrap();
     assert!(!dir.exists());
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -272,7 +278,7 @@ fn both_replay_sources_must_finish_and_a_torn_sample_is_not_complete() {
     let mut system = ReplayReader::open(&dir, &id, ReplaySource::System).unwrap();
     system.mark_complete(32_000).unwrap();
     acknowledge_projection(&dir, &id, ReplaySource::System, 32_000);
-    promote::promote(&dir, &root).unwrap();
+    promote::promote(&key(), &dir, &root).unwrap();
     assert!(dir.exists(), "pending mic was ignored");
     let mut mic = ReplayReader::open(&dir, &id, ReplaySource::Mic).unwrap();
     mic.mark_complete(32_000).unwrap();
@@ -284,7 +290,7 @@ fn both_replay_sources_must_finish_and_a_torn_sample_is_not_complete() {
         .write_all(&[0xab])
         .unwrap();
     assert!(mic.mark_complete(32_000).is_err());
-    promote::promote(&dir, &root).unwrap();
+    promote::promote(&key(), &dir, &root).unwrap();
     assert!(
         dir.exists(),
         "a half-written sample must prevent retirement"
@@ -293,7 +299,7 @@ fn both_replay_sources_must_finish_and_a_torn_sample_is_not_complete() {
     drop(writer);
     drop(system);
     drop(mic);
-    promote::promote(&dir, &root).unwrap();
+    promote::promote(&key(), &dir, &root).unwrap();
     assert!(!dir.exists());
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -320,7 +326,7 @@ fn promoting_a_session_writes_both_opus_tracks_into_the_media_tree_and_retires_t
     let root = tmpdir("happy");
     let dir = finished_session(&root, "mtg-happy");
 
-    let promoted = promote::promote(&dir, &root).unwrap();
+    let promoted = promote::promote(&key(), &dir, &root).unwrap();
 
     assert_eq!(promoted.meeting_id, "mtg-happy");
     assert_eq!(promoted.tracks.len(), 2);
@@ -343,10 +349,13 @@ fn promoting_a_session_writes_both_opus_tracks_into_the_media_tree_and_retires_t
             track.rel_path
         );
         let abs = root.join(rel);
-        assert_eq!(abs, media.join(format!("{channel}.opus")));
+        assert_eq!(abs, media.join(format!("{channel}.opus.age")));
         assert!(abs.exists(), "{} was not written", abs.display());
         assert_eq!(abs.metadata().unwrap().len(), track.bytes);
-        assert!(track.bytes > 0, "{channel} track is empty");
+        assert!(!media.join(format!("{channel}.opus")).exists());
+        let bytes = std::fs::read(&abs).unwrap();
+        assert!(bytes.starts_with(b"age-encryption.org/v1\n"));
+        assert!(fotw_media::MediaKey::derive(&[43; 32]).open(&abs).is_err());
 
         // Content, not size: a promotion that wrote two Ogg headers and
         // stopped would pass a size check.
@@ -370,7 +379,7 @@ fn promoting_a_session_writes_both_opus_tracks_into_the_media_tree_and_retires_t
 fn promotion_that_skipped_writing_the_opus_is_caught_by_decoding_it() {
     let root = tmpdir("decode");
     let dir = finished_session(&root, "mtg-decode");
-    let promoted = promote::promote(&dir, &root).unwrap();
+    let promoted = promote::promote(&key(), &dir, &root).unwrap();
 
     for track in &promoted.tracks {
         let abs = root.join(&track.rel_path);
@@ -401,7 +410,7 @@ fn a_crash_before_the_encode_leaves_the_pcm_as_the_only_copy_and_the_retry_still
     assert!(dir.join("mic.pcm").exists());
     assert!(!media_dir(&root, "mtg-a").exists());
 
-    let promoted = promote::promote(&dir, &root).unwrap();
+    let promoted = promote::promote(&key(), &dir, &root).unwrap();
     assert_eq!(promoted.tracks.len(), 2);
     for t in &promoted.tracks {
         assert!(root.join(&t.rel_path).exists());
@@ -429,8 +438,8 @@ fn a_crash_after_the_encode_leaves_the_session_intact_and_the_retry_does_not_re_
     // remembering its bytes.
     let before = std::fs::read(dir.join("system.opus")).unwrap();
 
-    let promoted = promote::promote(&dir, &root).unwrap();
-    let after = std::fs::read(root.join(&promoted.tracks[0].rel_path)).unwrap();
+    let promoted = promote::promote(&key(), &dir, &root).unwrap();
+    let after = decrypted(&root.join(&promoted.tracks[0].rel_path));
     assert_eq!(
         before, after,
         "the retry re-encoded instead of reusing the finished Opus"
@@ -460,7 +469,7 @@ fn a_failed_publish_never_leaves_a_half_written_opus_wearing_the_final_name() {
     }
     std::fs::set_permissions(&media, perms).unwrap();
 
-    let err = promote::promote(&dir, &root).unwrap_err();
+    let err = promote::promote(&key(), &dir, &root).unwrap_err();
     assert!(
         matches!(err, PromoteError::Io { .. }),
         "expected an I/O failure, got {err:?}"
@@ -469,7 +478,7 @@ fn a_failed_publish_never_leaves_a_half_written_opus_wearing_the_final_name() {
     // Nothing wearing a final name. A `.part` may be there; that is the point
     // of the name.
     assert!(
-        !media.join("system.opus").exists() && !media.join("mic.opus").exists(),
+        !media.join("system.opus.age").exists() && !media.join("mic.opus.age").exists(),
         "a partial write reached the final name"
     );
     // And the session — PCM included, since the PCM is only dropped once the
@@ -489,7 +498,7 @@ fn a_failed_publish_never_leaves_a_half_written_opus_wearing_the_final_name() {
     }
 
     // The retry converges, and the result is a complete, decodable track.
-    let promoted = promote::promote(&dir, &root).unwrap();
+    let promoted = promote::promote(&key(), &dir, &root).unwrap();
     let out = decode_ogg_opus_file(root.join(&promoted.tracks[0].rel_path), RATE).unwrap();
     assert!((1_950..=2_050).contains(&out.duration_ms()));
     assert!(!dir.exists());
@@ -503,9 +512,9 @@ fn a_stale_part_file_is_never_mistaken_for_a_finished_track() {
     std::fs::create_dir_all(&media).unwrap();
     // Exactly what a kill during the copy leaves behind: a truncated Ogg
     // stream under the in-progress name.
-    std::fs::write(media.join("system.opus.part"), b"OggS-garbage").unwrap();
+    std::fs::write(media.join("system.opus.age.part"), b"OggS-garbage").unwrap();
 
-    let promoted = promote::promote(&dir, &root).unwrap();
+    let promoted = promote::promote(&key(), &dir, &root).unwrap();
 
     for t in &promoted.tracks {
         assert!(
@@ -515,10 +524,10 @@ fn a_stale_part_file_is_never_mistaken_for_a_finished_track() {
         );
     }
     assert!(
-        !media.join("system.opus.part").exists(),
+        !media.join("system.opus.age.part").exists(),
         "the stale .part survived the promotion that superseded it"
     );
-    let out = decode_ogg_opus_file(media.join("system.opus"), RATE).unwrap();
+    let out = decode_ogg_opus_file(media.join("system.opus.age"), RATE).unwrap();
     assert!((1_950..=2_050).contains(&out.duration_ms()));
 }
 
@@ -528,13 +537,13 @@ fn a_crash_after_publishing_but_before_retiring_finishes_on_the_next_run() {
     let dir = finished_session(&root, "mtg-e");
 
     promote::encode(&dir).unwrap();
-    let promoted = publish(&dir, &root).unwrap();
+    let promoted = publish(&key(), &dir, &root).unwrap();
     stamp(&dir, &promoted).unwrap();
     // …and the process dies here, with the media written and the session
     // directory still on disk.
     assert!(dir.exists());
 
-    let again = promote::promote(&dir, &root).unwrap();
+    let again = promote::promote(&key(), &dir, &root).unwrap();
     assert_eq!(again.tracks, promoted.tracks);
     assert!(!dir.exists(), "the interrupted retire never completed");
     for t in &again.tracks {
@@ -551,12 +560,12 @@ fn retiring_refuses_while_the_media_it_would_replace_is_missing_or_truncated() {
     let root = tmpdir("verify");
     let dir = finished_session(&root, "mtg-f");
     promote::encode(&dir).unwrap();
-    let promoted = publish(&dir, &root).unwrap();
+    let promoted = publish(&key(), &dir, &root).unwrap();
     stamp(&dir, &promoted).unwrap();
 
     let victim = root.join(&promoted.tracks[1].rel_path);
     std::fs::remove_file(&victim).unwrap();
-    let err = retire(&dir, &root).unwrap_err();
+    let err = retire(&key(), &dir, &root).unwrap_err();
     assert!(
         matches!(err, PromoteError::Unverified { .. }),
         "retire removed a session whose media was gone: {err:?}"
@@ -566,7 +575,7 @@ fn retiring_refuses_while_the_media_it_would_replace_is_missing_or_truncated() {
     // Truncation is the other half: a file that exists but is short is a
     // half-written file, and must be refused just as loudly.
     std::fs::write(&victim, b"OggS").unwrap();
-    let err = retire(&dir, &root).unwrap_err();
+    let err = retire(&key(), &dir, &root).unwrap_err();
     assert!(
         matches!(err, PromoteError::Unverified { .. }),
         "retire accepted a truncated track: {err:?}"
@@ -574,7 +583,7 @@ fn retiring_refuses_while_the_media_it_would_replace_is_missing_or_truncated() {
     assert!(dir.exists());
 
     // And the resumable whole repairs it rather than getting stuck.
-    promote::promote(&dir, &root).unwrap();
+    promote::promote(&key(), &dir, &root).unwrap();
     assert!(!dir.exists());
     assert!(victim.exists());
 }
@@ -583,11 +592,11 @@ fn retiring_refuses_while_the_media_it_would_replace_is_missing_or_truncated() {
 fn promotion_is_idempotent_and_a_second_run_on_a_retired_session_is_not_an_error() {
     let root = tmpdir("idempotent");
     let dir = finished_session(&root, "mtg-g");
-    let first = promote::promote(&dir, &root).unwrap();
+    let first = promote::promote(&key(), &dir, &root).unwrap();
 
     // The session is gone; running again must say so rather than panicking or
     // — far worse — reporting success with no tracks.
-    let err = promote::promote(&dir, &root).unwrap_err();
+    let err = promote::promote(&key(), &dir, &root).unwrap_err();
     assert!(matches!(err, PromoteError::NoSession { .. }), "{err:?}");
 
     for t in &first.tracks {
@@ -607,7 +616,7 @@ fn an_unclaimed_session_is_refused_because_there_is_nowhere_to_put_it() {
     wal.write_system(&tone(440.0, 0.5, RATE)).unwrap();
     let dir = wal.finalize().unwrap();
 
-    let err = promote::promote(&dir, &root).unwrap_err();
+    let err = promote::promote(&key(), &dir, &root).unwrap_err();
     assert!(matches!(err, PromoteError::Unclaimed { .. }), "{err:?}");
     assert!(dir.exists(), "an unclaimed session was destroyed");
 }
@@ -622,14 +631,14 @@ fn pending_finds_every_claimed_session_that_still_needs_promoting_and_resume_fin
     // One of them got as far as publishing before the crash; the other did
     // not. Both must be found.
     promote::encode(&a).unwrap();
-    let p = publish(&a, &root).unwrap();
+    let p = publish(&key(), &a, &root).unwrap();
     stamp(&a, &p).unwrap();
 
     let mut pending = promote::pending(&sessions).unwrap();
     pending.sort();
     assert_eq!(pending, vec![a.clone(), b.clone()]);
 
-    let done = promote::resume(&sessions, &root);
+    let done = promote::resume(&key(), &sessions, &root);
     assert_eq!(done.len(), 2);
     assert!(done.iter().all(std::result::Result::is_ok), "{done:?}");
     assert!(!a.exists() && !b.exists());
@@ -654,7 +663,7 @@ fn a_live_session_is_never_promoted_out_from_under_the_recorder() {
         promote::pending(&sessions).unwrap().is_empty(),
         "an unfinalized session was queued for promotion"
     );
-    let err = promote::promote(&dir, &root).unwrap_err();
+    let err = promote::promote(&key(), &dir, &root).unwrap_err();
     assert!(matches!(err, PromoteError::Unfinalized { .. }), "{err:?}");
     assert!(dir.join("system.pcm").exists());
 }
@@ -704,7 +713,7 @@ fn completed_inference_without_a_durable_database_ack_cannot_retire_its_journal(
     .unwrap();
     drop(reader);
     drop(writer);
-    promote::promote(&dir, &root).unwrap();
+    promote::promote(&key(), &dir, &root).unwrap();
     assert!(
         dir.exists(),
         "startup promotion retired recovered words before database projection"
@@ -737,7 +746,7 @@ fn journal_growth_or_a_live_journal_owner_invalidates_retirement_even_after_proj
     wrong["boundary"]["session_id"] = "another-session".into();
     std::fs::write(&proof_path, serde_json::to_vec(&wrong).unwrap()).unwrap();
     assert!(!reader.is_projected().unwrap());
-    promote::promote(&dir, &root).unwrap();
+    promote::promote(&key(), &dir, &root).unwrap();
     assert!(dir.exists());
     std::fs::write(&proof_path, serde_json::to_vec(&proof).unwrap()).unwrap();
     let journal = dir.join("system.stt-coverage.jsonl");
@@ -748,7 +757,7 @@ fn journal_growth_or_a_live_journal_owner_invalidates_retirement_even_after_proj
         .write_all(b"owned newer provider epoch\n")
         .unwrap();
     assert!(!reader.is_projected().unwrap());
-    promote::promote(&dir, &root).unwrap();
+    promote::promote(&key(), &dir, &root).unwrap();
     assert!(
         dir.exists(),
         "new journal metadata must be projected before retirement"
@@ -760,7 +769,7 @@ fn journal_growth_or_a_live_journal_owner_invalidates_retirement_even_after_proj
         .open(journal.with_extension("jsonl.lock"))
         .unwrap();
     owner.try_lock().unwrap();
-    promote::promote(&dir, &root).unwrap();
+    promote::promote(&key(), &dir, &root).unwrap();
     assert!(
         dir.exists(),
         "a live journal writer must prevent retirement independently of the canonical owner"
@@ -768,7 +777,35 @@ fn journal_growth_or_a_live_journal_owner_invalidates_retirement_even_after_proj
     owner.unlock().unwrap();
     drop(owner);
     drop(reader);
-    promote::promote(&dir, &root).unwrap();
+    promote::promote(&key(), &dir, &root).unwrap();
     assert!(!dir.exists());
     std::fs::remove_dir_all(root).unwrap();
+}
+
+fn decrypted(path: &Path) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    key().open(path).unwrap().read_to_end(&mut bytes).unwrap();
+    bytes
+}
+
+fn key() -> fotw_media::MediaKey {
+    fotw_media::MediaKey::derive(&[42; 32])
+}
+
+#[test]
+fn resuming_a_legacy_publication_replaces_plaintext_and_stale_parts() {
+    let root = tmpdir("legacy-publish");
+    let dir = finished_session(&root, "legacy");
+    promote::encode(&dir).unwrap();
+    let media = media_dir(&root, "legacy");
+    std::fs::create_dir_all(&media).unwrap();
+    for name in ["system.opus", "mic.opus"] {
+        std::fs::copy(dir.join(name), media.join(name)).unwrap();
+        std::fs::write(media.join(format!("{name}.part")), b"OggS").unwrap();
+    }
+    let promotion = promote::promote(&key(), &dir, &root).unwrap();
+    assert_eq!(std::fs::read_dir(&media).unwrap().count(), 2);
+    for t in promotion.tracks {
+        assert!(t.rel_path.ends_with(".opus.age"));
+    }
 }

@@ -150,13 +150,11 @@ or make network requests beyond answering the prompt.
 These are documented gaps or deliberate boundaries of the threat model. There is
 no need to report them. A pull request that closes the first one is welcome.
 
-- **Recorded audio is not encrypted at rest yet.** While a meeting records, and
-  until it is archived, its audio is in `sessions/<session>/system.pcm` and
-  `mic.pcm`. After archiving it is in
-  `media/<yyyy>/<mm>/<meeting_id>/system.opus` and `mic.opus`. Both locations
-  are plain files under `~/Library/Application Support/com.flyonthewall.fotw/`.
-  Only the library database is encrypted. See correction 6 in
-  docs/REQUIREMENTS.md §9.5.
+- **Session files and older audio can be plaintext.** Live or retained
+  `sessions/` directories can contain raw PCM, Opus and transcript files.
+  New archived recordings in `media/` use age with an HKDF-SHA256 key derived
+  from the recoverable library master. Existing plaintext archives are not
+  automatically converted. Bulk exports copy audio unchanged.
 - **Anyone with access to your unlocked macOS user account.** Malware running as
   your user, or a person at your unlocked Mac, can read the audio files, the
   sealed recovery file and the state file holding the dashboard secret, and can

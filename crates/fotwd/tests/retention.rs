@@ -167,6 +167,7 @@ fn seeded_meeting(
         db.upsert_recording(
             &id,
             &NewRecording {
+                encrypted: false,
                 channel: channel.to_owned(),
                 rel_path: rel,
                 bytes: bytes / 2,
@@ -207,6 +208,7 @@ fn a_finished_session_is_promoted_into_the_media_tree_and_recorded_as_a_relative
     assert!(!dir.exists(), "the session directory was never retired");
     assert_eq!(promoted.tracks.len(), 2);
 
+    assert_eq!(db.conn().query_row("SELECT count(*) FROM recordings WHERE encrypted = 1 AND rel_path LIKE '%.opus.age'", [], |row| row.get::<_, i64>(0)).unwrap(), 2);
     let rows = db.audio_inventory().unwrap();
     let row = rows.iter().find(|r| r.meeting_id == meeting_id).unwrap();
     assert_eq!(row.audio.len(), 2, "the promotion recorded no audio rows");
@@ -246,7 +248,7 @@ fn a_promotion_interrupted_before_the_database_row_is_finished_on_the_next_start
     // Claim and publish, then "die" before the row is written.
     fotw_pipeline::promote::claim(&dir, &meeting_id, NOW).unwrap();
     fotw_pipeline::promote::encode(&dir).unwrap();
-    let published = fotw_pipeline::promote::publish(&dir, &root).unwrap();
+    let published = fotw_pipeline::promote::publish(db.media_key(), &dir, &root).unwrap();
     fotw_pipeline::promote::stamp(&dir, &published).unwrap();
     assert!(db.audio_inventory().unwrap()[0].audio.is_empty());
 
@@ -793,7 +795,7 @@ fn mismatched_promotion_identity_cannot_retire_the_only_source() {
         .unwrap();
     promote::claim(&dir, &correct, NOW).unwrap();
     promote::encode(&dir).unwrap();
-    let mut stamped = promote::publish(&dir, &root).unwrap();
+    let mut stamped = promote::publish(db.media_key(), &dir, &root).unwrap();
     stamped.meeting_id = wrong;
     promote::stamp(&dir, &stamped).unwrap();
     let _ = retention::resume_promotions(&mut db, &root);
@@ -824,7 +826,7 @@ fn a_stamped_archive_missing_retained_audio_does_not_become_playable() {
         .unwrap();
     promote::claim(&dir, &meeting, NOW).unwrap();
     promote::encode(&dir).unwrap();
-    let stamped = promote::publish(&dir, root).unwrap();
+    let stamped = promote::publish(db.media_key(), &dir, root).unwrap();
     promote::stamp(&dir, &stamped).unwrap();
     let mut raw = std::fs::OpenOptions::new()
         .append(true)
@@ -885,6 +887,7 @@ fn a_skipped_playback_update_keeps_the_source_and_rolls_back_the_other_track() {
     db.upsert_recording(
         &meeting,
         &NewRecording {
+            encrypted: false,
             channel: "mic".into(),
             rel_path: "media/stale-mic.ogg".into(),
             bytes: 1,
