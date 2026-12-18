@@ -315,6 +315,22 @@ function renderList(meetings) {
   clear(el.list);
   if (meetings.length === 0) {
     el.list.appendChild(text("p", "No meetings yet.", "empty"));
+    if (el.speechSettings && !el.speechSettings.hidden) {
+      const setup = text("button", "Set up Fully offline speech", "meeting");
+      setup.type = "button";
+      setup.addEventListener("click", () => {
+        if (speechSaving) return;
+        el.settingsPanel.open = true;
+        el.speechSettings.open = true;
+        if (el.speechMode.value === "deepgram") {
+          el.speechStatus.textContent = "Choose an installed model or install one below. Select Save transcription to verify it and switch to offline speech for the next recording.";
+        }
+        el.speechMode.value = "local";
+        paintSpeechPolicy();
+        el.speechMode.focus?.();
+      });
+      el.list.appendChild(setup);
+    }
     return;
   }
   for (const m of meetings) {
@@ -2108,12 +2124,20 @@ async function onGithubSave() {
 
 // -------------------------------------------------- transcription settings
 let speechSaving = false;
+let captionsInstalled = false;
 function paintSpeechPolicy() {
   const mode = el.speechMode.value;
+  if (el.speechCaptionsNote) {
+    el.speechCaptionsNote.textContent = mode === "deepgram"
+      ? "Live captions run only for on-device meetings; Deepgram shows its own live text."
+      : captionsInstalled
+        ? "Word-by-word text in the live view, greyed until the final text replaces it. Never saved."
+        : "Live captions need their model (parakeet-eou-320ms, NVIDIA Open Model License): install it below or with fotwd stt models install parakeet-eou-320ms.";
+  }
   el.speechSave.disabled = speechSaving || !["local", "deepgram", "fallback"].includes(mode);
   el.speechLocalFields.hidden = mode === "deepgram" || !mode;
   el.speechDisclosure.textContent = mode === "local"
-    ? "Speech recognition stays on this Mac. Summaries and GitHub export have separate settings below and may send text elsewhere."
+    ? "Speech recognition stays on this Mac and needs no Deepgram key. The microphone is labeled “me”. System audio does not identify individual remote speakers. Summaries, cleanup and GitHub export have separate settings and may send text elsewhere."
     : mode === "fallback"
     ? "Audio initially streams to Deepgram (api.deepgram.com). After a bounded provider outage, pending speech is transcribed locally for the rest of the meeting. Start refuses recording if the offline backup cannot prepare. Summaries are configured separately."
     : mode === "deepgram"
@@ -2240,16 +2264,10 @@ function renderSpeechSettings(body) {
   el.speechLanguage.value = settings?.language || "";
   // Live captions (#245): on unless saved off; they need their own model.
   if (el.speechCaptions) el.speechCaptions.checked = settings?.live_captions !== false;
-  if (el.speechCaptionsNote) {
-    el.speechCaptionsNote.textContent = settings?.engine === "deepgram"
-      ? "Live captions run only for on-device meetings; Deepgram shows its own live text."
-      : body.captions_installed
-        ? "Word-by-word text in the live view, greyed until the final text replaces it. Never saved."
-        : "Live captions need their model (parakeet-eou-320ms, NVIDIA Open Model License): install it below or with fotwd stt models install parakeet-eou-320ms.";
-  }
+  captionsInstalled = !!body.captions_installed;
   const messages = {
     present_unchecked: "Model file found. Start verifies its contents and prepares native memory before capture in backup mode.",
-    missing: "Model not installed. Install it below, or choose an installed model. Start refuses on-device speech until it is installed.",
+    missing: "Not ready. Install the model below or choose an installed model before starting on-device transcription.",
     unsupported: "Local speech is currently supported only on macOS.",
     not_required: "Deepgram requires a configured key. No local model is used.",
     unknown: "The saved speech choice cannot be read. Select a mode to repair it.",

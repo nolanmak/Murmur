@@ -918,6 +918,21 @@ fn transcription_for_choice(
 mod transcription_choice_tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn local_settings_do_not_resolve_a_deepgram_key_even_with_missing_assets() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = SttSettings {
+            engine: SttEngine::Local,
+            model: "small.en".into(),
+            ..SttSettings::default()
+        };
+        let choice = transcription_for_choice(Ok(settings), dir.path(), || {
+            panic!("local selection must never look up a cloud key")
+        });
+        assert!(matches!(choice, Transcription::PreparingLocal(_)));
+    }
+
     #[test]
     fn invalid_saved_settings_never_reach_the_cloud_factory() {
         let mut db =

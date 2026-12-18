@@ -63,3 +63,35 @@ test('live captions without their model say how to install it',()=>{
   ctx.renderSpeechSettings({...response('deepgram'),captions_installed:false});
   assert.match(node('speech-captions-note').textContent,/on-device/i,'only local meetings caption');
 });
+test('empty library offers keyless speech setup without saving or starting a download',()=>{
+  const {ctx,node}=harness();
+  const children=[];
+  node('list').appendChild=child=>children.push(child);
+  ctx.document.createElement=tag=>({tag,addEventListener(event,fn){this[event]=fn;}});
+  ctx.api=()=>assert.fail('setup must be an explicit save or install');
+  ctx.renderSpeechSettings({...response('deepgram'),model_availability:'not_required'});
+  ctx.renderList([]);
+  const setup=children.find(child=>child.tag==='button' && /Fully offline speech/.test(child.textContent));
+  assert.ok(setup);
+  setup.click();
+  assert.equal(node('settings-panel').open,true);
+  assert.equal(node('speech-settings').open,true);
+  assert.equal(node('speech-mode').value,'local');
+  assert.match(node('speech-status').textContent,/Save transcription/);
+  assert.doesNotMatch(node('speech-status').textContent,/requires a configured key/);
+  assert.equal(node('speech-local-fields').hidden,false);
+  assert.match(node('speech-captions-note').textContent,/parakeet-eou-320ms/);
+  assert.match(node('speech-disclosure').textContent,/no Deepgram key/i);
+  assert.match(node('speech-disclosure').textContent,/remote speakers/i);
+  assert.match(node('speech-disclosure').textContent,/cleanup/i);
+  assert.equal(node('speech-model').value,'/models/small.en.bin');
+  children.length=0;
+  node('speech-settings').hidden=true;
+  ctx.renderList([]);
+  assert.equal(children.length,1);
+});
+test('missing local assets show Not ready and explain how to install',()=>{
+  const {ctx,node}=harness();
+  ctx.renderSpeechSettings({...response(),model_availability:'missing'});
+  assert.match(node('speech-status').textContent,/Not ready.*install/i);
+});

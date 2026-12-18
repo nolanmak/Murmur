@@ -1511,10 +1511,47 @@ impl Worker {
         }
         Ok(())
     }
-    fn infer(&mut self, chunk: Chunk) -> Result<(), SttError> {
+    // Reconstruct context from the durable receipt, including after restart.
+    // Never borrow audio across a gap, a different engine or a silence receipt.
+    fn whisper_context(&self, start: u64, samples: usize) -> u64 {
+        let Some(previous) = self.journal.commits().last() else {
+            return 0;
+        };
+        let engine = &self.journal.current_epoch().engine;
+        let count = (600 * 16)
+            .min(previous.through_sample - previous.from_sample)
+            .min((30_000_u64 * 16).saturating_sub(samples as u64));
+        if previous.through_sample == start
+            && engine.provider == fotw_stt::local::PROVIDER
+            && previous.segments.last().is_some_and(|last| {
+                last.provider == engine.provider
+                    && last.model == engine.model
+                    && last.end_ms > (start - count) / 16
+            })
+        {
+            count
+        } else {
+            0
+        }
+    }
+
+    fn infer(&mut self, mut chunk: Chunk) -> Result<(), SttError> {
         if self.shared.fenced() {
             return Err(failure("native inference fenced before entry"));
         }
+        let start = self.local_base + chunk.start_sample;
+        let through = start + chunk.samples.len() as u64;
+        let context = self.whisper_context(start, chunk.samples.len());
+        if context > 0 {
+            let prefix = self.read(start - context, start)?;
+            if prefix.len() as u64 != context {
+                return Err(failure("incomplete local replay context"));
+            }
+            chunk.samples.splice(..0, prefix);
+        }
+        // After restart the context may precede local_base. Use the absolute
+        // input origin rather than subtracting from a relative chunk offset.
+        chunk.start_sample = 0;
         let pcm: Vec<f32> = chunk
             .samples
             .iter()
@@ -1527,7 +1564,6 @@ impl Worker {
             // and carry on. A spent restart budget is not retryable and ends
             // the source as before.
             Err(error) if error.provider == fotw_stt::speechd::PROVIDER && error.retryable => {
-                let through = self.local_base + chunk.start_sample + chunk.samples.len() as u64;
                 return self.skip(through, chunk.samples.len(), &error);
             }
             Err(error) => return Err(error),
@@ -1535,14 +1571,23 @@ impl Worker {
         if self.shared.fenced() {
             return Err(failure("late native inference fenced"));
         }
+        // Validate the whole response before publishing any of it. Padded
+        // Whisper ends may exceed the input and are clipped by segments_for.
+        if recognized.iter().any(|r| {
+            r.end_ms < r.start_ms || r.start_ms > chunk.duration_ms() || r.text.contains('\0')
+        }) {
+            return Err(failure(
+                "local model returned invalid transcript data; audio retained for retry",
+            ));
+        }
         let config = LocalStreamConfig::new(self.config.session_id.clone(), self.config.source)
-            .with_session_offset_ms(self.local_base / 16);
+            .with_session_offset_ms((start - context) / 16);
         let local = self
             .config
             .local
             .as_ref()
             .ok_or_else(|| failure("local inference was not selected"))?;
-        let segments = segments_for(
+        let mut segments = segments_for(
             &config,
             local.factory.provider(),
             local.factory.model(),
@@ -1550,10 +1595,32 @@ impl Worker {
             &chunk,
             recognized,
         );
-        self.commit(
-            self.local_base + chunk.start_sample + chunk.samples.len() as u64,
-            segments,
-        )
+        if context > 0 {
+            let boundary = start / 16;
+            let mut tail = fotw_stt::TranscriptTail::default();
+            for previous in &self.journal.commits().last().unwrap().segments {
+                if previous.end_ms > (start - context) / 16 {
+                    tail.push_text(&previous.text);
+                }
+            }
+            segments.retain_mut(|segment| {
+                if segment.end_ms <= boundary {
+                    return false;
+                }
+                if segment.start_ms >= boundary {
+                    return true;
+                }
+                // Only a straddling segment can contain both old and new
+                // words. Preserve repetitions wholly on the new side.
+                let tokens = fotw_stt::normalize_tokens(&segment.text);
+                let overlap = tail.overlap_with(&tokens);
+                let mostly_new = segment.end_ms - boundary > boundary - segment.start_ms;
+                segment.start_ms = boundary;
+                (mostly_new && overlap == tokens.len())
+                    || fotw_stt::trim_leading_tokens(segment, overlap)
+            });
+        }
+        self.commit(through, segments)
     }
     fn skip(&mut self, through: u64, samples: usize, error: &SttError) -> Result<(), SttError> {
         if self.shared.fenced() {
