@@ -23,6 +23,10 @@ STATES = (
     ("Cancelled", "No transcript was delivered.", "", True, False, False),
     ("Review transcript", "Select Copy transcript.", SYNTHETIC, True, False, False),
     ("Transcript copied", "Paste into your destination app.", SYNTHETIC, True, False, False),
+    ("Inserting…", "", SYNTHETIC, False, False, False),
+    ("Paste sent", "Check that the text arrived. If it did not, copy it from below. "
+     "Restore clipboard puts back what you had copied before.", SYNTHETIC, True, False, False),
+    ("Delivery not confirmed", "The text may already be in your document.", SYNTHETIC, True, False, False),
     ("No speech detected", "Check the input level.", "", True, False, False),
     ("Dictation unavailable", LONG_ERROR, "", True, False, False),
     ("Microphone needs attention", "Close and reopen Murmur.", "", False, False, False),
@@ -36,7 +40,8 @@ class IndicatorLayout(unittest.TestCase):
         for status, detail, transcript, start, stop, cancel in STATES:
             with self.subTest(status=status):
                 UI["render"](dict(status=status, detail=detail, transcript=transcript,
-                                  start=start, stop=stop, cancel=cancel, copy=bool(transcript)))
+                                  start=start, stop=stop, cancel=cancel, copy=bool(transcript),
+                                  restore=status == "Paste sent"))
                 # Allocate synchronously, including after a review pane is shown.
                 WINDOW.check_resize()
                 while Gtk.events_pending():

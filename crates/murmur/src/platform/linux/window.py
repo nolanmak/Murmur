@@ -97,6 +97,7 @@ def copy_transcript(*_):
 
 
 copy = button("Copy transcript", copy_transcript)
+restore = button("Restore clipboard", lambda *_: send("restore"))
 
 
 def key_pressed(_, event):
@@ -117,6 +118,9 @@ def render(view):
     review_box.set_visible(bool(view["transcript"]))
     for widget, field in ((start, "start"), (stop, "stop"), (cancel, "cancel"), (copy, "copy")):
         widget.set_sensitive(view[field])
+    # Offered only after a paste replaced what the user had copied.
+    restore.set_sensitive(view["restore"])
+    restore.get_parent().set_visible(view["restore"])
 
 
 def session_bus():
@@ -234,6 +238,7 @@ def run():
     window.show_all()
     detail_box.hide()
     review_box.hide()
+    restore.get_parent().hide()
     GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, read_views)
     clipboard_ready = clipboard is not None and display.supports_selection_notification()
     indicator_ready = status.get_mapped() and status.get_window() is not None
