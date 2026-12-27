@@ -72,8 +72,10 @@ Repeat with silence and confirm the target stays untouched.
 
 The macOS event tap listens without suppressing or replaying keyboard events.
 Holding Control alone for 350 ms starts one attempt. A quick tap, a shortcut
-or a hold begun while busy cannot start one. Shift, Option, Command and Fn
-in either order disqualify the hold. Fn remains available to Wispr Flow.
+or a hold begun while busy cannot start one. Shift, Command and Fn in either
+order disqualify the hold. Control+Option (held without another key) is the
+same dictation with a note asking the agent to answer aloud with the speak
+tool; see [agent voice](agent-voice.md). Fn remains available to Wispr Flow.
 
 Release or the 120-second limit requests finalization once. Escape cancels
 even during startup or finalization. The shell handles queued input before

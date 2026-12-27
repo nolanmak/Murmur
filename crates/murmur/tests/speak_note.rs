@@ -1,4 +1,4 @@
-//! Format a short note asking the agent to
+//! A Control+Option dictation carries a short note asking the agent to
 //! answer aloud with Murmur's speak tool.
 use murmur::agent::speak_note;
 

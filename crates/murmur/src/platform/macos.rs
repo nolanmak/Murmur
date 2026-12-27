@@ -737,6 +737,8 @@ struct Shell {
     speech_stage: crate::fallback::Stage,
     remote_mode: bool,
     recording_remote: bool,
+    /// The dictation being finished was Control+Option.
+    recording_speak: bool,
     remote_toggle: MenuItem,
     remote_profile: MenuItem,
     /// Selected by the user before the first remote review.
@@ -933,6 +935,7 @@ impl Shell {
             speech_stage: Default::default(),
             remote_mode: remote_fixture,
             recording_remote: remote_fixture,
+            recording_speak: false,
             remote_toggle,
             remote_profile,
             profile: None,
@@ -1760,7 +1763,14 @@ impl Shell {
                 Input::Shortcut(Command::Cancel) => self.cancel(),
                 Input::Shortcut(_) if self.remote_mode => {}
                 Input::Shortcut(Command::Start) if self.core.start_manual() => self.start(),
-                Input::Shortcut(Command::Finish) if self.core.stop() => self.finish(),
+                Input::Shortcut(Command::Finish) if self.core.stop() => {
+                    // Control+Option: the agent should answer aloud.
+                    self.recording_speak = self
+                        .tap
+                        .as_ref()
+                        .is_some_and(|tap| tap._context.control.borrow().speak());
+                    self.finish()
+                }
                 Input::Shortcut(_) => {}
                 Input::TapDisabled => {
                     self.cancel();
@@ -2025,6 +2035,11 @@ impl Shell {
                     }
                 }
                 CompletionEffect::Transcript(text) => {
+                    let text = if std::mem::take(&mut self.recording_speak) {
+                        crate::agent::speak_note(&text)
+                    } else {
+                        text
+                    };
                     let cleanup_suffix = match done.cleanup {
                         Some(crate::cleanup::Disposition::Fallback) => {
                             " · raw text; cleanup unavailable"

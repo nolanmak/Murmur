@@ -63,14 +63,8 @@ fn control_with_shift_command_or_while_busy_passes_through() {
 }
 
 #[test]
-fn only_unmodified_control_can_start_in_either_order() {
-    for (code, modifier) in [
-        (56, SHIFT),
-        (55, COMMAND),
-        (LEFT_OPTION, OPTION),
-        (RIGHT_OPTION, OPTION),
-        (63, 1 << 23),
-    ] {
+fn shift_command_and_fn_make_control_a_shortcut_in_either_order() {
+    for (code, modifier) in [(56, SHIFT), (55, COMMAND), (63, 1 << 23)] {
         let mut c = ControlKey::default();
         assert_eq!(key(c.event(FLAGS_CHANGED, code, modifier, false)), "none");
         assert_eq!(
@@ -88,6 +82,52 @@ fn only_unmodified_control_can_start_in_either_order() {
 }
 
 #[test]
+fn control_with_option_held_first_is_a_speak_dictation() {
+    let mut c = ControlKey::default();
+    assert_eq!(
+        key(c.event(FLAGS_CHANGED, LEFT_CONTROL, CONTROL | OPTION, false)),
+        "down"
+    );
+    assert!(c.speak());
+    assert_eq!(
+        key(c.event(FLAGS_CHANGED, LEFT_CONTROL, OPTION, false)),
+        "up"
+    );
+    assert!(
+        c.speak(),
+        "speak stays set for the dictation that just ended"
+    );
+    // The next plain Control hold is ordinary dictation again.
+    c.event(FLAGS_CHANGED, LEFT_CONTROL, CONTROL, false);
+    assert!(!c.speak());
+}
+
+#[test]
+fn option_joining_a_held_control_makes_it_a_speak_dictation() {
+    for option in [LEFT_OPTION, RIGHT_OPTION] {
+        let mut c = ControlKey::default();
+        c.event(FLAGS_CHANGED, LEFT_CONTROL, CONTROL, false);
+        assert_eq!(
+            key(c.event(FLAGS_CHANGED, option, CONTROL | OPTION, false)),
+            "none"
+        );
+        assert!(c.speak());
+        // Releasing Option first keeps it a speak dictation.
+        assert_eq!(key(c.event(FLAGS_CHANGED, option, CONTROL, false)), "none");
+        assert!(c.speak());
+        assert_eq!(key(c.event(FLAGS_CHANGED, LEFT_CONTROL, 0, false)), "up");
+    }
+}
+
+#[test]
+fn control_option_with_a_key_is_still_a_shortcut() {
+    // VoiceOver and app shortcuts (Control+Option+key) stay shortcuts.
+    let mut c = ControlKey::default();
+    c.event(FLAGS_CHANGED, LEFT_CONTROL, CONTROL | OPTION, false);
+    assert_eq!(key(c.event(KEY_DOWN, 4, CONTROL | OPTION, false)), "other");
+}
+
+#[test]
 fn control_session_sequences() {
     use murmur::{core::Dictation, space_hotkey::Command::*};
     #[derive(Clone, Copy)]
@@ -96,6 +136,7 @@ fn control_session_sequences() {
         Up,
         Tick,
         Esc,
+        ShiftDown,
         OptionDown,
         Timeout,
         ResultFor(u64),
@@ -129,9 +170,20 @@ fn control_session_sequences() {
             &[(350, "start"), (350, "finish")],
         ),
         (
-            "option rollover",
-            &[(0, Down), (200, OptionDown), (350, Tick), (400, Up)],
+            "shift rollover",
+            &[(0, Down), (200, ShiftDown), (350, Tick), (400, Up)],
             &[],
+        ),
+        (
+            "answer aloud",
+            &[
+                (0, Down),
+                (200, OptionDown),
+                (350, Tick),
+                (400, Up),
+                (401, ResultFor(1)),
+            ],
+            &[(350, "start"), (400, "finish"), (401, "insert")],
         ),
         (
             "escape pending",
@@ -154,7 +206,7 @@ fn control_session_sequences() {
             &[
                 (0, Down),
                 (350, Tick),
-                (400, OptionDown),
+                (400, ShiftDown),
                 (401, Up),
                 (402, ResultFor(1)),
             ],
@@ -233,6 +285,7 @@ fn control_session_sequences() {
                 Down => (FLAGS_CHANGED, LEFT_CONTROL, CONTROL),
                 Up => (FLAGS_CHANGED, LEFT_CONTROL, 0),
                 Esc => (KEY_DOWN, 53, 0),
+                ShiftDown => (FLAGS_CHANGED, 56, CONTROL | SHIFT),
                 OptionDown => (FLAGS_CHANGED, LEFT_OPTION, CONTROL | OPTION),
                 Tick => (0, 0, 0),
                 Timeout => {
