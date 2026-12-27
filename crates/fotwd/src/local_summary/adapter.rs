@@ -714,7 +714,10 @@ mod tests {
         db.meetings()
             .set_enrich_report(&id, "deferred", None)
             .unwrap();
-        assert_eq!(db.meetings().needing_summary(10).unwrap(), [id.clone()]);
+        assert_eq!(
+            db.meetings().needing_summary(10).unwrap(),
+            std::slice::from_ref(&id)
+        );
 
         wal.finalize().unwrap();
         let done = run(&mut db).await;
