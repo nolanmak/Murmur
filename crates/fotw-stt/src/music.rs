@@ -93,3 +93,45 @@ impl MusicClassifier for SoundAnalysis {
         Ok(ranges)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The classifier judges whole windows, and what is left over with audio
+    /// from before it. Whatever it hears, its answer must stay inside the
+    /// chunk it was given.
+    #[test]
+    fn every_chunk_length_is_answered_inside_the_chunk() {
+        // Some virtual machines have no Sound Analysis model.
+        let Ok(mut classifier) = sound_analysis_classifier() else {
+            return;
+        };
+        let window = 3 * 16_000;
+        for length in [
+            0,
+            1,
+            1_600,
+            window - 1,
+            window,
+            window + 1,
+            2 * window + 9_000,
+        ] {
+            let pcm: Vec<f32> = (0..length)
+                .map(|n| {
+                    let t = n as f32 / 16_000.0;
+                    [220.0, 277.2, 329.6]
+                        .iter()
+                        .map(|hz| 0.1 * (t * hz * std::f32::consts::TAU).sin())
+                        .sum()
+                })
+                .collect();
+            for range in classifier.music_only(&pcm).unwrap() {
+                assert!(
+                    range.start < range.end && range.end <= length,
+                    "{range:?} of {length}"
+                );
+            }
+        }
+    }
+}
