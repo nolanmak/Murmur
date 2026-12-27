@@ -153,8 +153,10 @@ no need to report them. A pull request that closes the first one is welcome.
 - **Session files and older audio can be plaintext.** Live or retained
   `sessions/` directories can contain raw PCM, Opus and transcript files.
   New archived recordings in `media/` use age with an HKDF-SHA256 key derived
-  from the recoverable library master. Existing plaintext archives are not
-  automatically converted. Bulk exports write
+  from the recoverable library master. Existing plaintext archives are converted
+  only when you run `fotwd encrypt-recordings --apply`, which checks each
+  encrypted copy against the original before removing it. That does not erase
+  copies in backups, snapshots or free disk space. Bulk exports write
   audio decrypted; importing encrypts it again for the receiving library.
 - **Anyone with access to your unlocked macOS user account.** Malware running as
   your user, or a person at your unlocked Mac, can read the audio files, the

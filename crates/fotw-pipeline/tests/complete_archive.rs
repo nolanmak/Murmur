@@ -159,6 +159,59 @@ fn valid_checksums_do_not_hide_a_bad_sequence_or_invalid_codec_packet() {
     fix_crc(&mut bytes[first_page..]);
     assert!(inspect_complete_archive(Cursor::new(bytes)).is_err());
 }
+/// Tracks from the first builds can end a few samples past their decoded audio.
+/// They play, but fail the strict check, so encrypting one must not be what
+/// makes it unreadable. Damage to the encrypted file must still be an error.
+#[test]
+fn an_older_track_reads_the_same_once_it_is_encrypted() {
+    use fotw_pipeline::opus::OpusStreamReader;
+    let mut bytes = archive(16000, 16000);
+    let mut last = 0;
+    let mut offset = 0;
+    while offset < bytes.len() {
+        last = offset;
+        let segments = bytes[offset + 26] as usize;
+        offset += 27
+            + segments
+            + bytes[offset + 27..offset + 27 + segments]
+                .iter()
+                .map(|n| *n as usize)
+                .sum::<usize>();
+    }
+    let granule = u64::from_le_bytes(bytes[last + 6..last + 14].try_into().unwrap());
+    bytes[last + 6..last + 14].copy_from_slice(&(granule + 900).to_le_bytes());
+    fix_crc(&mut bytes[last..]);
+    assert!(inspect_complete_archive(Cursor::new(&bytes)).is_err());
+
+    let dir = tempfile::tempdir().unwrap();
+    let key = fotw_media::MediaKey::derive(&[7; 32]);
+    let plain = dir.path().join("mic.opus");
+    std::fs::write(&plain, &bytes).unwrap();
+    let sealed = dir.path().join("mic.opus.age");
+    let mut out = key
+        .encrypt(std::fs::File::create(&sealed).unwrap())
+        .unwrap();
+    std::io::Write::write_all(&mut out, &bytes).unwrap();
+    out.finish().unwrap();
+    let read = |path: &std::path::Path| {
+        let mut reader = OpusStreamReader::open_library(&key, path, 16000).unwrap();
+        let mut pcm = Vec::new();
+        while reader.read_into(&mut pcm, 4096).unwrap() > 0 {}
+        (reader.total_samples(), pcm)
+    };
+    assert!(!read(&plain).1.is_empty());
+    assert_eq!(read(&plain), read(&sealed));
+
+    let good = std::fs::read(&sealed).unwrap();
+    for bad in [good[..good.len() - 1].to_vec(), {
+        let mut flipped = good.clone();
+        *flipped.last_mut().unwrap() ^= 1;
+        flipped
+    }] {
+        std::fs::write(&sealed, bad).unwrap();
+        assert!(OpusStreamReader::open_library(&key, &sealed, 16000).is_err());
+    }
+}
 fn fix_crc(bytes: &mut [u8]) {
     let segments = bytes[26] as usize;
     let len = 27
