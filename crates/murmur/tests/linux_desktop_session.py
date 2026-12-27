@@ -127,7 +127,7 @@ class DesktopSession(unittest.TestCase):
             path.parent.mkdir(exist_ok=True)
             path.write_text(script)
             path.chmod(0o755)
-        settings = root / "Library/Application Support/Murmur/speech.json"
+        settings = root / ".config/murmur/speech.json"
         settings.parent.mkdir(parents=True)
         settings.write_text(json.dumps({
             "provider": "local-whisper",

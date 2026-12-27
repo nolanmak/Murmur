@@ -176,11 +176,7 @@ pub fn command(
     }
 }
 fn path(name: &str) -> Result<PathBuf, String> {
-    Ok(
-        PathBuf::from(std::env::var_os("HOME").ok_or("Cannot locate settings directory")?)
-            .join("Library/Application Support/Murmur")
-            .join(name),
-    )
+    Ok(crate::config::settings_dir()?.join(name))
 }
 fn load<T: serde::de::DeserializeOwned + Default>(file: &Path) -> Result<T, String> {
     use std::io::Read;
