@@ -1343,18 +1343,7 @@ impl Shell {
                 let provider = speech
                     .capture_provider_with_privacy(policy.offline_all, crate::config::load)?;
                 let changes = fotw_audio::device_change::DeviceChangeSignal::new();
-                let input_changes = changes.clone();
-                let input = crate::capture::InputPreparation::new(move || {
-                    let platform = fotw_audio::platform::macos::MacOsPlatform::new();
-                    let watch = platform
-                        .watch_devices(input_changes)
-                        .map_err(|_| "Cannot monitor microphone changes; try again".to_string())?;
-                    let tap = platform
-                        .open_mic(&DeviceId::new("default"), FormatRequest::any())
-                        .map_err(|_| "No microphone available".to_string())?;
-                    Ok(crate::capture::PreparedInput::watched(tap, watch))
-                })
-                .with_fault_signal(fault.clone());
+                let input = microphone_input(changes.clone()).with_fault_signal(fault.clone());
                 let outcome = crate::capture::block_on_detached(async {
                     let raw = crate::capture::run_provider_raw_with_preparation(
                         input,
@@ -3117,4 +3106,19 @@ pub fn preview_microphone_cleanup(output: &std::path::Path) -> Result<(), String
         println!("{name}: {message}");
     }
     Ok(())
+}
+
+pub(crate) fn microphone_input(
+    input_changes: Arc<fotw_audio::device_change::DeviceChangeSignal>,
+) -> crate::capture::InputPreparation {
+    crate::capture::InputPreparation::new(move || {
+        let platform = fotw_audio::platform::macos::MacOsPlatform::new();
+        let watch = platform
+            .watch_devices(input_changes)
+            .map_err(|_| "Cannot monitor microphone changes; try again".to_string())?;
+        let tap = platform
+            .open_mic(&DeviceId::new("default"), FormatRequest::any())
+            .map_err(|_| "No microphone available".to_string())?;
+        Ok(crate::capture::PreparedInput::watched(tap, watch))
+    })
 }

@@ -47,6 +47,46 @@ murmur agent voice status        # deepgram [MODEL] | system | speed N
 murmur audiobook paper.md        # → ~/Downloads/paper-audiobook.m4a
 ```
 
+## Hands-free conversation with an existing Codex session
+
+Run these commands in a terminal. Pick a UUID from the dashboard and keep
+that Codex session open to process queued messages.
+
+```sh
+murmur agent sessions
+murmur agent send UUID "What changed?"
+murmur agent talk UUID
+```
+
+The dashboard shows the 40 most recently modified native Codex and Claude
+histories, including inactive sessions. Claude entries are read-only.
+Both send and talk require a known Codex UUID and a CLI supporting
+`codex queue --thread UUID --message TEXT`. A successful send confirms
+queueing only. The message is a literal process argument and may be visible
+in local process listings. Offline-all blocks both commands.
+
+On macOS, `talk` uses the default microphone and Murmur's selected transcription
+engine and vocabulary corrections. After 120 ms of sustained voice energy,
+800 ms of quiet ends the turn. This detector can miss quiet speech or trigger
+on sustained noise. Each nonempty transcript is sent automatically. A capture
+that hits the two-minute safety limit without an end of turn is discarded.
+The microphone stays closed while waiting for Codex and playing the reply.
+
+Press **Enter** while waiting or speaking to stop local playback, discard
+the remaining reply and listen again. Codex can keep working on the queued
+request. Type **q** and press **Enter** to quit. Closing stdin also quits.
+
+Murmur follows new JSONL records starting at the end of the selected rollout,
+waits for the matching user message and speaks assistant sentences as text
+arrives. Files that only record complete messages provide message-level
+timing. The final fragment plays at message or turn completion. Records over
+1 MiB are skipped. A missing turn completion times out after ten minutes.
+The next capture starts after playback drains.
+
+For a separate process that streams UTF-8 text, pipe it to
+`murmur speak --stream`. A newline or whitespace after `.`, `!` or `?`
+releases a sentence for playback. EOF releases the last fragment.
+
 ### How long text is handled
 
 Text is split at sentence ends: 1900 characters per Deepgram request, 4000
@@ -71,8 +111,9 @@ holds about 24 hours of audio; longer documents must be split.
   is part of the hold.
 - Speech keys stay where Murmur keeps them; no key is printed, logged or sent
   to an agent. Offline-all forces the macOS voice: no text leaves the Mac.
-- Native histories are read only for `session_history`: by UUID, bounded to
-  the last 1 MB and 40 messages, never following symlinks.
+- Native history access is read-only. The dashboard uses file metadata,
+  `session_history` reads the last 1 MB and 40 messages by UUID, and
+  `talk` follows only new records. Symlinked histories are skipped.
 
 ## History
 

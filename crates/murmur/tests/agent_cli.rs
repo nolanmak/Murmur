@@ -122,3 +122,107 @@ fn removed_session_commands_are_gone() {
         assert!(!out.status.success(), "{args:?}");
     }
 }
+
+#[test]
+fn sessions_lists_native_ids_without_disclosing_content_or_following_links() {
+    let home = tempfile::tempdir().unwrap();
+    let id = "01a215a1-b6f1-77a3-be28-54e40869e9b2";
+    for folder in [".codex/sessions/2026/11/25", ".claude/projects/project"] {
+        let dir = home.path().join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        let prefix = if folder.contains("codex") {
+            "rollout-date-"
+        } else {
+            ""
+        };
+        let file = dir.join(format!("{prefix}{id}.jsonl"));
+        std::fs::write(&file, "private").unwrap();
+        std::fs::write(dir.join(format!("{prefix}bad.jsonl")), "").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            &file,
+            dir.join(format!(
+                "{prefix}11a215a1-b6f1-77a3-be28-54e40869e9b2.jsonl"
+            )),
+        )
+        .unwrap();
+    }
+    let out = murmur(&["agent", "sessions"], "", home.path());
+    assert!(out.status.success());
+    let rows = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(rows.matches(id).count(), 2);
+    assert!(rows.contains("codex") && rows.contains("claude"));
+    assert!(!rows.contains("private") && !rows.contains("bad") && !rows.contains("11a215"));
+}
+
+#[cfg(unix)]
+#[test]
+fn queue_targets_only_a_known_uuid_and_passes_literal_arguments() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".codex/sessions/2026/11/25");
+    std::fs::create_dir_all(&dir).unwrap();
+    let id = "01a215a1-b6f1-77a3-be28-54e40869e9b2";
+    let fake = home.path().join("codex");
+    std::fs::write(&fake, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/args\"\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let args = home.path().join("args");
+    let send = |target: &str| {
+        Command::new(env!("CARGO_BIN_EXE_murmur"))
+            .env("HOME", home.path())
+            .env_remove("XDG_CONFIG_HOME")
+            .env("PATH", home.path())
+            .args(["agent", "send", target, "hello; $HOME"])
+            .output()
+            .unwrap()
+    };
+    assert!(!send("../bad").status.success());
+    assert!(!send(id).status.success());
+    assert!(!args.exists());
+    std::fs::write(dir.join(format!("rollout-date-{id}.jsonl")), "").unwrap();
+    assert!(send(id).status.success());
+    assert_eq!(
+        std::fs::read_to_string(args).unwrap(),
+        format!("queue\n--thread\n{id}\n--message\nhello; $HOME\n")
+    );
+}
+
+#[test]
+fn offline_all_refuses_external_turns_before_capture_or_launch() {
+    let home = tempfile::tempdir().unwrap();
+    let id = "01a215a1-b6f1-77a3-be28-54e40869e9b2";
+    assert!(
+        murmur(&["privacy", "offline-all"], "", home.path())
+            .status
+            .success()
+    );
+    for args in [&["agent", "send", id, "hi"][..], &["agent", "talk", id][..]] {
+        let out = murmur(args, "", home.path());
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("Offline-all"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_delivery_does_not_echo_the_transcript_or_child_output() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let id = "01a215a1-b6f1-77a3-be28-54e40869e9b2";
+    let dir = home.path().join(".codex/sessions/2026/11/25");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("rollout-date-{id}.jsonl")), "").unwrap();
+    let fake = home.path().join("codex");
+    std::fs::write(&fake, "#!/bin/sh\necho \"$@\" >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_murmur"))
+        .env("HOME", home.path())
+        .env_remove("XDG_CONFIG_HOME")
+        .env("PATH", home.path())
+        .args(["agent", "send", id, "private"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("private"));
+}

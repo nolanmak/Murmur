@@ -3,7 +3,7 @@
 use super::speech::Playback;
 use std::sync::{
     Arc, Condvar, Mutex,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
 
@@ -20,6 +20,7 @@ struct Item {
 struct State {
     /// Bumped by `stop`; items from an older generation are dropped.
     generation: AtomicU64,
+    failed: AtomicBool,
     current: Mutex<Option<Playback>>,
     pending: Mutex<usize>,
     idle: Condvar,
@@ -31,6 +32,22 @@ pub struct Queue {
 }
 
 impl Queue {
+    pub fn system() -> Self {
+        let voice = super::speech::Voicebox::system();
+        Self::new(Box::new(move |text, speed, playback| {
+            voice.speak_with(text, speed, playback).map(|_| ())
+        }))
+    }
+
+    /// Report playback errors without exposing any spoken text.
+    pub fn check_playback(&self) -> Result<(), String> {
+        if self.state.failed.swap(false, Ordering::AcqRel) {
+            Err("Could not play spoken reply".into())
+        } else {
+            Ok(())
+        }
+    }
+
     /// Starts the worker thread that plays queued replies with `speak`.
     pub fn new(speak: Speak) -> Self {
         let (sender, receiver) = mpsc::channel::<Item>();
@@ -41,9 +58,12 @@ impl Queue {
                 if let Some(playback) = worker.start(item.generation) {
                     // Failures, stops and even panics end only this reply;
                     // text is never logged.
-                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         speak(&item.text, item.speed, &playback)
                     }));
+                    if !matches!(result, Ok(Ok(()))) && !playback.stopped() {
+                        worker.failed.store(true, Ordering::Release);
+                    }
                     *worker.current.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 }
                 let mut pending = worker.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -90,6 +110,10 @@ impl Queue {
         {
             playback.stop();
         }
+    }
+
+    pub fn is_idle(&self) -> bool {
+        *self.state.pending.lock().unwrap_or_else(|e| e.into_inner()) == 0
     }
 
     /// Blocks until every queued reply has played or been dropped.

@@ -9,6 +9,7 @@ pub mod mcp;
 pub mod queue;
 pub mod speech;
 pub mod synth;
+pub mod talk;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Agent {

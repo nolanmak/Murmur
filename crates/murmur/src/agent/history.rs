@@ -111,26 +111,14 @@ pub fn parse(bytes: &[u8], agent: Agent, truncated: bool) -> Vec<Message> {
 }
 
 pub fn read(path: &Path, agent: Agent) -> Result<Vec<Message>, String> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // Never follow a symlink swapped in after lookup.
-        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
-    }
-    let mut file = match options.open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(_) => return Err("Cannot read native session history".into()),
+    let Some(mut file) = open_owned(path)? else {
+        return Ok(Vec::new());
     };
-    let meta = file
+    let size = file
         .metadata()
-        .map_err(|_| "Cannot read native session history")?;
-    if !meta.is_file() || !owned(&meta) {
-        return Err("Native session history is not a regular file you own".into());
-    }
-    let size = meta.len();
+        .map_err(|_| "Cannot stat native session history")?
+        .len();
+
     let start = size.saturating_sub(TAIL_BYTES);
     file.seek(SeekFrom::Start(start))
         .map_err(|_| "Cannot read native session history")?;
@@ -154,12 +142,27 @@ fn owned(meta: &std::fs::Metadata) -> bool {
     }
 }
 
-/// A regular file owned by this user; symlinks are refused.
-fn owned_file(path: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return false;
+pub(super) fn open_owned(path: &Path) -> Result<Option<std::fs::File>, String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Never follow a symlink swapped in after lookup.
+        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("Cannot read native session history".into()),
     };
-    meta.file_type().is_file() && owned(&meta)
+    let meta = file
+        .metadata()
+        .map_err(|_| "Cannot read native session history")?;
+    if !meta.is_file() || !owned(&meta) {
+        return Err("Native session history is not a regular file you own".into());
+    }
+    Ok(Some(file))
 }
 
 fn dirs(path: &Path) -> Vec<PathBuf> {
@@ -176,38 +179,72 @@ fn dirs(path: &Path) -> Vec<PathBuf> {
     dirs
 }
 
+fn files(
+    home: &Path,
+    agent: Agent,
+) -> impl Iterator<Item = (String, PathBuf, std::time::SystemTime)> {
+    let (base, sub, depth) = match agent {
+        Agent::Codex => (".codex", "sessions", 3),
+        Agent::Claude => (".claude", "projects", 1),
+    };
+    let mut root = home.to_path_buf();
+    let valid = [base, sub].into_iter().all(|part| {
+        root.push(part);
+        root.symlink_metadata().is_ok_and(|m| m.is_dir())
+    });
+    let mut folders = if valid { vec![root] } else { vec![] };
+    for _ in 0..depth {
+        folders = folders.into_iter().flat_map(|d| dirs(&d)).collect();
+    }
+    folders
+        .into_iter()
+        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
+        .filter_map(move |entry| {
+            let name = entry.file_name();
+            let stem = name.to_str()?.strip_suffix(".jsonl")?;
+            let id = match agent {
+                Agent::Codex => {
+                    let stem = stem.strip_prefix("rollout-")?;
+                    stem.get(..stem.len().checked_sub(36)?)?.strip_suffix('-')?;
+                    &stem[stem.len() - 36..]
+                }
+                Agent::Claude => stem,
+            };
+            if !is_uuid(id) {
+                return None;
+            }
+            let meta = entry.metadata().ok()?;
+            (meta.is_file() && owned(&meta)).then(|| {
+                (
+                    id.to_owned(),
+                    entry.path(),
+                    meta.modified().unwrap_or(std::time::UNIX_EPOCH),
+                )
+            })
+        })
+}
+
 /// Finds a native session file by UUID under `home`.
 pub fn locate(home: &Path, agent: Agent, id: &str) -> Result<Option<PathBuf>, String> {
     if !is_uuid(id) {
         return Err("Provide the native agent and session UUID".into());
     }
-    match agent {
-        Agent::Codex => {
-            let suffix = format!("-{id}.jsonl");
-            for year in dirs(&home.join(".codex/sessions")) {
-                for month in dirs(&year) {
-                    for day in dirs(&month) {
-                        let Ok(entries) = std::fs::read_dir(&day) else {
-                            continue;
-                        };
-                        for entry in entries.filter_map(Result::ok) {
-                            let name = entry.file_name();
-                            let name = name.to_string_lossy();
-                            if name.starts_with("rollout-")
-                                && name.ends_with(&suffix)
-                                && owned_file(&entry.path())
-                            {
-                                return Ok(Some(entry.path()));
-                            }
-                        }
-                    }
-                }
-            }
-            Ok(None)
-        }
-        Agent::Claude => Ok(dirs(&home.join(".claude/projects"))
-            .into_iter()
-            .map(|project| project.join(format!("{id}.jsonl")))
-            .find(|path| owned_file(path))),
+    Ok(files(home, agent)
+        .find(|(key, _, _)| key == id)
+        .map(|(_, path, _)| path))
+}
+
+/// Only filesystem metadata is exposed, never prompts or working directories.
+pub fn dashboard(home: &Path) -> String {
+    let mut rows = [Agent::Codex, Agent::Claude]
+        .into_iter()
+        .flat_map(|agent| files(home, agent).map(move |(id, _, time)| (time, agent.name(), id)))
+        .collect::<Vec<_>>();
+    rows.sort_unstable_by(|a, b| b.cmp(a));
+    let mut out = String::from("AGENT   SESSION UUID                          LAST MODIFIED\n");
+    for (time, name, id) in rows.into_iter().take(40) {
+        let mins = time.elapsed().unwrap_or_default().as_secs() / 60;
+        out.push_str(&format!("{name:7} {id}  {mins}m ago\n"));
     }
+    out
 }
