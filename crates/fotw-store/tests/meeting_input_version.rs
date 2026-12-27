@@ -28,6 +28,7 @@ fn summary(body: &str) -> NewSummary {
         input_tokens: None,
         output_tokens: None,
         cost_micros: None,
+        sources: None,
         template_id: None,
         origin_device_id: "fixture".into(),
     }

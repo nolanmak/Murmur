@@ -254,10 +254,11 @@ const ADMONITIONS = new Map([
   ["[!NOTE]", { className: "callout callout-note", label: "Note" }],
 ]);
 
-function renderMarkdown(md, into, headingBase = 3) {
+// `onLine(node, line)` gets each list item and paragraph with its line index.
+function renderMarkdown(md, into, headingBase = 3, onLine = null) {
   let list = null;
   let quote = null;
-  for (const raw of String(md).split("\n")) {
+  for (const [index, raw] of String(md).split("\n").entries()) {
     const line = raw.trimEnd();
     const bullet = /^\s*[-*+]\s+(.*)$/.exec(line);
     if (bullet) {
@@ -266,7 +267,8 @@ function renderMarkdown(md, into, headingBase = 3) {
         list = document.createElement("ul");
         into.appendChild(list);
       }
-      list.appendChild(text("li", bullet[1]));
+      const item = list.appendChild(text("li", bullet[1]));
+      if (onLine) onLine(item, index);
       continue;
     }
     list = null;
@@ -307,9 +309,54 @@ function renderMarkdown(md, into, headingBase = 3) {
       const level = Math.min(6, heading[1].length + headingBase);
       into.appendChild(text("h" + level, heading[2]));
     } else {
-      into.appendChild(text("p", line));
+      const paragraph = into.appendChild(text("p", line));
+      if (onLine) onLine(paragraph, index);
     }
   }
+}
+
+// The transcript lines behind one summary line, as a run per neighbouring
+// group: five consecutive lines are one passage to a reader.
+function sourceRuns(cited, segments) {
+  const wanted = new Set(cited), runs = [];
+  let open = false;
+  for (const segment of orderedSegments(segments)) {
+    const hit = wanted.has(segment.idx);
+    if (hit && !open) runs.push(segment);
+    open = hit;
+  }
+  return runs;
+}
+
+// Brings one line of the open meeting's transcript into view, by segment index.
+let revealSegment = () => {};
+
+// Mark what each summary line rests on. An uncited claim stays: it can be a
+// fair observation no single line supports, so it is marked for the reader to
+// judge and not called wrong.
+function summarySourceMarker(detail) {
+  const sources = new Map((detail.summary_sources || []).map(source => [source.line, source]));
+  const origin = speechOrigin(detail.segments) ?? 0;
+  return (node, line) => {
+    const source = sources.get(line);
+    if (!source) return;
+    const runs = sourceRuns(source.segments, detail.segments);
+    if (runs.length === 0) {
+      node.className = "ungrounded";
+      node.appendChild(text("span", source.missing
+        ? " Its source is no longer in this transcript"
+        : " No transcript source", "source-note"));
+      return;
+    }
+    for (const segment of runs) {
+      const at = hms(segment.start_ms - origin);
+      const button = text("button", at, "source");
+      button.type = "button";
+      button.setAttribute("aria-label", "Show source at " + at + " in the transcript");
+      button.addEventListener("click", () => revealSegment(segment.idx));
+      node.appendChild(button);
+    }
+  };
 }
 
 function renderList(meetings) {
@@ -522,7 +569,7 @@ function renderDetail(detail) {
     if (cost) summary.appendChild(text("p", cost, "meta"));
     const body = document.createElement("div");
     body.className = "summary-body";
-    renderMarkdown(detail.summary_md, body);
+    renderMarkdown(detail.summary_md, body, 3, summarySourceMarker(detail));
     summary.appendChild(body);
     el.detail.appendChild(summary);
   } else {
@@ -560,7 +607,7 @@ function renderDetail(detail) {
   transcript.appendChild(text("p", "Time since first speech", "meta"));
   const body = document.createElement("div");
   body.id = "segments";
-  mountSavedTranscript(transcript, body, detail.segments, detail.meeting.started_at_ms, new Map(), savedProviderSwitches(detail.speech_provenance));
+  revealSegment = mountSavedTranscript(transcript, body, detail.segments, detail.meeting.started_at_ms, new Map(), savedProviderSwitches(detail.speech_provenance));
   transcript.appendChild(body);
   el.detail.appendChild(transcript);
   paintLiveNavigation();
@@ -684,7 +731,7 @@ async function mountCaptureReview(detail, parent) {
     const transcript = body.parentElement;
     const pages = transcript.querySelector(".transcript-pages");
     if (pages) pages.remove();
-    mountSavedTranscript(transcript, body, detail.segments, detail.meeting.started_at_ms, labels, savedProviderSwitches(detail.speech_provenance));
+    revealSegment = mountSavedTranscript(transcript, body, detail.segments, detail.meeting.started_at_ms, labels, savedProviderSwitches(detail.speech_provenance));
   }
 }
 
@@ -919,6 +966,19 @@ function mountSavedTranscript(section, body, segments, captureStart, labels, swi
     section.appendChild(controls);
   }
   paint();
+  let shown = null;
+  return idx => {
+    const at = ordered.findIndex(entry => !entry.key && entry.idx === idx);
+    if (at < 0) return;
+    page = Math.floor(at / pageSize);
+    paint();
+    if (shown) shown.className = shown.className.replace(" source-shown", "");
+    shown = body.children[at - page * pageSize];
+    shown.className += " source-shown";
+    shown.setAttribute("tabindex", "-1");
+    shown.scrollIntoView({block: "center"});
+    shown.focus();
+  };
 }
 
 // ------------------------------------------------------------------ data

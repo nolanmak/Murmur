@@ -22,6 +22,7 @@
 //! "accuracy" in a UI three layers up.
 
 use crate::adapter::AnnotatedBlock;
+use crate::document::TranscriptDocument;
 
 /// Below this, the banner shows (spec 8.6).
 pub const LOW_GROUNDING_THRESHOLD: f64 = 0.7;
@@ -227,9 +228,165 @@ fn split_sentences(text: &str) -> Vec<&str> {
     sentences
 }
 
+/// One line of a generated document and the transcript segments behind it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineSource {
+    /// Index into the document's lines, split on `\n`.
+    pub line: usize,
+    /// `TranscriptSegment::id`s, in transcript order. Empty for a substantive
+    /// line nothing was cited for.
+    pub segment_ids: Vec<String>,
+}
+
+/// What the reader can check: every cited line with its segments, and every
+/// line holding a substantive claim that cites nothing.
+///
+/// Per line because that is what a reader sees as one statement. The API
+/// returns a sentence as several blocks, the cited span between uncited
+/// connecting words, so a block's text on its own is not something to mark.
+/// A citation of a segment the document does not have is dropped, which can
+/// leave a line uncited; it is never shown as a source.
+#[must_use]
+pub fn line_sources(
+    blocks: &[AnnotatedBlock],
+    document: &TranscriptDocument,
+    config: &CoverageConfig,
+) -> Vec<LineSource> {
+    let mut lines: Vec<(String, std::collections::BTreeSet<usize>)> = vec![Default::default()];
+    for block in blocks {
+        let cited = || {
+            block
+                .citations
+                .iter()
+                .flat_map(crate::adapter::Citation::segment_indices)
+                .filter(|index| document.segment(*index).is_some())
+        };
+        for (n, part) in block.text.split('\n').enumerate() {
+            if n > 0 {
+                lines.push(Default::default());
+            }
+            let (text, sources) = lines.last_mut().expect("starts with a line");
+            text.push_str(part);
+            if !part.trim().is_empty() {
+                sources.extend(cited());
+            }
+        }
+    }
+    lines
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (text, sources))| {
+            claim_text(text, config).is_some_and(|content| {
+                !sources.is_empty()
+                    || split_sentences(content)
+                        .iter()
+                        .any(|s| s.split_whitespace().count() > config.min_words)
+            })
+        })
+        .map(|(line, (_, sources))| LineSource {
+            line,
+            segment_ids: sources
+                .into_iter()
+                .filter_map(|index| Some(document.segment(index)?.segment_id.clone()))
+                .collect(),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn spoken(ids: &[&str]) -> TranscriptDocument {
+        let segments: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(n, id)| {
+                let mut s = fotw_stt::TranscriptSegment::new(
+                    "session",
+                    fotw_stt::Source::System,
+                    "fixture",
+                    "fixture",
+                );
+                s.id = (*id).into();
+                s.text = format!("line {n}");
+                s.start_ms = n as u64 * 1_000;
+                s.end_ms = s.start_ms + 900;
+                s.is_final = true;
+                s
+            })
+            .collect();
+        TranscriptDocument::from_segments(&segments)
+    }
+
+    fn cites(text: &str, ranges: &[(usize, usize)]) -> AnnotatedBlock {
+        AnnotatedBlock {
+            text: text.into(),
+            citations: ranges
+                .iter()
+                .map(|(from, to)| crate::adapter::Citation {
+                    start_block_index: *from,
+                    end_block_index: *to,
+                    cited_text: String::new(),
+                    document_index: 0,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_line_gets_the_segments_of_every_cited_span_in_it() {
+        let document = spoken(&["a", "b", "c", "d"]);
+        let blocks = [
+            cites("## Decisions\n- The team ", &[]),
+            cites("will ship on Friday", &[(2, 3)]),
+            cites(" and ", &[]),
+            cites("tell support", &[(0, 2), (2, 3)]),
+            cites(".\n- Short aside.\n", &[]),
+            cites(
+                "This is the third week in a row that the very same blocker has come up again.",
+                &[],
+            ),
+        ];
+        let source = |line, ids: &[&str]| LineSource {
+            line,
+            segment_ids: ids.iter().map(|id| (*id).to_string()).collect(),
+        };
+        assert_eq!(
+            line_sources(&blocks, &document, &CoverageConfig::default()),
+            [source(1, &["a", "b", "c"]), source(3, &[])],
+            "a heading and a short aside make no claim"
+        );
+    }
+
+    #[test]
+    fn a_citation_of_a_segment_that_does_not_exist_is_not_a_source() {
+        let document = spoken(&["a"]);
+        let long =
+            "The budget was approved by everyone on the call without any further changes at all.";
+        assert_eq!(
+            line_sources(
+                &[cites(long, &[(7, 9)])],
+                &document,
+                &CoverageConfig::default()
+            ),
+            [LineSource {
+                line: 0,
+                segment_ids: vec![]
+            }]
+        );
+        assert_eq!(
+            line_sources(
+                &[cites(long, &[(0, 9)])],
+                &document,
+                &CoverageConfig::default()
+            ),
+            [LineSource {
+                line: 0,
+                segment_ids: vec!["a".into()]
+            }]
+        );
+    }
     use crate::adapter::Citation;
 
     fn citation(block: usize) -> Citation {

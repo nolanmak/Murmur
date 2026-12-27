@@ -222,6 +222,7 @@ async fn main() -> Result<(), String> {
                     input_tokens: None,
                     output_tokens: None,
                     cost_micros: None,
+                    sources: None,
                 },
             )
             .map_err(|e| e.to_string())?;

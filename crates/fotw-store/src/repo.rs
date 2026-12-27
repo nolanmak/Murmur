@@ -816,6 +816,10 @@ impl MeetingRepo<'_> {
             } else {
                 correct(&current.body_md)
             };
+            // Sources are by line, so they hold while the lines do.
+            let sources = current
+                .sources
+                .filter(|_| body_md.matches('\n').count() == current.body_md.matches('\n').count());
             if body_md != current.body_md {
                 append_summary(
                     &tx,
@@ -833,6 +837,7 @@ impl MeetingRepo<'_> {
                         input_tokens: None,
                         output_tokens: None,
                         cost_micros: None,
+                        sources,
                     },
                 )?;
             }
@@ -935,8 +940,8 @@ fn append_summary(conn: &Transaction<'_>, meeting_id: &str, s: NewSummary) -> Re
                  id, meeting_id, version, template_id, transcript_id,
                  provider, model, prompt_hash, body_md, coverage,
                  input_tokens, output_tokens, cost_micros,
-                 is_current, created_at, origin_device_id, map_reduced
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14, ?15, ?16)",
+                 is_current, created_at, origin_device_id, map_reduced, sources
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14, ?15, ?16, ?17)",
         params![
             id,
             meeting_id,
@@ -954,6 +959,10 @@ fn append_summary(conn: &Transaction<'_>, meeting_id: &str, s: NewSummary) -> Re
             now,
             s.origin_device_id,
             s.map_reduced,
+            s.sources
+                .map(|sources| serde_json::to_string(&sources))
+                .transpose()
+                .map_err(|e| StoreError::InvalidArgument(e.to_string()))?,
         ],
     )?;
 

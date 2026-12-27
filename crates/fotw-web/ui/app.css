@@ -314,6 +314,35 @@ button, summary { min-height: 36px; }
   margin-bottom: 0;
 }
 
+/* What a summary line rests on: a time that opens the transcript there, or a
+   dashed edge where nothing was cited. The words say it too, since a border
+   alone reaches nobody who cannot see it. */
+.summary-body .source {
+  min-height: 24px;
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+.summary-body .source:hover { color: var(--fg); }
+.summary-body .ungrounded {
+  padding-left: 10px;
+  border-left: 2px dashed var(--muted);
+}
+.summary-body .source-note {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.segment.source-shown {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-radius: 6px;
+}
+
 .summary-body h4,
 .note-body h4 {
   margin: 16px 0 6px;
