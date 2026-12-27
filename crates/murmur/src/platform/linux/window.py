@@ -44,6 +44,16 @@ style.load_from_data(b"""
 status.get_style_context().add_provider(style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
 
+microphones = Gtk.ComboBoxText()
+microphones.get_accessible().set_name("Microphone")
+microphones.set_tooltip_text("Microphone")
+# A device's own name can be long. The list shows it whole; the window does not grow.
+for cell in microphones.get_cells():
+    cell.set_property("ellipsize", Pango.EllipsizeMode.END)
+layout.pack_start(microphones, False, False, 0)
+offered = []
+
+
 def text_area(label):
     text = Gtk.TextView(editable=False, cursor_visible=False)
     text.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
@@ -85,6 +95,33 @@ stop = button("Stop", lambda *_: send("stop"))
 cancel = button("Cancel", lambda *_: send("cancel"))
 
 
+def microphone_chosen(box):
+    if (name := box.get_active_id()) is not None:
+        send(f"input {name.removeprefix('=')}")
+
+
+chosen_handler = microphones.connect("changed", microphone_chosen)
+# The list opens at once with what was known, and is replaced if that changed.
+microphones.connect("notify::popup-shown",
+                    lambda box, _: box.get_property("popup-shown") and send("inputs"))
+
+
+def render_microphones(inputs, chosen, sensitive):
+    global offered
+    choices = [("", "System default")] + [(item["name"], item["label"]) for item in inputs]
+    if chosen and chosen not in dict(choices):
+        choices.append((chosen, "Not connected"))
+    with microphones.handler_block(chosen_handler):
+        if choices != offered:
+            offered = choices
+            microphones.remove_all()
+            for name, label in choices:
+                # GTK reads an empty id as no id.
+                microphones.append(f"={name}", label)
+        microphones.set_active_id(f"={chosen}")
+    microphones.set_sensitive(sensitive)
+
+
 clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
 
 
@@ -97,6 +134,10 @@ def copy_transcript(*_):
 
 
 copy = button("Copy transcript", copy_transcript)
+# On a row of its own, so the controls stay where they are when it appears.
+restore = Gtk.Button(label="Restore clipboard")
+restore.connect("clicked", lambda *_: send("restore"))
+layout.pack_end(restore, False, False, 0)
 
 
 def key_pressed(_, event):
@@ -113,10 +154,13 @@ def render(view):
     status.set_text(view["status"])
     detail.set_text(view["detail"])
     detail_box.set_visible(bool(view["detail"]))
+    render_microphones(view["inputs"], view["input"], view["choose"])
     transcript.set_text(view["transcript"])
     review_box.set_visible(bool(view["transcript"]))
     for widget, field in ((start, "start"), (stop, "stop"), (cancel, "cancel"), (copy, "copy")):
         widget.set_sensitive(view[field])
+    # Offered only after a paste replaced what the user had copied.
+    restore.set_visible(view["restore"])
 
 
 def session_bus():
@@ -234,6 +278,7 @@ def run():
     window.show_all()
     detail_box.hide()
     review_box.hide()
+    restore.hide()
     GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, read_views)
     clipboard_ready = clipboard is not None and display.supports_selection_notification()
     indicator_ready = status.get_mapped() and status.get_window() is not None

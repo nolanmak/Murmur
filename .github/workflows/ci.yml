@@ -232,6 +232,47 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_x11_insertion.py'
           python3 -m unittest discover -s scripts -p 'test_local_whisper.py'
           python3 -m unittest discover -s scripts -p 'test_wayland_adapter.py'
+      # The real window in a real X11 session. Its microphone and engine are
+      # synthetic; no audio device, key or provider is involved.
+      - name: Install a disposable X11 desktop
+        if: runner.os == 'Linux'
+        run: >
+          sudo apt-get install -y --no-install-recommends xvfb xauth openbox
+          xdotool dbus-x11 at-spi2-core python3-gi gir1.2-gtk-3.0
+          gir1.2-atspi-2.0 python3-xlib desktop-file-utils adwaita-icon-theme fonts-dejavu-core
+      - name: Test dictation's window in an X11 session
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          cargo build --locked -p murmur --bin murmur
+          python3 -m unittest discover -s crates/murmur/tests -p 'test_linux_install.py'
+          # Drive the installed copy, as a user would have it.
+          sh crates/murmur/packaging/linux-install.sh install \
+            --binary target/debug/murmur --prefix "$RUNNER_TEMP/murmur"
+          export MURMUR_BIN="$RUNNER_TEMP/murmur/bin/murmur" XDG_SESSION_TYPE=x11
+          export MURMUR_SCREENSHOTS="$RUNNER_TEMP/linux-window"
+          mkdir -p "$MURMUR_SCREENSHOTS"
+          for run in "1 linux_indicator_layout" "2 linux_indicator_layout" \
+                     "1 linux_x11_shortcut" "1 linux_desktop_session"; do
+            read -r scale test <<< "$run"
+            # /usr/bin/python3 is the one the distribution's bindings are for.
+            GDK_SCALE="$scale" dbus-run-session -- \
+              xvfb-run -a -s "-screen 0 1600x1200x24" bash -c '
+                openbox > /dev/null 2>&1 &
+                sleep 1
+                exec /usr/bin/python3 "$1"
+              ' bash "crates/murmur/tests/$test.py"
+          done
+          # Every state at both scales, or the check did not run.
+          test "$(find "$MURMUR_SCREENSHOTS" -name '*.png' | wc -l)" -eq 26
+      - name: Keep the window screenshots
+        if: runner.os == 'Linux' && !cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-window
+          path: ${{ runner.temp }}/linux-window
+          retention-days: 14
       - name: Test dictation's native vocabulary dialogs and cleanup menu
         if: runner.os == 'macOS'
         run: |

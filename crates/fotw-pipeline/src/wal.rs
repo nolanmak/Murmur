@@ -1066,7 +1066,10 @@ pub(crate) fn verify_encoded_track(
 /// half of this file's life cycle and has to read and rewrite the same
 /// document; duplicating the reader there would be two definitions of what a
 /// session directory is.
-pub(crate) fn read_manifest(dir: &Path) -> std::io::Result<Manifest> {
+///
+/// Public for callers that need a session's identity and clock without the
+/// cost, or the blocking, of [`SessionState::read`]'s whole speech log.
+pub fn read_manifest(dir: &Path) -> std::io::Result<Manifest> {
     let mut s = String::new();
     File::open(dir.join("manifest.json"))?.read_to_string(&mut s)?;
     serde_json::from_str(&s).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))

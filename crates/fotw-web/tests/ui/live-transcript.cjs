@@ -17,7 +17,7 @@ function harness(notes) {
     addEventListener(k,f){this.listeners[k]=f;} setAttribute(k,v){this[k]=v;}
   }
   const root=new Element('body');
-  const nodes=new Map(['list','search','detail','status','record','record-objection','live','elapsed','consent','consent-label','recording','recording-limit','experimental-processing','return-live','capture-health','speech-health'].map(id=>{let n=root.appendChild(new Element('div'));n.id=id;return [id,n];}));
+  const nodes=new Map(['list','search','detail','status','record','record-objection','live','elapsed','consent','consent-label','recording','recording-limit','recording-failure','experimental-processing','return-live','capture-health','speech-health'].map(id=>{let n=root.appendChild(new Element('div'));n.id=id;return [id,n];}));
   const all=(n=root)=>[n,...n.children.flatMap(all)];
   const document={createElement:t=>new Element(t),getElementById:id=>all().find(n=>n.id===id)||null};
   const windowEvents = new Map();
@@ -83,9 +83,12 @@ test('late saved-meeting responses cannot replace a newer selection or the live 
 });
 test('only the matching persisted capture can replace its live view, including a late status poll',()=>{
  const h=harness();start(h);const opened=[];h.ctx.openMeeting=id=>opened.push(id);h.ctx.refreshLibrary=()=>{};
+ h.ctx.renderRecording({state:'finishing',session_id:'B',elapsed_ms:5000});
  h.ctx.handleStreamFrame({kind:'meeting_ready',reason:'persisted',session_id:'A',meeting_id:'saved-A'});
  h.ctx.renderRecording({state:'idle'});assert.deepEqual(opened,[]);
+ assert.doesNotMatch(h.nodes.get('status').textContent,/^Saved/);
  h.ctx.handleStreamFrame({kind:'meeting_ready',reason:'persisted',session_id:'B',meeting_id:'saved-B'});assert.deepEqual(opened,['saved-B']);
+ assert.match(h.nodes.get('status').textContent,/^Saved/);
  h.old();h.ctx.handleStreamFrame({kind:'meeting_ready',reason:'persisted',session_id:'B',meeting_id:'saved-B'});assert.equal(opened.length,1);
 });
 test('snapshot merges newer socket finals, retains full origin, and ignores responses from old sessions',async()=>{
@@ -797,4 +800,30 @@ test('a background library load leaves an active search alone', async () => {
   h.ctx.api = async () => { requests++; return { meetings: [] }; };
   await h.ctx.loadMeetings();
   assert.equal(requests, 0);
+});
+
+test('a lost meeting stays visible across idle polls and reload until the next recording',()=>{
+ const failure={state:'idle',last_failure:'The last meeting was not saved. Check the disk.'};
+ const h=harness();h.ctx.refreshLibrary=()=>{};start(h);
+ h.ctx.renderRecording({state:'finishing',session_id:'B',elapsed_ms:5000});
+ h.ctx.renderRecording(failure);
+ assert.doesNotMatch(h.nodes.get('status').textContent,/^Saved/);
+ for(const page of [h,harness()]){
+   page.ctx.renderRecording(failure);
+   const alert=page.nodes.get('recording-failure');
+   assert.equal(alert.hidden,false);
+   assert.equal(alert.textContent,failure.last_failure);
+   assert.equal(page.nodes.get('recording').hidden,true);
+   start(page,'C');
+   assert.equal(alert.hidden,true);
+   assert.equal(alert.textContent,'');
+ }
+});
+
+test('a poll that skips finishing clears the recording notice on failure',()=>{
+ const h=harness();h.ctx.refreshLibrary=()=>{};start(h);
+ h.ctx.say('Recording.');
+ h.ctx.renderRecording({state:'idle',last_failure:'The last meeting was not saved.'});
+ assert.equal(h.nodes.get('status').textContent,'');
+ assert.equal(h.nodes.get('recording-failure').hidden,false);
 });

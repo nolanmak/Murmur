@@ -16,7 +16,7 @@ remain open.
 | Session bus | Reports missing, failed or ready independently | Reports missing, failed or ready independently | Desktop probes skipped |
 | Manual dictation audio | Requires successful PulseAudio input preflight | Same | Unavailable through desktop entry point |
 | Global shortcut | Hold Control on XI2 2.1+ | Optional portal-managed chord. Native acceptance open. | Unsupported |
-| Automatic insertion | Unsupported | Unsupported | Unsupported |
+| Automatic insertion | Hold Control in a text field. Needs python-xlib, XTEST, XFIXES, AT-SPI and an EWMH window manager; otherwise the transcript is reviewed | Unsupported | Unsupported |
 | Clipboard copy | Requires GTK clipboard and selection notification support | Same | Unsupported |
 
 GTK initializes the display and reports the backend it actually opened.
@@ -33,11 +33,20 @@ after an explicit click. Denial and revocation return the user to manual
 controls. The target matrix and recovery checks are in the
 [Wayland acceptance notes](wayland.md).
 
+The window lists the audio server's microphones and never its monitors, which
+carry what the speakers are playing. **System default** follows Sound Settings.
+A chosen microphone that is not connected is an error; Murmur does not record a
+different one. Opening the list asks the audio server again, which also clears a
+failed startup check. The choice is kept in `microphone.json` beside
+`speech.json`.
+
 The audio preflight verifies that the recorder is executable and that the
-audio server recognizes a default input other than a monitor. Recording access
+audio server recognizes the microphone. Recording access
 is checked when the capture worker opens the stream. Each audio-server query
-has a one-second deadline. Reopen the app after fixing a failed startup audio
-probe. GTK clipboard readiness is an adapter preflight. Native acceptance
+has a one-second deadline. While recording, Murmur follows `pactl subscribe`.
+The dictation ends with an error if its microphone goes away, because the server
+may move the recording to another one, or if it follows the default and the
+default changes. GTK clipboard readiness is an adapter preflight. Native acceptance
 includes copying into a destination window. Available transcripts stay visible
 when the clipboard capability fails.
 
@@ -47,13 +56,16 @@ Murmur uses distribution-supplied components. Its Linux desktop code embeds
 the Python frontend and starts the interpreter and PulseAudio utilities as
 separate processes. On the target distribution the runtime packages include
 `python3`, `python3-gi`, `gir1.2-gtk-3.0`, `pulseaudio-utils` and
-`pipewire-pulse`.
+`pipewire-pulse`. Automatic insertion on X11 also needs `python3-xlib`,
+`gir1.2-atspi-2.0` and `at-spi2-core`.
 
 | Component | Role | Upstream licensing |
 | --- | --- | --- |
 | CPython 3 | Frontend interpreter | Python Software Foundation License |
 | PyGObject | Python bindings for GTK and GIO | LGPL-2.1-or-later |
 | GTK 3 and GLib/GIO | Display, indicator, clipboard and session bus client | LGPL-2.1-or-later |
+| python-xlib | X11 focus, clipboard and paste shortcut for insertion | LGPL-2.1-or-later |
+| AT-SPI 2 (`at-spi2-core`) | Identifies the focused field and password fields | LGPL-2.1-or-later |
 | PulseAudio utilities (`pactl`, `parec`) | Query input and record audio | LGPL-2.1-or-later |
 | PipeWire (with `pipewire-pulse`) | Target audio server | MIT for the PipeWire core |
 
@@ -64,7 +76,7 @@ separate processes. On the target distribution the runtime packages include
 | Target inventory | Target above | Record distro/version, architecture, desktop/version, session backend, audio service and whether a microphone is available |
 | Display and bus detection | [Capability tables](../../crates/murmur/src/platform/linux/capabilities.rs) and `startup_handshake_gates_audio_and_reports_partial_support` in [Linux desktop tests](../../crates/murmur/src/platform/linux.rs) | Open X11 and Wayland sessions. Exercise absent and invalid displays, and absent and disconnected buses |
 | Independent capabilities | Capability tables, `indicator_failure_leaves_manual_controls_available`, and `unavailable_controls_do_not_prevent_window_feedback` | Check audio preflight and stream startup, copy into a destination and verify window status |
-| Startup and dictation lifecycle | `headless_frontend_is_reaped_even_if_it_waits_for_input` verifies failed startup cleanup. `frontend_that_disconnects_without_exiting_is_reaped` exercises shutdown of an unresponsive frontend. `manual_stop_review_and_copy_then_cancel_late_completion` uses the shared [dictation controller](../../crates/murmur/src/core.rs) and exercises cancellation | Verify bounded headless exit, plus repeated manual start, stop, cancel and close with fixture input |
+| Startup and dictation lifecycle | `headless_frontend_is_reaped_even_if_it_waits_for_input` verifies failed startup cleanup. `frontend_that_disconnects_without_exiting_is_reaped` exercises shutdown of an unresponsive frontend. `manual_stop_review_and_copy_then_cancel_late_completion` uses the shared [dictation controller](../../crates/murmur/src/core.rs) and exercises cancellation | The same sequence on a real desktop. CI repeats it under Xvfb with the [desktop session test](../../crates/murmur/tests/linux_desktop_session.py) |
 | Native dependencies and macOS contracts | Dependency table above, [hotkey contract](../../crates/murmur/tests/hotkey.rs), [completion contract](../../crates/murmur/tests/completion.rs) and [macOS clipboard test](../../crates/murmur/tests/macos_clipboard.rs) | Run macOS native checks and [GTK indicator layout checks](../../crates/murmur/tests/linux_indicator_layout.py) at both scales |
 
 Before implementation, `rustc --edition 2024 --test src/platform/linux/capabilities.rs -o /tmp/murmur-capability-tests`
@@ -102,13 +114,15 @@ observer's scope.
 
 The frontend checks focus and the server keymap on each poll. A focus change,
 a discrepancy with the event stream, or a polling gap discards the shortcut
-attempt and requires a fresh Control press after both keys are up. The Rust
+attempt and requires a fresh Control press after both keys are up. A keyboard
+mapping notice discards it only if the Control or Escape keys moved: the X
+server also sends one whenever typing switches between two keyboards. The Rust
 controller disables the shortcut for the current run if the frontend stops
 reporting keyboard state for 500 ms. Reopen Murmur to retry registration.
 
 | Shortcut criterion | Regression coverage | Native status |
 | --- | --- | --- |
-| Hold threshold, left/right Control, overlap, repeat and one stop | [Fake-clock sequences](../../crates/murmur/tests/x11_shortcut.rs) and [XI2 smoke test](../../crates/murmur/tests/linux_x11_shortcut.py) | Open |
+| Hold threshold, left/right Control, overlap, repeat and one stop | [Fake-clock sequences](../../crates/murmur/tests/x11_shortcut.rs), and the [XI2 smoke test](../../crates/murmur/tests/linux_x11_shortcut.py) and [desktop session test](../../crates/murmur/tests/linux_desktop_session.py) that CI runs under Xvfb | Open |
 | Quick taps and chords pass through. Escape discards the result | Fake-clock sequences and XI2 smoke test | Terminal, editor and browser checks open |
 | Focus/session loss, missing release and shutdown | Fake-clock sequences, XI2 focus case and [desktop lifecycle tests](../../crates/murmur/src/platform/linux.rs) | Open |
 | Registration failure remains visible and manual capture remains available | Desktop capability and lifecycle tests | Open |

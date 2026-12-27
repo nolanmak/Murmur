@@ -12,7 +12,7 @@ use fotw_pipeline::{
 };
 use fotw_stt::Source;
 use std::{
-    io,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -223,6 +223,77 @@ fn boundaries(dir: &Path, proof: &CaptureSnapshot) -> io::Result<Vec<Boundary>> 
     Ok(out)
 }
 
+/// Whether everything retained in one leg's PCM file is padding the pump wrote
+/// for time that leg never captured.
+///
+/// A gap is marked before its padding is written, so padding always has a
+/// marker, including in recordings from before this check existed. Audio a
+/// device delivered is told apart by any one of: a nonzero sample, more
+/// samples than the leg's gaps account for, or a gap whose silence the device
+/// delivered itself. An empty or missing file holds no recording either way.
+///
+/// `label` is the leg's name in its gap reasons, `system` or `mic`.
+fn is_gap_padding(
+    dir: &Path,
+    manifest: &fotw_pipeline::wal::Manifest,
+    label: &str,
+    format: fotw_pipeline::wal::TrackFormat,
+) -> io::Result<bool> {
+    let mut file = match std::fs::File::open(dir.join(format!("{label}.pcm"))) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(e),
+    };
+    let prefix = format!("{label}: ");
+    let mut padded_ms: u64 = 0;
+    for gap in &manifest.gaps {
+        let Some(reason) = gap.reason.strip_prefix(&prefix) else {
+            continue;
+        };
+        if reason == fotw_audio::supervisor::GapReason::TapStalledSilent.as_str() {
+            return Ok(false);
+        }
+        // The marker's endpoints are each rounded down to a millisecond.
+        padded_ms = padded_ms.saturating_add(gap.duration_ms() + 1);
+    }
+    let padded_bytes =
+        u128::from(padded_ms) * u128::from(format.sample_rate_hz) * u128::from(format.channels) * 2
+            / 1000;
+    // Nearly every real recording ends here, without its audio being read.
+    if u128::from(file.metadata()?.len()) > padded_bytes {
+        return Ok(false);
+    }
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        match file.read(&mut buffer)? {
+            0 => return Ok(true),
+            n if buffer[..n].iter().any(|byte| *byte != 0) => return Ok(false),
+            _ => {}
+        }
+    }
+}
+
+/// Whether no device delivered any audio to this capture: what it retains is
+/// silence the pump wrote for outages it recorded.
+fn only_gap_padding(dir: &Path, proof: &CaptureSnapshot) -> io::Result<bool> {
+    let manifest = fotw_pipeline::wal::read_manifest(dir)?;
+    // Encoded tracks were verified against real frame counts, not kept as PCM.
+    if manifest.encoded.is_some() {
+        return Ok(false);
+    }
+    for (label, format) in [
+        ("system", Some(proof.checkpoint.system_format)),
+        ("mic", proof.checkpoint.mic_format),
+    ] {
+        if let Some(format) = format
+            && !is_gap_padding(dir, &manifest, label, format)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Freeze existing canonical input under all leases before projecting a stopped WAL.
 /// Reconcile eligible mapped suffixes before admission. This never stamps a
 /// clean manifest or guesses a capture end.
@@ -234,7 +305,9 @@ pub(crate) fn prepare(dir: &Path, stop: &AtomicBool) -> io::Result<Option<Stoppe
         || proof.checkpoint.mic_bytes != 0
         || proof.system_tail_bytes != 0
         || proof.mic_tail_bytes != 0;
-    let has_recording = (has_raw && !present(&empty_marker)?)
+    // The marker is written by the live finisher, so a crash before it leaves
+    // only the padding itself as evidence.
+    let has_recording = (has_raw && !present(&empty_marker)? && !only_gap_padding(dir, &proof)?)
         || std::fs::metadata(dir.join("stt.jsonl")).is_ok_and(|m| m.len() > 0);
     crate::raw_replay::repair(dir, &proof, stop)?;
     let clock = proof.frozen_capture_clock();

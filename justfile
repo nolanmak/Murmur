@@ -53,6 +53,7 @@ test:
     python3 -m unittest discover -s tools/summary-eval/tests
     python3 crates/murmur/scripts/check-repo.py
     cd crates/murmur && python3 -m unittest discover -s tests -p 'test_x11_insertion.py'
+    cd crates/murmur && python3 -m unittest discover -s tests -p 'test_linux_install.py'
     cd crates/murmur && python3 -m unittest discover -s scripts -p 'test_local_whisper.py'
     cd crates/murmur && python3 -m unittest discover -s scripts -p 'test_wayland_adapter.py'
     CARGO_BUILD_JOBS={{jobs}} cargo test --locked -p murmur --example local_transcribe
@@ -60,6 +61,18 @@ test:
     if [[ "$(uname -s)" == Darwin ]]; then env -u FOTW_FLUIDAUDIO_SOURCE swift run --package-path tools/speech-eval/parakeet -j {{jobs}} parakeet-protocol-check; fi
     if [[ "$(uname -s)" == Darwin ]]; then just speechd-check; fi
     if [[ "$(uname -s)" == Darwin ]]; then just packaging-check; fi
+
+# Options: --prefix DIR, --autostart. See crates/murmur/README.md.
+# Build dictation for Linux and install it for this user.
+linux-install *args:
+    [[ "$(uname -s)" == Linux ]] || { echo "error: linux-install is for Linux" >&2; exit 1; }
+    CARGO_BUILD_JOBS={{jobs}} cargo build --release --locked -p murmur --bin murmur
+    sh crates/murmur/packaging/linux-install.sh install --binary target/release/murmur {{args}}
+
+# Options: --prefix DIR, and --purge to delete settings and the key file too.
+# Remove what linux-install installed.
+linux-uninstall *args:
+    sh crates/murmur/packaging/linux-install.sh uninstall {{args}}
 
 # Exercise macOS assembly and notarization ordering with local fixtures.
 packaging-check:
