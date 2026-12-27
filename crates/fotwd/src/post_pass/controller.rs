@@ -221,9 +221,9 @@ impl Controller {
                 Channel::System => &paths[1],
             };
             match path.as_ref().map_err(Clone::clone)? {
-                Some(path) => Ok(Some(Box::new(OpusTrack::from_reader(
-                    key.open(path).map_err(|e| e.to_string())?,
-                )?) as Box<dyn PcmSource>)),
+                Some(path) => Ok(Some(
+                    Box::new(OpusTrack::open_library(&key, path)?) as Box<dyn PcmSource>
+                )),
                 None => Ok(None),
             }
         };

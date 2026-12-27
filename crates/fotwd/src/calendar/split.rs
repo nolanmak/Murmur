@@ -181,8 +181,7 @@ fn stage_audio(
             return Err("Invalid saved audio track.".into());
         }
         let mut reader =
-            OpusStreamReader::from_archive(key.open(&root.join(relative)).map_err(error)?, RATE_HZ)
-                .map_err(error)?;
+            OpusStreamReader::open_library(key, &root.join(relative), RATE_HZ).map_err(error)?;
         let paths = [0, 1].map(|side| staged.path().join(format!("{side}-{channel}.opus.age")));
         let create = |path: &Path| key.encrypt(std::fs::File::create_new(path)?);
         let mut sinks = [

@@ -95,12 +95,13 @@ pub fn open_library(root: &Path) -> Result<Db, String> {
 /// emptied on demand and a real terminal cannot be scripted, so both are
 /// arguments.
 ///
-/// # The three states, and why the middle one is the whole point
+/// # The states, and why the second one is the whole point
 ///
 /// | keychain | `db.sqlite3` | what happens |
 /// |---|---|---|
 /// | has the key | anything | open it; enrol a Recovery Key if there is not one yet |
 /// | **no key** | **exists** | **refuse** — point at `fotwd recover` |
+/// | no key | absent, but encrypted audio is there | refuse — a partial restore |
 /// | no key | absent | first run: ceremony, then create |
 ///
 /// The middle row is the reason this function exists in this shape. Generating
@@ -152,6 +153,19 @@ pub fn open_library_with(
 
         None if db_path.exists() => Err(lost_key_message(&db_path, &blob_path)),
 
+        // A partial restore. A new key would not open these recordings, and
+        // enrolling it would replace the sealed key that does.
+        None if has_encrypted_media(&data_root.join("media")) => Err(format!(
+            "there are encrypted recordings in {} but no library and no master key.\n\n  \
+             Murmur will NOT start a new library here: that would replace the recovery\n  \
+             file ({}), which may be the only way to open them.\n\n  \
+             Restore db.sqlite3 and the recovery file from your backup, then run:\n\n      \
+             fotwd recover\n\n  \
+             To start fresh instead, move the media folder and the recovery file away.",
+            data_root.join("media").display(),
+            blob_path.display()
+        )),
+
         None => {
             // Nothing is committed until the ceremony passes: not the key, not
             // the sealed file, and not the database — `Db::open` is what
@@ -164,6 +178,19 @@ pub fn open_library_with(
             Db::open(&db_path, &key).map_err(|e| format!("{e}"))
         }
     }
+}
+
+/// Whether any track under `dir` is sealed to a library key.
+fn has_encrypted_media(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => has_encrypted_media(&path),
+                _ => path.extension().is_some_and(|ext| ext == "age"),
+            }
+        })
+    })
 }
 
 /// What to say when the library is here and its key is not.

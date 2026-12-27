@@ -85,9 +85,9 @@ proposed end-of-call detection policy.
 | `sessions/<id>/` | a meeting not yet archived: raw audio (`system.pcm`, `mic.pcm`) and its transcript (`stt.jsonl`) | **no** |
 | `media/<yyyy>/<mm>/<id>/` | new archived audio (`system.opus.age`, `mic.opus.age`) | **yes** — age. Older `.opus` files remain plaintext |
 | `audit.jsonl`, `fotwd.log` | the recording audit trail and the daemon's diagnostics | no |
-| text that `export`, `export-all` or `export-okf` writes | the meetings you exported | no, by design; the commands that write files say so |
+| anything `export`, `export-all` or `export-okf` writes | the meetings you exported | no, by design; the commands that write files say so |
 
-Nothing marked no needs a key to read: the transcript text in `sessions/<id>/stt.jsonl` and in every export is plain text, `audit.jsonl` and `fotwd.log` are plain-text logs that identify meetings by id (`audit.jsonl` also records export paths, which include meeting titles), and `export-all --audio` copies the audio files unchanged. Paths are relative to the data folder under [Where your data lives](#where-your-data-lives). FileVault encrypts the whole disk while the Mac is off. It does not cover a backup or sync copy of that folder, or another app running as you. These copies can expose unfinished sessions and older plaintext recordings. Exported `.age` files still require the original library key.
+Nothing marked no needs a key to read: the transcript text in `sessions/<id>/stt.jsonl` and in every export is plain text, `audit.jsonl` and `fotwd.log` are plain-text logs that identify meetings by id (`audit.jsonl` also records export paths, which include meeting titles), and `export-all --audio` writes the audio decrypted, so any player opens it. Paths are relative to the data folder under [Where your data lives](#where-your-data-lives). FileVault encrypts the whole disk while the Mac is off. It does not cover a backup or sync copy of that folder, or another app running as you. These copies can expose unfinished sessions and older plaintext recordings. `fotwd import` encrypts imported recordings again for the library they go into.
 
 ### What leaves your machine
 

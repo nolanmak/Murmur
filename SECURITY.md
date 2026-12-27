@@ -154,7 +154,8 @@ no need to report them. A pull request that closes the first one is welcome.
   `sessions/` directories can contain raw PCM, Opus and transcript files.
   New archived recordings in `media/` use age with an HKDF-SHA256 key derived
   from the recoverable library master. Existing plaintext archives are not
-  automatically converted. Bulk exports copy audio unchanged.
+  automatically converted. Bulk exports write
+  audio decrypted; importing encrypts it again for the receiving library.
 - **Anyone with access to your unlocked macOS user account.** Malware running as
   your user, or a person at your unlocked Mac, can read the audio files, the
   sealed recovery file and the state file holding the dashboard secret, and can

@@ -28,6 +28,7 @@
 //! pass while mangling the last significant digit.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read as _;
 use std::path::Path;
 
 use fotw_store::{
@@ -1396,7 +1397,7 @@ fn audio_is_opt_in_and_its_size_is_knowable_first() {
     // The media file the `complete` recording points at.
     let media = f.root.join("media/2023/11/mtg-1/mic.opus.age");
     std::fs::create_dir_all(media.parent().unwrap()).unwrap();
-    std::fs::write(&media, vec![7u8; 4096]).unwrap();
+    encrypt_to(&db, &media, &[7u8; 4096]);
 
     let projection = db.projected_archive_size(&f.root).unwrap();
     assert_eq!(projection.meetings, 3);
@@ -1422,8 +1423,87 @@ fn audio_is_opt_in_and_its_size_is_knowable_first() {
         .export_library(&f.archive, &with_audio, &mut |_| {})
         .unwrap();
     assert_eq!(report.audio_files, 1);
-    let copied = f.archive.join("media/2023/11/mtg-1/mic.opus.age");
+    // Playable as it is: the archive is declared plaintext, and a file only
+    // this library's key can open would not be an export.
+    let copied = f.archive.join("media/2023/11/mtg-1/mic.opus");
     assert_eq!(std::fs::read(&copied).unwrap(), vec![7u8; 4096]);
+    assert!(!copied.with_extension("opus.age").exists());
+}
+
+fn encrypt_to(db: &Db, path: &Path, audio: &[u8]) {
+    let mut out = db
+        .media_key()
+        .encrypt(std::fs::File::create(path).unwrap())
+        .unwrap();
+    std::io::Write::write_all(&mut out, audio).unwrap();
+    out.finish().unwrap();
+}
+
+/// Another Mac has another master key, so audio sealed to the first library's
+/// key would restore as files that nothing there can open.
+#[test]
+fn exported_audio_opens_in_a_library_with_another_key() {
+    let (f, db) = fixture();
+    let rel = "media/2023/11/mtg-1/mic.opus.age";
+    std::fs::create_dir_all(f.root.join(rel).parent().unwrap()).unwrap();
+    // More than one 64 KiB age chunk.
+    let audio: Vec<u8> = (0..200_000u32).map(|n| n as u8).collect();
+    encrypt_to(&db, &f.root.join(rel), &audio);
+    let options = ArchiveOptions {
+        include_audio: true,
+        data_root: Some(f.root.clone()),
+        ..ArchiveOptions::default()
+    };
+    db.export_library(&f.archive, &options, &mut |_| {})
+        .unwrap();
+
+    std::fs::create_dir_all(&f.fresh).unwrap();
+    let key = fotw_store::DbKey::from_bytes([0x02; 32]);
+    let mut other = Db::open(&f.fresh.join("db.sqlite3"), &key).unwrap();
+    let report = other
+        .import_library_with(&f.archive, None, Some(&f.fresh))
+        .unwrap();
+    assert_eq!(report.media_restored, 1);
+    let restored = f.fresh.join(rel);
+    let mut back = Vec::new();
+    other
+        .media_key()
+        .open(&restored)
+        .unwrap()
+        .read_to_end(&mut back)
+        .unwrap();
+    assert_eq!(back, audio);
+    assert!(
+        !restored.with_extension("").exists(),
+        "no plaintext copy is left in the library"
+    );
+    assert!(
+        db.media_key().open(&restored).is_err(),
+        "sealed to the new key"
+    );
+}
+
+/// The recording's path comes from the archive file, so it must not be able to
+/// name a place outside the library's media folder.
+#[test]
+fn an_archive_cannot_restore_audio_outside_the_media_folder() {
+    let (f, db) = fixture();
+    db.export_library(&f.archive, &ArchiveOptions::default(), &mut |_| {})
+        .unwrap();
+    let doc = f.archive.join("meetings/mtg-1.json");
+    let text = std::fs::read_to_string(&doc).unwrap();
+    let evil = text.replace(
+        "media/2023/11/mtg-1/mic.opus.age",
+        "media/../../evil.opus.age",
+    );
+    assert_ne!(text, evil);
+    std::fs::write(&doc, evil).unwrap();
+    std::fs::create_dir_all(f.archive.join("media")).unwrap();
+    std::fs::write(f.archive.join("../evil.opus"), b"x").unwrap();
+    std::fs::create_dir_all(&f.fresh).unwrap();
+    let mut dest = open_at(&f.fresh.join("db.sqlite3"));
+    let _ = dest.import_library_with(&f.archive, None, Some(&f.fresh));
+    assert!(!f.fresh.join("../evil.opus.age").exists());
 }
 
 #[test]

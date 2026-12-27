@@ -586,7 +586,7 @@ fn export_command(args: &[String]) -> ExitCode {
 /// SQLCipher-encrypted and this writes every meeting the user has ever recorded
 /// into an ordinary directory in plain text; somebody who has not registered
 /// that has just undone the encryption without meaning to. With `--audio` the
-/// audio files are copied unchanged, preserving any age encryption.
+/// audio files are decrypted, so any player opens them.
 fn export_all_command(args: &[String]) -> ExitCode {
     let pos = positionals(args, &[]);
     let Some(dest) = pos.first().map(PathBuf::from) else {
@@ -635,7 +635,7 @@ fn export_all_command(args: &[String]) -> ExitCode {
     println!("     can read these files. Deleting a meeting in Murmur will not");
     println!("     reach into it.");
     if include_audio {
-        println!("     Audio is copied unchanged. Older plaintext audio remains readable.");
+        println!("     Audio is written decrypted: anyone with these files can play it.");
         println!("     .age recordings require the original library key.");
     }
     println!();

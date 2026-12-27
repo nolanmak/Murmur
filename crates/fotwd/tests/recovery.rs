@@ -838,3 +838,32 @@ fn upgrading_an_existing_missing_policy_library_keeps_its_hosted_configuration()
         Some(fotwd::engine::Engine::Anthropic { .. })
     ));
 }
+
+/// A restore that brought back the recordings and the sealed key but not the
+/// database looks like a first run. Enrolling a new key there would replace the
+/// only file that opens those recordings.
+#[test]
+fn a_partial_restore_never_replaces_the_key_to_encrypted_recordings() {
+    let f = Fixture::new();
+    f.create();
+    let sealed = std::fs::read(f.blob_path()).unwrap();
+    let track = f.root.join("media/2026/12/m1/mic.opus.age");
+    std::fs::create_dir_all(track.parent().unwrap()).unwrap();
+    std::fs::write(&track, b"sealed").unwrap();
+    for file in ["db.sqlite3", "db.sqlite3-wal", "db.sqlite3-shm"] {
+        let _ = std::fs::remove_file(f.root.join(file));
+    }
+    let new_mac = InMemoryKeyStore::new();
+    let mut ceremony = Scripted::new();
+    let error = fotwd::open_library_with(&f.root, &new_mac, &mut ceremony, KDF_FOR_TESTS)
+        .err()
+        .expect("a new library was started over encrypted recordings");
+    assert!(error.contains("fotwd recover"), "{error}");
+    assert_eq!(ceremony.reveals, 0);
+    assert_eq!(std::fs::read(f.blob_path()).unwrap(), sealed);
+    assert!(!f.db_path().exists());
+
+    // Older plaintext audio needs no key, so it does not stop a first run.
+    std::fs::rename(&track, track.with_extension("")).unwrap();
+    fotwd::open_library_with(&f.root, &new_mac, &mut ceremony, KDF_FOR_TESTS).unwrap();
+}
