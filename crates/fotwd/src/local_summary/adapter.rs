@@ -694,7 +694,7 @@ mod tests {
         .unwrap();
         wal.write_system(&[0.25; 160]).unwrap();
         wal.flush().unwrap();
-        let summarize = |db| {
+        let run = async |db: &mut Db| {
             crate::summarize::summarize_meeting_with(
                 db,
                 &engine,
@@ -702,8 +702,9 @@ mod tests {
                 template,
                 Arc::new(MockTransport::new()),
             )
+            .await
         };
-        let deferred = summarize(&mut db).await;
+        let deferred = run(&mut db).await;
         assert!(
             matches!(deferred, Err(crate::summarize::SummarizeRunError::Deferred)),
             "{deferred:?}"
@@ -716,7 +717,7 @@ mod tests {
         assert_eq!(db.meetings().needing_summary(10).unwrap(), [id.clone()]);
 
         wal.finalize().unwrap();
-        let done = summarize(&mut db).await;
+        let done = run(&mut db).await;
         adapter.shutdown().await.unwrap();
         done.unwrap();
         assert!(db.meetings().current_summary(&id).unwrap().is_some());
