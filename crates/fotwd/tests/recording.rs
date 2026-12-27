@@ -982,6 +982,7 @@ async fn shutdown_waits_for_background_persistence_after_the_live_slot_is_idle()
     rec.begin_shutdown();
     assert!(until(|| gate.reached()).await);
     assert_eq!(rec.status().state, RecordingState::Idle);
+    assert!(rec.status().last_failure.is_none());
     let waiting = rec.shutdown_status();
     assert!(waiting.closing);
     assert_eq!(waiting.outstanding, 1);
@@ -1004,6 +1005,7 @@ async fn shutdown_waits_for_background_persistence_after_the_live_slot_is_idle()
         rec.shutdown_status().save_failed,
         "the injected finisher deliberately confirms no save"
     );
+    assert!(until(|| rec.status().last_failure.is_some()).await);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1018,6 +1020,7 @@ async fn a_panicking_persistence_worker_releases_ownership_and_reports_unconfirm
     rec.begin_shutdown();
     assert!(until(|| rec.shutdown_status().drained()).await);
     assert!(rec.shutdown_status().save_failed);
+    assert!(until(|| rec.status().last_failure.is_some()).await);
 }
 #[tokio::test(flavor = "multi_thread")]
 async fn shutdown_before_start_refuses_configuration_audit_and_capture() {

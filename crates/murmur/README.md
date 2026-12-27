@@ -60,9 +60,11 @@ settings page. Environment variables and `.env` files are ignored there.
 The `murmur` CLI and the Linux window resolve it in this order:
 
 1. Nonempty `DEEPGRAM_API_KEY` in the process environment.
-2. The file named by `FOTW_ENV_FILE`, otherwise `.env` beside the app bundle,
-   then `.env` in the working directory.
-3. The Keychain item above.
+2. The first of these files that exists: the one named by `FOTW_ENV_FILE`,
+   `.env` beside the app bundle, on Linux `murmur.env` in the
+   [settings folder](#linux-settings-and-keys), then `.env` in the working
+   directory.
+3. The Keychain item above, or on Linux the desktop keyring.
 
 ```sh
 murmur doctor  # shows the credential source, never the value
@@ -169,6 +171,30 @@ Rules:
 - A switch applies from the next dictation.
 - Commands are checked before snippets, so a snippet whose cue starts with "Murmur" can't shadow a command.
 
+### Switch engines silently
+
+**Option+Shift+M** cycles through the engines that are ready, for when speaking
+a command would be heard. The first press shows the next engine; pressing again
+while it is on screen moves on, and after about 1.5 seconds without a press the
+one shown is checked and saved. It types nothing and needs no permission.
+
+- It makes the same checks as a spoken switch before saving, so an engine whose
+  model is still loading is refused and the current engine is kept.
+- Pressing it during a dictation does nothing, and starting a dictation drops a
+  switch that has not been applied.
+- With Offline-all on it offers only local engines.
+- To change it, set `"engine_shortcut"` in
+  `~/Library/Application Support/Murmur/speech.json` to a letter with two or
+  more of `option`, `shift` and `command`, such as `"command+option+e"`, or to
+  `"off"`, then reopen Murmur. Control is refused because holding it dictates.
+
+The Transcription menu disables an engine that is not ready and says why, for
+example "Local Parakeet — model not installed". It looks at the local engines
+every 30 seconds without loading a model. It does not look for the Deepgram key
+on a timer, so Deepgram is marked only after the shortcut has looked for one.
+While recording, the indicator names the engine: `☁︎ Nova-3`, `⌂ Parakeet`, or
+`☁︎→⌂` for Deepgram with a local backup.
+
 ### Vocabulary and deliberate snippets
 
 Use `murmur vocabulary example vocabulary.json` to create an editable profile,
@@ -186,24 +212,77 @@ base.en is English-only; other languages require an explicitly imported
 multilingual model. Plain external whisper.cpp servers without capabilities
 remain English-only from Murmur's point of view. See [language behavior](../../docs/dictation/vocabulary.md#explicit-language-selection).
 
+### Install on Linux
+
+There are no published Linux packages; build from source. The target is Ubuntu
+24.04 LTS on amd64. CI builds, installs and drives the window there, and other
+distributions and architectures are untested.
+
+```sh
+sudo apt-get install build-essential cmake pkg-config libdbus-1-dev libssl-dev \
+  python3-gi gir1.2-gtk-3.0 pulseaudio-utils \
+  python3-xlib gir1.2-atspi-2.0 at-spi2-core
+just linux-install
+```
+
+The last line of packages is for typing into X11 fields; without it you copy
+each transcript. Rust and `just` are covered in
+[CONTRIBUTING](../../CONTRIBUTING.md#prerequisites).
+
+This installs `murmur`, a launcher entry and the license notices under
+`~/.local`, or under another folder with `--prefix /absolute/path`. Add
+`--autostart` to open Murmur when you log in. Run it again to upgrade.
+`just linux-uninstall` removes those files and keeps your settings; add
+`--purge` to delete the settings and key file as well.
+
+Murmur needs a graphical session and an audio source on the machine it runs on.
+Over SSH or on a server it exits with a message, and in a remote desktop session
+it records that computer's microphone, not the one in front of you.
+
+### Linux settings and keys
+
+Settings are in `$XDG_CONFIG_HOME/murmur`, which is `~/.config/murmur` unless
+you changed it. If an earlier build left settings in
+`~/Library/Application Support/Murmur`, they are used from there until you move
+the `.json` files.
+
+To keep a Deepgram key in a file, create it without letting other users read it
+and without typing the key into a command:
+
+```sh
+mkdir -p ~/.config/murmur
+install -m 600 /dev/null ~/.config/murmur/murmur.env
+"${EDITOR:-nano}" ~/.config/murmur/murmur.env   # DEEPGRAM_API_KEY=your key
+murmur doctor                                    # shows the source, never the key
+```
+
+Murmur refuses the file if other users can read it. The process environment and
+`FOTW_ENV_FILE` take precedence, as listed under [Credentials](#credentials).
+
 ### Linux desktop controls
 
 See the [Linux support matrix](../../docs/dictation/linux-support.md) for capability checks and
 native validation status.
 
 On a Linux graphical desktop, install Python 3 with PyGObject and the GTK 3
-typelib, plus the PulseAudio utilities (`pactl` and `parec`). Capture uses the
-default microphone through PulseAudio or PipeWire's PulseAudio compatibility
-server. Run `murmur run` from a graphical terminal. For application-menu access,
-install `packaging/murmur.desktop` into `~/.local/share/applications/` with
-`murmur` on the desktop session's `PATH`.
+typelib, plus the PulseAudio utilities (`pactl` and `parec`, version 16 or
+later). See [Install on Linux](#install-on-linux). Capture goes through PulseAudio or PipeWire's PulseAudio compatibility
+server. It uses the default microphone until you choose another from the list in
+the window; the choice is remembered. Open Murmur from the
+application launcher, or run `murmur run` from a graphical terminal.
 
 Choose a speech provider with `murmur speech`. Click **Start**, wait for
 **Recording**, then click **Stop**. Click **Cancel** or press **Esc** in Murmur
 to discard an active recording or processing attempt. Review the result, click
-**Copy transcript**, and paste into your destination. Linux uses manual copy
-and paste. The window's status updates leave focus where you put it.
+**Copy transcript**, and paste into your destination. The window's status
+updates leave focus where you put it.
 
-If capture fails, check that the microphone is connected, enabled, and selected
-as the default input in Sound Settings. If Murmur runs in a sandbox, allow
+On X11, hold **Control** in a text field instead, speak and release: the text is
+pasted into that field if it still has focus. This also needs `python3-xlib`,
+`gir1.2-atspi-2.0` and `at-spi2-core`. Password fields and terminals always go
+to review. See [X11 insertion](../../docs/dictation/x11-insertion.md) for what
+it checks and how your clipboard is restored. Wayland uses review and copy.
+
+If capture fails, check that the microphone is connected and enabled, and that it
+is chosen in the window or is the default input in Sound Settings. If Murmur runs in a sandbox, allow
 microphone access and access to the session audio server.

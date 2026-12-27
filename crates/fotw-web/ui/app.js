@@ -55,6 +55,7 @@ const el = {
   recording: document.getElementById("recording"),
   recordingLimit: document.getElementById("recording-limit"),
   experimentalProcessing: document.getElementById("experimental-processing"),
+  recordingFailure: document.getElementById("recording-failure"),
   captureHealth: document.getElementById("capture-health"),
   speechHealth: document.getElementById("speech-health"),
   liveStatus: document.getElementById("live-status"),
@@ -363,6 +364,22 @@ function renderList(meetings) {
   clear(el.list);
   if (meetings.length === 0) {
     el.list.appendChild(text("p", "No meetings yet.", "empty"));
+    if (el.speechSettings && !el.speechSettings.hidden) {
+      const setup = text("button", "Set up Fully offline speech", "meeting");
+      setup.type = "button";
+      setup.addEventListener("click", () => {
+        if (speechSaving) return;
+        el.settingsPanel.open = true;
+        el.speechSettings.open = true;
+        if (el.speechMode.value === "deepgram") {
+          el.speechStatus.textContent = "Choose an installed model or install one below. Select Save transcription to verify it and switch to offline speech for the next recording.";
+        }
+        el.speechMode.value = "local";
+        paintSpeechPolicy();
+        el.speechMode.focus?.();
+      });
+      el.list.appendChild(setup);
+    }
     return;
   }
   for (const m of meetings) {
@@ -1156,8 +1173,9 @@ function handleStreamFrame(frame) {
     if (frame.reason === "persisted" && frame.session_id && typeof FOTWNotes !== "undefined") {
       FOTWNotes.finishSession(frame.session_id, frame.meeting_id);
     }
-    if (frame.reason === "persisted" && frame.session_id === liveSessionId) {
+    if (frame.reason === "persisted" && frame.session_id && frame.session_id === liveSessionId) {
       liveSavedMeetingId = frame.meeting_id;
+      say(lastFinalMs === null ? "Saved to your library." : "Saved — " + formatElapsed(lastFinalMs) + ".");
       adoptSavedLive();
     }
     refreshLibrary(frame.meeting_id);
@@ -1624,10 +1642,17 @@ function renderRecording(body) {
   if (recState !== "idle") el.consent.checked = false;
   paintRecordButton();
 
-  // finishing → idle is the moment the meeting reached the library, and the
-  // moment to say so.
-  if (was === "finishing" && recState === "idle" && !objectionPending && (!objectedSession || liveSessionId !== null)) {
-    say(lastFinalMs === null ? "Saved to your library." : "Saved — " + formatElapsed(lastFinalMs) + ".");
+  // The recorder can go idle before persistence completes. Only a matching
+  // meeting_ready confirms a save. Keep failures separate from transient notices.
+  const failure = recState === "idle" ? body.last_failure || "" : "";
+  if (el.recordingFailure && el.recordingFailure.textContent !== failure) {
+    el.recordingFailure.textContent = failure;
+    el.recordingFailure.hidden = !failure;
+  }
+  if (failure && was !== "idle") {
+    say("");
+  } else if (was === "finishing" && recState === "idle" && !liveSavedMeetingId && !objectionPending && (!objectedSession || liveSessionId !== null)) {
+    say("Recording stopped.");
   }
   // Belt and braces for #78. The `meeting_ready` frame is what normally
   // refreshes the library; this recovers a tab that never received it — one
@@ -2058,6 +2083,8 @@ async function onRecord() {
       say(body.preparation_cancel_requested ? "Stopping capture. Any buffered audio is being saved." : "Starting capture. Audio may already be buffered; Stop to end it.");
     } else if (body.state === "preparing") {
       say(body.preparation_cancel_requested ? "Cancelled. Waiting for setup to finish releasing its resources." : "Preparing recording. Audio has not started.");
+    } else if (body.last_failure) {
+      say("");
     } else if (body.state === "finishing") {
       say("Stopped. Finishing — writing the meeting to your library.");
     } else {
@@ -2196,12 +2223,20 @@ async function onGithubSave() {
 
 // -------------------------------------------------- transcription settings
 let speechSaving = false;
+let captionsInstalled = false;
 function paintSpeechPolicy() {
   const mode = el.speechMode.value;
+  if (el.speechCaptionsNote) {
+    el.speechCaptionsNote.textContent = mode === "deepgram"
+      ? "Live captions run only for on-device meetings; Deepgram shows its own live text."
+      : captionsInstalled
+        ? "Word-by-word text in the live view, greyed until the final text replaces it. Never saved."
+        : "Live captions need their model (parakeet-eou-320ms, NVIDIA Open Model License): install it below or with fotwd stt models install parakeet-eou-320ms.";
+  }
   el.speechSave.disabled = speechSaving || !["local", "deepgram", "fallback"].includes(mode);
   el.speechLocalFields.hidden = mode === "deepgram" || !mode;
   el.speechDisclosure.textContent = mode === "local"
-    ? "Speech recognition stays on this Mac. Summaries and GitHub export have separate settings below and may send text elsewhere."
+    ? "Speech recognition stays on this Mac and needs no Deepgram key. The microphone is labeled “me”. System audio does not identify individual remote speakers. Summaries, cleanup and GitHub export have separate settings and may send text elsewhere."
     : mode === "fallback"
     ? "Audio initially streams to Deepgram (api.deepgram.com). After a bounded provider outage, pending speech is transcribed locally for the rest of the meeting. Start refuses recording if the offline backup cannot prepare. Summaries are configured separately."
     : mode === "deepgram"
@@ -2328,16 +2363,10 @@ function renderSpeechSettings(body) {
   el.speechLanguage.value = settings?.language || "";
   // Live captions (#245): on unless saved off; they need their own model.
   if (el.speechCaptions) el.speechCaptions.checked = settings?.live_captions !== false;
-  if (el.speechCaptionsNote) {
-    el.speechCaptionsNote.textContent = settings?.engine === "deepgram"
-      ? "Live captions run only for on-device meetings; Deepgram shows its own live text."
-      : body.captions_installed
-        ? "Word-by-word text in the live view, greyed until the final text replaces it. Never saved."
-        : "Live captions need their model (parakeet-eou-320ms, NVIDIA Open Model License): install it below or with fotwd stt models install parakeet-eou-320ms.";
-  }
+  captionsInstalled = !!body.captions_installed;
   const messages = {
     present_unchecked: "Model file found. Start verifies its contents and prepares native memory before capture in backup mode.",
-    missing: "Model not installed. Install it below, or choose an installed model. Start refuses on-device speech until it is installed.",
+    missing: "Not ready. Install the model below or choose an installed model before starting on-device transcription.",
     unsupported: "Local speech is currently supported only on macOS.",
     not_required: "Deepgram requires a configured key. No local model is used.",
     unknown: "The saved speech choice cannot be read. Select a mode to repair it.",

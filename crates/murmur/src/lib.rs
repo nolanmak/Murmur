@@ -22,6 +22,7 @@ pub mod transcript;
 pub mod x11_shortcut;
 
 pub mod engine_command;
+pub mod engine_hotkey;
 pub mod fallback;
 pub mod local_parakeet;
 pub mod local_streaming;

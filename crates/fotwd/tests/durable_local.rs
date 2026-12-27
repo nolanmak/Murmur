@@ -307,3 +307,201 @@ async fn input_dropped_during_inference_without_stop_ends_the_worker() {
         137 * 16 + audio.len() as u64
     );
 }
+
+#[derive(Clone)]
+struct BoundaryModel {
+    calls: Arc<Mutex<Vec<usize>>>,
+    malformed: bool,
+}
+impl RecognizerFactory for BoundaryModel {
+    fn model(&self) -> &str {
+        "fixture-local"
+    }
+    fn language(&self) -> Option<&str> {
+        Some("en")
+    }
+    fn create(&self) -> Result<Box<dyn Recognizer>, SttError> {
+        Ok(Box::new(self.clone()))
+    }
+}
+impl Recognizer for BoundaryModel {
+    fn transcribe(&mut self, pcm: &[f32]) -> Result<Vec<Recognized>, SttError> {
+        let mut calls = self.calls.lock().unwrap();
+        calls.push(pcm.len());
+        if calls.len() == 1 {
+            return Ok(vec![Recognized {
+                start_ms: 400,
+                end_ms: 990,
+                text: "Keep these words.".into(),
+            }]);
+        }
+        if self.malformed {
+            return Ok(vec![
+                Recognized {
+                    start_ms: 0,
+                    end_ms: 200,
+                    text: "partial".into(),
+                },
+                Recognized {
+                    start_ms: 400,
+                    end_ms: 300,
+                    text: "invalid".into(),
+                },
+            ]);
+        }
+        Ok(vec![
+            Recognized {
+                start_ms: 0,
+                end_ms: 150,
+                text: "context only".into(),
+            },
+            Recognized {
+                start_ms: 200,
+                end_ms: 900,
+                text: "THESE words once".into(),
+            },
+            Recognized {
+                start_ms: 900,
+                end_ms: 1100,
+                text: "once".into(),
+            },
+        ])
+    }
+}
+
+async fn boundary_case(restart: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let model = |malformed| {
+        Arc::new(BoundaryModel {
+            calls: calls.clone(),
+            malformed,
+        })
+    };
+    let mut setup = config(model(restart));
+    setup.stream.endpoint.soft_max_ms = 990;
+    setup.stream.endpoint.hard_max_ms = 990;
+    let (stream, _) = FailoverStream::open_local(dir.path(), setup).await.unwrap();
+    stream.write(&pcm()[..1980 * 16]).unwrap();
+    if restart {
+        assert!(
+            !stream.finish().await,
+            "malformed second chunk must remain pending"
+        );
+        assert_eq!(stream.status().phase, Phase::Incomplete);
+        assert_eq!(stream.status().committed_sample, (137 + 990) * 16);
+        assert_eq!(stream.status().lag_samples, 990 * 16);
+        assert!(
+            stream
+                .status()
+                .error
+                .unwrap()
+                .contains("audio retained for retry")
+        );
+        let status = stream.status_reader();
+        drop(stream);
+        tokio::time::timeout(TIMEOUT, async {
+            while status.read().worker_running {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let (retry, _) = FailoverStream::resume_local(dir.path(), resume(model(false)))
+            .await
+            .unwrap();
+        assert!(retry.finish().await, "{:?}", retry.status());
+    } else {
+        assert!(stream.finish().await, "{:?}", stream.status());
+    }
+    let saved = CoverageJournal::snapshot(dir.path(), "fixture", Source::Mic).unwrap();
+    assert_eq!(saved.commits.len(), 2);
+    assert_eq!(saved.commits[1].from_sample, (137 + 990) * 16);
+    assert_eq!(saved.commits[1].through_sample, (137 + 1980) * 16);
+    let rows: Vec<_> = saved
+        .commits
+        .iter()
+        .flat_map(|c| &c.segments)
+        .map(|s| (s.text.as_str(), s.start_ms, s.end_ms))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("Keep these words.", 537, 1127),
+            ("once", 1127, 1427),
+            ("once", 1427, 1627)
+        ]
+    );
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), if restart { 3 } else { 2 });
+    assert_eq!(calls[0], 990 * 16);
+    assert!(calls[1..].iter().all(|&n| n == (990 + 600) * 16));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adjacent_chunks_reconcile_only_replayed_speech() {
+    boundary_case(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn malformed_chunk_restarts_from_the_last_complete_boundary_with_context() {
+    boundary_case(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skewed_local_tracks_keep_independent_clocks_and_speaker_provenance() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mic, _) = FailoverStream::open_local(dir.path(), config(factory(false)))
+        .await
+        .unwrap();
+    let mut system_config = config(factory(false));
+    system_config.stream.source = Source::System;
+    system_config.stream.session_offset_ms = 721;
+    let (system, _) = FailoverStream::open_local(dir.path(), system_config)
+        .await
+        .unwrap();
+    mic.write(&pcm()).unwrap();
+    system.write(&pcm()[..16000]).unwrap();
+    assert_eq!(tokio::join!(mic.finish(), system.finish()), (true, true));
+    for (source, start, duration) in [(Source::Mic, 137, 2000), (Source::System, 721, 1000)] {
+        let saved = CoverageJournal::snapshot(dir.path(), "fixture", source).unwrap();
+        let segment = &saved.commits[0].segments[0];
+        assert_eq!(segment.source, source);
+        assert_eq!(segment.start_ms, start);
+        assert_eq!(
+            segment.speaker.as_deref(),
+            (source == Source::Mic).then_some(fotw_stt::speaker::ME)
+        );
+        assert_eq!(
+            saved.epochs[0].engine.capabilities.diarization,
+            fotw_stt::FeatureAvailability::None
+        );
+        assert_eq!(
+            saved.commits.last().unwrap().through_sample,
+            (start + duration) * 16
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn silence_and_steady_room_noise_checkpoint_without_calling_the_model() {
+    for level in [0, 1500] {
+        let dir = tempfile::tempdir().unwrap();
+        let (stream, _) = FailoverStream::open_local(dir.path(), config(factory(true)))
+            .await
+            .unwrap();
+        stream.write(&vec![level; 48000]).unwrap();
+        assert!(stream.finish().await, "{:?}", stream.status());
+        let saved = CoverageJournal::snapshot(dir.path(), "fixture", Source::Mic).unwrap();
+        assert!(
+            saved
+                .commits
+                .iter()
+                .all(|c| c.segments.is_empty() && c.gap.is_none())
+        );
+        assert_eq!(
+            saved.commits.last().unwrap().through_sample,
+            137 * 16 + 48000
+        );
+    }
+}

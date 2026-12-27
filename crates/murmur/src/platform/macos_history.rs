@@ -157,7 +157,15 @@ struct LockedFile<'a> {
     path: &'a Path,
     directory: &'a Path,
     staging: PathBuf,
-    _lock: File,
+    lock: File,
+}
+
+impl Drop for LockedFile<'_> {
+    /// Closing the file is not enough: a process started on another thread
+    /// holds a copy of it until it runs its own program.
+    fn drop(&mut self) {
+        let _ = self.lock.unlock();
+    }
 }
 
 impl<'a> LockedFile<'a> {
@@ -177,7 +185,7 @@ impl<'a> LockedFile<'a> {
             path,
             directory,
             staging,
-            _lock: lock,
+            lock,
         })
     }
 }

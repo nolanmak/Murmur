@@ -6,6 +6,11 @@ saved to `~/Library/Application Support/Murmur/speech.json` and snapshotted when
 recording starts. Switching during a recording affects the next recording.
 Local mode never resolves a Deepgram key or reads Keychain credentials.
 
+Engines can also be switched by saying a command that starts with "Murmur", or
+silently with Option+Shift+M. Both check that the engine is ready first; the
+[README](../../crates/murmur/README.md#switch-engines-by-voice) lists the
+commands and rules.
+
 ## Setup
 
 Install a compatible `whisper-server` executable (tested with 1.9.1), then

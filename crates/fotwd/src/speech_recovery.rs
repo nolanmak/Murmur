@@ -263,6 +263,11 @@ impl SavedSpeechRecovery {
             if !entry.file_type().is_ok_and(|m| m.is_dir()) {
                 continue;
             }
+            // Promotion was interrupted between its rename and its removal.
+            // The retention sweep deletes these; nothing in them is pending.
+            if fotw_pipeline::promote::is_retired(&entry.path()) {
+                continue;
+            }
             let session = entry.file_name();
             let Some(session) = session.to_str() else {
                 continue;
@@ -512,9 +517,11 @@ impl SavedSpeechRecovery {
         if !regular(&dir.join("manifest.json")) {
             return Err(RecoveryError::Invalid);
         }
-        let wal =
-            fotw_pipeline::wal::SessionState::read(&dir).map_err(|_| RecoveryError::Invalid)?;
-        if wal.manifest.id != session || wal.manifest.started_at_ms != started as u64 {
+        // The manifest only: the session's speech log is unbounded and says
+        // nothing about what is left to recover.
+        let manifest =
+            fotw_pipeline::wal::read_manifest(&dir).map_err(|_| RecoveryError::Invalid)?;
+        if manifest.id != session || manifest.started_at_ms != started as u64 {
             return Err(RecoveryError::Invalid);
         }
         // An unfinished WAL must prove the original Stop. Saved finalized clocks
@@ -538,7 +545,7 @@ impl SavedSpeechRecovery {
                     )?,
                 )
             }
-        } else if wal.is_finalized() {
+        } else if manifest.ended_at_ms.is_some() {
             if held_capture.is_some() {
                 None
             } else {

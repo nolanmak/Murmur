@@ -1,7 +1,9 @@
-//! The Control dictation key, as seen by the event tap. Control alone is
-//! dictation. Control+Option (either order, held without another key) is
-//! the same dictation marked "speak": the agent should answer it aloud.
-use crate::space_hotkey::Key;
+//! macOS listen-only Control shortcut. The original keyboard events always pass through.
+//!
+//! Control alone is dictation. Control+Option (either order, held without
+//! another key) is the same dictation marked "speak": the agent should answer
+//! it aloud.
+use crate::space_hotkey::{Command, HoldSpace, Key};
 
 const FLAGS_CHANGED: u32 = 12;
 const KEY_DOWN: u32 = 10;
@@ -17,6 +19,7 @@ const SHORTCUT: u64 = (1 << 17) | (1 << 20) | (1 << 23);
 pub struct ControlKey {
     down: bool,
     speak: bool,
+    hold: HoldSpace,
 }
 
 impl ControlKey {
@@ -27,6 +30,30 @@ impl ControlKey {
     /// Whether the current (or just-finished) Control hold had Option.
     pub fn speak(&self) -> bool {
         self.speak
+    }
+
+    pub fn suspend(&mut self) {
+        self.hold.suspend();
+    }
+
+    pub fn tick(&mut self, now: u64) -> Option<Command> {
+        self.hold.tick(now).command
+    }
+
+    /// A release can beat the next UI timer tick. Process an elapsed
+    /// deadline first so even that hold gets one start followed by finish.
+    pub fn handle(&mut self, key: Key, now: u64, mut send: impl FnMut(Command)) -> bool {
+        if matches!(key, Key::Up)
+            && let Some(command) = self.tick(now)
+        {
+            send(command);
+        }
+        let action = self.hold.key(key, now);
+        if let Some(command) = action.command {
+            send(command);
+        }
+        // The tap never replays keys. This just disarms the pending indicator.
+        action.replay
     }
 
     /// `busy`: Murmur is processing, so a new hold passes through.

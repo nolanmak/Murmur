@@ -57,11 +57,17 @@ with no switch reason. Each source retains its original session offset, endpoint
 policy, language and model revision. `LocalSourceConfig` has no cloud transport
 or credential fields; a failed local model cannot silently select a provider.
 
-Before capture, an owned preparation task resolves file identity. Native model
-loading remains on the source worker after capture starts. Known files must
+An empty dashboard offers **Set up Fully offline speech**. It opens a draft
+in Transcription settings. Installing a model and saving the policy remain
+explicit actions. Local speech needs no Deepgram key. Check the separate
+summary, cleanup and export settings before using hosted features.
+
+For Whisper, an owned preparation task resolves file identity before capture.
+Native model loading remains on the source worker after capture starts. Known files must
 match their published checksum; custom files are pinned to their SHA-256. The
-worker checks the pinned file before and after native creation. An unavailable
-model still permits audio recording and emits a source error. For a known
+worker checks the pinned file before and after native creation. A missing
+Whisper detector prevents admission. With the detector in place, unavailable
+Whisper weights still permit audio recording and emit a source error. For a known
 catalog model, the saved revision is its expected published checksum even when
 the file is unavailable; this identifies a later recovery candidate and does
 not assert verification or native readiness. An unavailable custom file has no
@@ -76,9 +82,22 @@ alive. A blocked constructor or inference call cannot be forcibly interrupted;
 Stop can time out while the original audio and canonical input remain retained.
 
 The local durable path preserves microphone overlap instead of applying the
-old suppressive echo gate to its canonical input. Transcript deduplication is
-unchanged. Explicit processing can use the recording integration above; native
-backend selection and physical overlap-quality acceptance remain unfinished.
+old suppressive echo gate to its canonical input. The mic label identifies the
+input channel. Individual voices on the system track remain unidentified.
+
+When a Whisper chunk immediately follows committed speech from the same model,
+the worker can read up to 600 ms of prior audio from that track's journaled
+input. It limits added context to fit the 30-second model window. The journal
+advances only over new samples. Results wholly in the replayed interval are
+discarded. A result crossing the cut loses a matching normalized prefix from
+the previous transcript tail. A fully matching phrase timed mostly after the
+cut is kept as a possible repetition. This heuristic cannot resolve ambiguous
+repetitions or changed wording with certainty. Non-overlapping text is kept.
+Restart reconstructs context from the last receipt and retained samples.
+
+Reversed timestamps, starts beyond the chunk and embedded NULs fail the
+whole local chunk before publication. The previous checkpoint remains valid
+for retry. Padded ends still clip to the supplied audio.
 
 Device-free tests cover exact retained input and restart after inference
 failure, initialization deadlines, cancellation before capture, data/native
@@ -90,6 +109,23 @@ One uncontrolled-cache run retained all 176,000 samples and recognized all 22
 words, with 724,811,776 bytes maximum process RSS and 19.71 seconds whole-process
 elapsed time. These are single-source smoke measurements, not isolated inference
 latency, concurrent-app resources or representative transcription accuracy.
+
+### Run the pinned local session with networking denied
+
+On macOS, set `FOTW_NATIVE_LOCAL_MODEL`, `FOTW_NATIVE_LOCAL_WAV` and
+`FOTW_SILERO_VAD_MODEL` to the already cached small.en weights, public JFK WAV
+and ggml-silero-v5.1.2.bin. From the repository root, with dependencies cached,
+run the test under a sandbox denying all sockets, including loopback.
+
+```sh
+/usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)' \
+  cargo test --locked --offline -p fotwd --test local_stt \
+  installed_local_only_session_preserves_public_audio_and_its_verified_restart_identity \
+  -- --ignored --exact --nocapture
+```
+
+Require one passing test. This checks a short single-source capture. The M4
+quality, two-track throughput and resource gates still need separate evidence.
 
 ## Processed input and replay identity
 

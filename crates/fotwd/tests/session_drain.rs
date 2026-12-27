@@ -517,6 +517,45 @@ async fn the_join_deadline_ends_a_pump_that_has_not_come_back() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn join_expiry_reports_the_lost_meeting_until_the_next_start() {
+    let root = tmpdir("lost-meeting");
+    let rec = DaemonRecorder::with_parts(
+        root.join("sessions"),
+        tokio::runtime::Handle::current(),
+        session::SegmentTap::default(),
+        fotwd::recording::ReadyTap::default(),
+        Box::new(|| Ok((file_tap(30.0), None))),
+        Box::new(|| Transcription::Disabled),
+        Box::new(|_, _| panic!("an abandoned capture must never reach persistence")),
+        Duration::from_secs(3600),
+        Duration::from_secs(10),
+    )
+    .with_finish_deadlines(FinishDeadlines {
+        join: Duration::ZERO,
+        ..FinishDeadlines::default()
+    });
+    rec.start().unwrap();
+    rec.stop().unwrap();
+    let began = Instant::now();
+    while rec.is_busy() && began.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let idle = rec.status();
+    assert_eq!(idle.state, RecordingState::Idle);
+    let message = idle.last_failure.as_deref().expect("lost meeting");
+    assert!(message.contains("not saved") && message.contains("disk"));
+    assert!(!message.contains(root.to_str().unwrap()));
+    assert_eq!(
+        serde_json::to_value(rec.status()).unwrap()["last_failure"],
+        message
+    );
+    assert!(rec.start().unwrap().last_failure.is_none());
+    rec.stop().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let _ = std::fs::remove_dir_all(root);
+}
+
 // ------------------------------------------------------------- no regression
 
 /// The deadlines must be invisible to a healthy meeting: a stop that drains

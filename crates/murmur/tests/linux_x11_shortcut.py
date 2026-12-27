@@ -26,7 +26,11 @@ class NativeShortcut(unittest.TestCase):
             window.connect("key-press-event", self.keypress)
             window.show_all()
         display.sync()
-        self.xdotool("windowfocus", str(self.windows[0].get_window().get_xid()))
+        # A window manager maps windows in its own time; focusing one before
+        # then is an X error.
+        for window in self.windows:
+            self.xdotool("windowmap", "--sync", str(window.get_window().get_xid()))
+        self.xdotool("windowfocus", "--sync", str(self.windows[0].get_window().get_xid()))
         self.shortcut = X11Shortcut(display.get_name())
         self.addCleanup(self.shortcut.close)
         self.addCleanup(self.xdotool, "keyup", "Control_L", "Control_R", "c", "Escape")
