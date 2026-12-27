@@ -611,7 +611,7 @@ impl MeetingRepo<'_> {
     pub fn transcript_segments(&self, transcript_id: &str) -> Result<Vec<StoredSegment>> {
         let conn = self.db.conn();
         let mut stmt = conn.prepare(&format!(
-            "SELECT idx, start_ms, end_ms, speaker_label, text, confidence, channel
+            "SELECT idx, start_ms, end_ms, speaker_label, text, confidence, channel, id
                    FROM segments {OWN_SEGMENTS} ORDER BY idx"
         ))?;
         let rows = stmt.query_map(params![transcript_id], |r| {
@@ -623,6 +623,7 @@ impl MeetingRepo<'_> {
                 text: r.get(4)?,
                 confidence: r.get(5)?,
                 channel: r.get(6)?,
+                id: r.get(7)?,
             })
         })?;
         let mut out = Vec::new();
