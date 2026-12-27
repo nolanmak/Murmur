@@ -125,3 +125,54 @@ test('saved notes render Markdown as text and refresh after an acknowledged edit
   input.value='';input.listeners.input();await input.listeners.blur();
   assert.equal(preview.textContent,'');
 });
+
+function cited(h, sources, segs = segments(450)) {
+  h.ctx.renderDetail({meeting: {id: 'saved-A', title: 'Cited', started_at_ms: 1000}, segments: segs, summary_sources: sources,
+    summary_md: '## Decisions\n- Ship on Friday.\nA long claim that nobody can check because nothing was cited for it.\nPlain aside.\nCited once.'});
+  const body = h.all().find(n => n.className === 'summary-body');
+  return {body, line: n => body.children[n]};
+}
+test('a cited summary line opens its transcript line, on whichever page holds it', () => {
+  const h = harness();
+  const {body} = cited(h, [{line: 1, segments: [3, 4, 5, 420], missing: false}]);
+  const item = body.children[1].children[0];
+  assert.match(item.textContent, /^Ship on Friday\./);
+  const [near, far] = item.children.filter(n => n.tagName === 'button');
+  // Neighbouring lines are one source. Times are the transcript's own.
+  assert.equal(near.textContent, '00:00:03');
+  assert.equal(near['aria-label'], 'Show source at 00:00:03 in the transcript');
+  assert.equal(far.textContent, '00:07:00');
+  far.click();
+  const rows = () => h.all().filter(n => String(n.className).startsWith('segment '));
+  const shown = rows().find(n => n.textContent.includes('line 420 '));
+  assert.ok(shown, 'its page is shown');
+  assert.equal(h.document.activeElement, shown);
+  assert.ok(shown.scrolled);
+  assert.match(shown.className, /source-shown/);
+  near.click();
+  assert.equal(rows().filter(n => /source-shown/.test(n.className)).length, 1);
+  assert.match(h.document.activeElement.textContent, /line 3 /);
+});
+test('an uncited claim is marked, kept, and never called wrong', () => {
+  const h = harness();
+  const {line} = cited(h, [{line: 2, segments: [], missing: false}, {line: 4, segments: [], missing: true}]);
+  assert.equal(line(2).className, 'ungrounded');
+  assert.match(line(2).textContent, /nothing was cited for it\./);
+  assert.match(line(2).textContent, /No transcript source/);
+  assert.match(line(4).textContent, /Its source is no longer in this transcript/);
+  assert.equal(line(3).className || '', '', 'an aside makes no claim');
+});
+test('a summary without recorded sources is shown as before', () => {
+  const h = harness();
+  for (const sources of [undefined, []]) {
+    const {body} = cited(h, sources);
+    assert.equal(h.all(body).filter(n => n.tagName === 'button' || n.className === 'ungrounded').length, 0);
+  }
+});
+test('copying a summary leaves the source controls behind', () => {
+  const h = harness();
+  const {ctx} = h;
+  cited(h, [{line: 1, segments: [3], missing: false}, {line: 2, segments: [], missing: false}]);
+  const payload = JSON.stringify(ctx.summaryPayload({meeting: {title: 'Cited', started_at_ms: 1000}, segments: [], summary_md: 'One claim.', summary_sources: [{line: 0, segments: [], missing: false}]}));
+  assert.doesNotMatch(payload, /No transcript source|00:00:03/);
+});

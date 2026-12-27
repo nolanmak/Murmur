@@ -676,6 +676,7 @@ fn needing_summary_offers_the_oldest_unsummarised_meetings_and_never_a_failed_on
                 input_tokens: None,
                 output_tokens: None,
                 cost_micros: None,
+                sources: None,
                 template_id: None,
                 origin_device_id: "dev-1".to_owned(),
             },
@@ -890,4 +891,46 @@ fn a_failed_summary_correction_leaves_its_source_current() {
     assert_eq!(versions.len(), 1);
     assert_eq!(versions[0].id, source.id);
     assert!(versions[0].is_current);
+}
+
+/// Correcting a name appends a version of the same document, so what each line
+/// cites still holds, unless the correction moved the lines.
+#[test]
+fn a_correction_keeps_line_citations_while_the_lines_stay_put() {
+    use fotw_store::LineSource;
+    let mut db = db();
+    let id = db
+        .meetings()
+        .create(NewMeeting::new("dev-1", "UTC"))
+        .unwrap();
+    let sources = vec![
+        LineSource {
+            line: 1,
+            segments: vec!["seg-a".into(), "seg-b".into()],
+        },
+        LineSource {
+            line: 2,
+            segments: vec![],
+        },
+    ];
+    let mut summary = NewSummary::new(
+        "dev-1",
+        "anthropic",
+        "m",
+        "h",
+        "# Notes\nJon agreed.\nOther.",
+    );
+    summary.sources = Some(sources.clone());
+    db.meetings().insert_summary(&id, summary).unwrap();
+    db.meetings()
+        .correct_current_summary(&id, |body| body.replace("Jon", "John"))
+        .unwrap();
+    let current = db.meetings().current_summary(&id).unwrap().unwrap();
+    assert!(current.body_md.contains("John"));
+    assert_eq!(current.sources, Some(sources));
+    db.meetings()
+        .correct_current_summary(&id, |body| body.replace("John", "John\nSmith"))
+        .unwrap();
+    let current = db.meetings().current_summary(&id).unwrap().unwrap();
+    assert_eq!(current.sources, None, "wrong lines are worse than none");
 }

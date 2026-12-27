@@ -87,6 +87,7 @@ async fn check_policy_change(destination: &'static str, restore: bool) {
                 input_tokens: None,
                 output_tokens: None,
                 cost_micros: None,
+                sources: None,
                 template_id: None,
                 origin_device_id: "fixture".into(),
             },
@@ -157,6 +158,7 @@ impl fotw_summarize::HttpTransport for SteerDuringReply {
                             input_tokens: None,
                             output_tokens: None,
                             cost_micros: None,
+                            sources: None,
                             template_id: None,
                             origin_device_id: "local".into(),
                         },
@@ -893,6 +895,7 @@ async fn meeting_edits_during_prose_fence_extraction_and_preserve_old_results() 
                     input_tokens: None,
                     output_tokens: None,
                     cost_micros: None,
+                    sources: None,
                     template_id: None,
                     origin_device_id: "fixture".into(),
                 },
@@ -1418,4 +1421,56 @@ async fn a_paid_summary_records_what_its_tokens_cost_at_list_price() {
     // The money stays spent when the meeting goes.
     db.delete_meeting(&id).unwrap();
     assert_eq!(db.summary_spend_this_month().unwrap(), 372_000);
+}
+
+#[tokio::test]
+async fn a_summary_stores_which_segments_each_line_cites() {
+    let dir = tmpdir("sources");
+    let mut db = db_at(&dir);
+    let id = seeded_meeting(&mut db, &dir);
+    db.put_setting(
+        "summarize",
+        r#"{"policy":"anthropic","acknowledged_egress":true}"#,
+    )
+    .unwrap();
+    let ungrounded = "\nThis is the third week in a row that the very same blocker has come up again for the whole team.\nIt also came up in the planning session that several people said they had to miss last month.";
+    let transport = Arc::new(
+        MockTransport::new()
+            .with_json(serde_json::json!({
+                "content": [
+                    {"type": "text", "text": "## Results\n"},
+                    {"type": "text", "text": "Numbers were above target.", "citations": [{
+                        "type": "content_block_location", "cited_text": "x", "document_index": 0,
+                        "start_block_index": 0, "end_block_index": 1,
+                    }]},
+                    {"type": "text", "text": ungrounded},
+                ],
+                "usage": {"input_tokens": 1, "output_tokens": 1}, "stop_reason": "end_turn"
+            }))
+            .with_json(reply(
+                r#"{"action_items":[],"decisions":[],"open_questions":[],"follow_ups":[],"topics":[]}"#,
+            )),
+    );
+    summarize::summarize_meeting_with(&mut db, &anthropic(), &id, &general(), transport)
+        .await
+        .unwrap();
+    let summary = db.meetings().current_summary(&id).unwrap().unwrap();
+    // The low-grounding banner is above the document, so the lines moved.
+    assert!(summary.body_md.starts_with("> [!WARNING]"));
+    let transcript = db.meetings().primary_transcript_id(&id).unwrap().unwrap();
+    let first: String = db
+        .conn()
+        .query_row(
+            "SELECT id FROM segments WHERE transcript_id = ?1 ORDER BY start_ms LIMIT 1",
+            [transcript],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let lines: Vec<&str> = summary.body_md.split('\n').collect();
+    let sources = summary.sources.unwrap();
+    assert_eq!(lines[sources[0].line], "Numbers were above target.");
+    assert_eq!(sources[0].segments, [first]);
+    assert!(lines[sources[1].line].starts_with("This is the third week"));
+    assert!(sources[1].segments.is_empty() && sources[2].segments.is_empty());
+    assert_eq!(sources.len(), 3);
 }

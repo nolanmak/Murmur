@@ -504,6 +504,19 @@ where
     {
         markdown.push_str(&format!("> [!WARNING]\n> {}\n\n", warning.text));
     }
+    // Our own notes above the document push its lines down.
+    let first_line = markdown.matches('\n').count();
+    let mut sources: Vec<fotw_store::LineSource> = fotw_summarize::coverage::line_sources(
+        &outcome.blocks,
+        &document,
+        &fotw_summarize::coverage::CoverageConfig::default(),
+    )
+    .into_iter()
+    .map(|source| fotw_store::LineSource {
+        line: source.line + first_line,
+        segments: source.segment_ids,
+    })
+    .collect();
     markdown.push_str(&outcome.markdown());
     if engine.is_local() {
         append_local_extraction(&mut markdown, &outcome.validation.extraction);
@@ -534,10 +547,14 @@ where
         outcome.coverage.cited_claims as f64 / outcome.coverage.total_claims as f64
     };
 
+    let lines = markdown.matches('\n').count();
     markdown = fotw_web::documents::corrected_names(
         &markdown,
         &crate::documents::name_corrections(db, meeting_id),
     );
+    if markdown.matches('\n').count() != lines {
+        sources.clear();
+    }
 
     // Only a run billed by the token has a cost. A CLI run is part of the
     // user's subscription and a local one is free; a list price beside either
@@ -573,6 +590,12 @@ where
         input_tokens: Some((outcome.usage_a.input_tokens + outcome.usage_b.input_tokens) as i64),
         output_tokens: Some((outcome.usage_a.output_tokens + outcome.usage_b.output_tokens) as i64),
         cost_micros,
+        // An engine that cites nothing at all has not shown that its claims
+        // are ungrounded, so nothing is marked.
+        sources: sources
+            .iter()
+            .any(|source| !source.segments.is_empty())
+            .then_some(sources),
         template_id: Some(template.slug.clone()),
         origin_device_id: "local".to_owned(),
     };

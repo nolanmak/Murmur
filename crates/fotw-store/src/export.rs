@@ -569,6 +569,9 @@ row_type!(
         input_tokens: Option<i64>,
         output_tokens: Option<i64>,
         cost_micros: Option<i64>,
+        /// Which segments each line cites, as stored.
+        #[serde(default)]
+        sources: Option<String>,
         is_current: i64,
         created_at: i64,
         origin_device_id: String,

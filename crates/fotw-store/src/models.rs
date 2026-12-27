@@ -341,6 +341,18 @@ pub struct NewSummary {
     pub output_tokens: Option<i64>,
     /// Billing telemetry.
     pub cost_micros: Option<i64>,
+    /// Which transcript segments each line cites, if that was recorded.
+    pub sources: Option<Vec<LineSource>>,
+}
+
+/// One line of a summary and the segments it cites. No segments means the line
+/// makes a claim and cites nothing.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LineSource {
+    /// Index into the body's lines, split on `\n`.
+    pub line: usize,
+    /// `segments.id` values, in transcript order.
+    pub segments: Vec<String>,
 }
 
 impl NewSummary {
@@ -365,6 +377,7 @@ impl NewSummary {
             input_tokens: None,
             output_tokens: None,
             cost_micros: None,
+            sources: None,
         }
     }
 
@@ -414,11 +427,13 @@ pub struct Summary {
     pub created_at: i64,
     /// The device that generated it.
     pub origin_device_id: String,
+    /// Which transcript segments each line cites, if that was recorded.
+    pub sources: Option<Vec<LineSource>>,
 }
 
 impl Summary {
     pub(crate) const COLUMNS: &'static str = "id, meeting_id, version, template_id, transcript_id, provider, model, \
-         prompt_hash, body_md, coverage, is_current, created_at, origin_device_id, map_reduced";
+         prompt_hash, body_md, coverage, is_current, created_at, origin_device_id, map_reduced, sources";
 
     pub(crate) fn from_row(row: &Row<'_>) -> Result<Self> {
         Ok(Self {
@@ -436,6 +451,10 @@ impl Summary {
             is_current: row.get::<_, i64>(10)? != 0,
             created_at: row.get(11)?,
             origin_device_id: row.get(12)?,
+            // Unreadable is unrecorded: the summary is still worth showing.
+            sources: row
+                .get::<_, Option<String>>(14)?
+                .and_then(|json| serde_json::from_str(&json).ok()),
         })
     }
 }

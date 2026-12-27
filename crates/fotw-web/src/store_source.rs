@@ -184,13 +184,7 @@ impl MeetingSource for StoreSource {
             Err(e) => return Err(map_err(e)),
         };
 
-        let (summary_md, summary_template_id) = db
-            .meetings()
-            .current_summary(id)
-            .map_err(map_err)?
-            .map(|summary| (Some(summary.body_md), summary.template_id))
-            .unwrap_or_default();
-
+        let summary = db.meetings().current_summary(id).map_err(map_err)?;
         let summary_cost_micros = db.meetings().summary_cost_micros(id).map_err(map_err)?;
 
         // Propagates a real database failure instead of folding it into "no
@@ -206,7 +200,35 @@ impl MeetingSource for StoreSource {
             .map_err(map_err)?
             .map(|(body, _)| body);
 
-        let segments = match db.meetings().primary_transcript_id(id).map_err(map_err)? {
+        let transcript = db.meetings().primary_transcript_id(id).map_err(map_err)?;
+        // A later cleanup pass replaces the transcript and its segment ids. A
+        // citation is resolved now, not when it was written, so one that no
+        // longer points anywhere is reported as that.
+        let positions = transcript
+            .as_deref()
+            .map(|transcript| db.meetings().segment_positions(transcript))
+            .transpose()
+            .map_err(map_err)?
+            .unwrap_or_default();
+        let summary_sources = summary
+            .as_ref()
+            .and_then(|summary| summary.sources.as_ref())
+            .into_iter()
+            .flatten()
+            .map(|source| {
+                let segments: Vec<i64> = source
+                    .segments
+                    .iter()
+                    .filter_map(|id| positions.get(id).copied())
+                    .collect();
+                crate::source::SummaryLineSource {
+                    line: source.line,
+                    missing: segments.is_empty() && !source.segments.is_empty(),
+                    segments,
+                }
+            })
+            .collect();
+        let segments = match transcript {
             Some(transcript_id) => db
                 .meetings()
                 .transcript_segments(&transcript_id)
@@ -224,6 +246,9 @@ impl MeetingSource for StoreSource {
             // without a provider configured is a supported state.
             None => Vec::new(),
         };
+        let (summary_md, summary_template_id) = summary
+            .map(|summary| (Some(summary.body_md), summary.template_id))
+            .unwrap_or_default();
 
         let speech_provenance = db
             .speech_provenance(id)
@@ -251,6 +276,7 @@ impl MeetingSource for StoreSource {
             summary_md,
             summary_template_id,
             summary_cost_micros,
+            summary_sources,
             note_md,
             segments,
         }))

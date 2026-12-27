@@ -228,3 +228,74 @@ fn saved_engine_history_comes_from_the_primary_transcript_in_the_real_store() {
         "metadata must not become fabricated transcript text"
     );
 }
+
+/// A citation is kept by segment id and checked when the meeting is read. A
+/// cleanup pass writes the transcript again with new ids, and a time that
+/// merely matches the old line is not the source the summary had.
+#[test]
+fn summary_sources_resolve_against_the_transcript_as_it_is_now() {
+    use fotw_store::{LineSource, NewSummary};
+    use fotw_web::source::SummaryLineSource;
+    let dir = std::env::temp_dir().join(format!("fotw-web-sources-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("db.sqlite3");
+    let key = DbKey::from_bytes([0x34; 32]);
+    let mut db = Db::open(&path, &key).unwrap();
+    let id = db
+        .meetings()
+        .create(NewMeeting::new("test", "UTC"))
+        .unwrap();
+    let lines = [
+        NewSegment::new(0, 1_000, 2_000, "first"),
+        NewSegment::new(1, 3_000, 4_000, "second"),
+    ];
+    let transcript = {
+        let transcript = db
+            .meetings()
+            .create_transcript(&id, "deepgram", "nova-3", true)
+            .unwrap();
+        db.meetings().append_segments(&transcript, &lines).unwrap();
+        transcript
+    };
+    let second = db
+        .meetings()
+        .segment_positions(&transcript)
+        .unwrap()
+        .into_iter()
+        .find_map(|(id, idx)| (idx == 1).then_some(id))
+        .unwrap();
+    let mut summary = NewSummary::new("test", "anthropic", "m", "h", "Cited.\nUncited claim.");
+    summary.sources = Some(vec![
+        LineSource {
+            line: 0,
+            segments: vec!["gone".into(), second],
+        },
+        LineSource {
+            line: 1,
+            segments: vec![],
+        },
+    ]);
+    db.meetings().insert_summary(&id, summary).unwrap();
+    let read = || {
+        StoreSource::new(Db::open(&path, &key).unwrap())
+            .detail(&id)
+            .unwrap()
+            .unwrap()
+            .summary_sources
+    };
+    let line = |line, segments: &[i64], missing| SummaryLineSource {
+        line,
+        segments: segments.to_vec(),
+        missing,
+    };
+    assert_eq!(read(), [line(0, &[1], false), line(1, &[], false)]);
+
+    let replacement = db
+        .meetings()
+        .create_transcript(&id, "parakeet", "v1", false)
+        .unwrap();
+    db.meetings().append_segments(&replacement, &lines).unwrap();
+    db.meetings().set_primary_transcript(&replacement).unwrap();
+    assert_eq!(read(), [line(0, &[], true), line(1, &[], false)]);
+}

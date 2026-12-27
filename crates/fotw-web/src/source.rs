@@ -149,6 +149,10 @@ pub struct MeetingDetail {
     /// Absent when no version ran on an engine billed by the token.
     #[serde(default)]
     pub summary_cost_micros: Option<i64>,
+    /// Which transcript lines each line of the summary rests on. Empty when
+    /// that was not recorded, which says nothing about how grounded it is.
+    #[serde(default)]
+    pub summary_sources: Vec<SummaryLineSource>,
     /// Why there is no summary, when there is none: `no_engine`,
     /// `engine_unresolvable`, `failed` — or `ok` when there is one.
     ///
@@ -182,6 +186,18 @@ pub struct MeetingDetail {
     /// Actual primary-transcript engine history; empty means not recorded.
     #[serde(default)]
     pub speech_provenance: Vec<SavedSpeechEpoch>,
+}
+
+/// One line of the summary, checked against the transcript as it is now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SummaryLineSource {
+    /// Index into `summary_md`'s lines, split on `\n`.
+    pub line: usize,
+    /// [`Segment::idx`] of each cited line that is still in the transcript.
+    pub segments: Vec<i64>,
+    /// The summary cited something that the transcript no longer holds. Always
+    /// false when `segments` is not empty.
+    pub missing: bool,
 }
 
 /// Metadata for one actual engine on the primary transcript's recording clock.

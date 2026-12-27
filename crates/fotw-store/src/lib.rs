@@ -67,7 +67,7 @@ pub use crate::key::DbKey;
 pub use crate::media::{AudioFile, AudioRow, CAPTURE_REVIEW_PREFIX, NewRecording};
 pub use crate::migrations::{LATEST_SCHEMA_VERSION, OwnershipRepair};
 pub use crate::models::{
-    Meeting, NewMeeting, NewSegment, NewSummary, NoteAnchor, StoredSegment, Summary,
+    LineSource, Meeting, NewMeeting, NewSegment, NewSummary, NoteAnchor, StoredSegment, Summary,
 };
 pub use crate::notes::{MAX_NOTE_BYTES, NoteDocument};
 pub use crate::post_pass::{
