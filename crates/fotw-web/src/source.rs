@@ -154,7 +154,8 @@ pub struct MeetingDetail {
     #[serde(default)]
     pub summary_sources: Vec<SummaryLineSource>,
     /// Why there is no summary, when there is none: `no_engine`,
-    /// `engine_unresolvable`, `failed` — or `ok` when there is one.
+    /// `engine_unresolvable`, `failed`, `deferred` (waiting for a recording to
+    /// end) — or `ok` when there is one.
     ///
     /// The renderer used to skip the whole section under
     /// `if (detail.summary_md)`, which made "no engine configured", "engine

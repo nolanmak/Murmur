@@ -645,6 +645,83 @@ mod tests {
         adapter.shutdown().await.unwrap();
     }
 
+    /// Local inference and a live capture compete for the same Mac, so a
+    /// background summary waits. What it had finished is kept.
+    #[tokio::test]
+    async fn a_background_summary_waits_while_a_recording_runs_and_then_finishes() {
+        use fotw_store::{Db, DbKey, NewMeeting, NewSegment};
+        use fotw_summarize::{template::TemplateSet, testing::MockTransport};
+
+        let (adapter, received) = protocol_adapter("Synthetic claim [[seg:0]]").await;
+        let mut answer: Value =
+            serde_json::from_slice(&std::fs::read(received.with_file_name("answer.json")).unwrap())
+                .unwrap();
+        answer["content"] = json!(empty_extraction().to_string());
+        std::fs::write(received.with_file_name("answer-1.json"), answer.to_string()).unwrap();
+
+        let root = tempfile::tempdir().unwrap();
+        let mut db = Db::open(
+            root.path().join("db.sqlite3"),
+            &DbKey::from_bytes([0x29; 32]),
+        )
+        .unwrap();
+        db.put_setting(crate::engine::SETTINGS_KEY, r#"{"policy":"local_only"}"#)
+            .unwrap();
+        let id = db
+            .meetings()
+            .create(NewMeeting::new("test", "UTC"))
+            .unwrap();
+        db.meetings()
+            .create_transcript_with_segments(
+                &id,
+                "synthetic",
+                "synthetic",
+                true,
+                &[NewSegment::new(0, 0, 1000, "a synthetic line")],
+            )
+            .unwrap();
+        let engine = crate::engine::LocalEngine::fixture(
+            Arc::clone(&adapter),
+            db.setting_version(crate::engine::SETTINGS_KEY).unwrap(),
+        );
+        let templates = TemplateSet::builtin();
+        let template = templates.get("general").unwrap();
+        let mut wal = fotw_pipeline::wal::SessionWal::create(
+            crate::retention::sessions_dir(root.path()),
+            16_000,
+            1,
+        )
+        .unwrap();
+        wal.write_system(&[0.25; 160]).unwrap();
+        wal.flush().unwrap();
+        let summarize = |db| {
+            crate::summarize::summarize_meeting_with(
+                db,
+                &engine,
+                &id,
+                template,
+                Arc::new(MockTransport::new()),
+            )
+        };
+        let deferred = summarize(&mut db).await;
+        assert!(
+            matches!(deferred, Err(crate::summarize::SummarizeRunError::Deferred)),
+            "{deferred:?}"
+        );
+        assert!(!received.exists(), "nothing reached the model");
+        // Waiting is not failing: the hourly pass has to find it again.
+        db.meetings()
+            .set_enrich_report(&id, "deferred", None)
+            .unwrap();
+        assert_eq!(db.meetings().needing_summary(10).unwrap(), [id.clone()]);
+
+        wal.finalize().unwrap();
+        let done = summarize(&mut db).await;
+        adapter.shutdown().await.unwrap();
+        done.unwrap();
+        assert!(db.meetings().current_summary(&id).unwrap().is_some());
+    }
+
     #[tokio::test]
     async fn ordinary_prose_does_not_request_json_grammar() {
         let (adapter, received) = protocol_adapter("Ordinary synthetic prose.").await;

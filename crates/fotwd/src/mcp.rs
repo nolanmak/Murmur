@@ -448,6 +448,11 @@ fn enrich_note(doc: &fotw_store::MeetingDoc) -> Option<String> {
              machine ({}), so this meeting has its transcript only.",
             doc.meeting.enrich_detail.as_deref().unwrap_or("unknown")
         )),
+        "deferred" => Some(
+            "No summary yet: it is being made on this Mac and is paused while a recording is in \
+             progress. The transcript below is complete."
+                .to_owned(),
+        ),
         "failed" => Some(format!(
             "No summary: summarization failed for this meeting ({}). The transcript below \
              is complete and unaffected.",

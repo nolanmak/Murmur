@@ -849,6 +849,8 @@ function noSummaryReason(detail) {
         "No summary — the configured engine could not be found: " +
         (detail.enrich_detail || "unknown binary")
       );
+    case "deferred":
+      return "Summary paused — it is made on this Mac, so it waits while a recording is in progress. It continues within an hour of the recording ending.";
     case "failed":
       return "Summary failed: " + (detail.enrich_detail || "no reason was recorded");
     default:
