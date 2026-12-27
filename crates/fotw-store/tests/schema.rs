@@ -61,6 +61,7 @@ const EXPECTED_TABLES: &[&str] = &[
     "speech_epochs",
     "speech_receipts",
     "summaries",
+    "summary_checkpoints",
     "tags",
     "templates",
     "tombstones",

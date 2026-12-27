@@ -297,15 +297,17 @@ mod tests {
         );
     }
 
+    /// An edit can move every chunk boundary after it, so it is the parts
+    /// before it that are kept.
     #[test]
-    fn an_edit_repeats_only_the_parts_that_contain_it() {
+    fn an_edit_late_in_a_meeting_keeps_the_parts_before_it() {
         let (mut db, id) = library();
         let model = Model::new(usize::MAX);
         run(&mut db, &id, &model, &meeting(None)).unwrap();
         let again = Model::new(usize::MAX);
-        run(&mut db, &id, &again, &meeting(Some(3))).unwrap();
-        assert!(again.calls() > 0);
-        assert!(again.calls() < model.calls(), "later parts are unchanged");
+        run(&mut db, &id, &again, &meeting(Some(190))).unwrap();
+        assert!(again.calls() > 0, "the edited part is asked for again");
+        assert!(again.calls() < model.calls(), "earlier parts are kept");
     }
 
     #[test]
