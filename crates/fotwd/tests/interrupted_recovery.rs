@@ -1885,3 +1885,128 @@ fn finalized_capture_ownership_survives_cancelled_blocked_preparation() {
     assert!(fotw_pipeline::capture_clock::CaptureOwner::recover(&dir).is_ok());
     assert_eq!(f.calls.load(Ordering::SeqCst), 0);
 }
+
+/// A stopped capture whose process died before the live finisher ran: no
+/// `no-delivered-audio` marker, and the last padding is past the checkpoint.
+fn killed_while_stopping(
+    write: impl FnOnce(&mut SessionWal),
+) -> (tempfile::TempDir, DbKey, PathBuf) {
+    let root = tempfile::tempdir().unwrap();
+    let key = DbKey::from_bytes([0x5f; 32]);
+    drop(Db::open(root.path().join("db.sqlite3"), &key).unwrap());
+    let mut wal = SessionWal::create(root.path().join("sessions"), 16000, 1).unwrap();
+    let dir = wal.dir().to_owned();
+    wal.checkpoint_capture(1000, true).unwrap();
+    write(&mut wal);
+    wal.flush().unwrap();
+    drop(wal);
+    assert!(!dir.join("no-delivered-audio").exists());
+    (root, key, dir)
+}
+
+fn indexed(root: &std::path::Path, key: &DbKey, dir: &std::path::Path) -> bool {
+    let database = root.join("db.sqlite3");
+    index(&SavedSpeechRecovery::with_parts(
+        Db::open(&database, key).unwrap(),
+        root.to_owned(),
+        Arc::new(|_, _| Err("no model in this fixture".into())),
+        Duration::from_secs(1),
+        Duration::from_secs(1),
+    ));
+    let session = dir.file_name().unwrap().to_str().unwrap();
+    Db::open(&database, key)
+        .unwrap()
+        .session_note_meeting(session)
+        .unwrap()
+        .is_some()
+}
+
+#[test]
+fn gap_padding_left_by_a_crash_during_stop_is_not_a_meeting() {
+    let (root, key, dir) = killed_while_stopping(|wal| {
+        wal.mark_gap(0, 1000, "mic: initially-unavailable").unwrap();
+        wal.write_mic(&vec![0.0; 16000]).unwrap();
+        wal.mark_gap(0, 500, "system: tap-stall-no-buffers")
+            .unwrap();
+        wal.write_system(&vec![0.0; 8000]).unwrap();
+    });
+    let padding = std::fs::read(dir.join("mic.pcm")).unwrap();
+    assert!(
+        !indexed(root.path(), &key, &dir),
+        "padding alone must not create a meeting"
+    );
+    assert_eq!(std::fs::read(dir.join("mic.pcm")).unwrap(), padding);
+}
+
+/// Silence a device delivered is a recording: only samples a recorded gap
+/// accounts for are padding.
+#[test]
+fn delivered_audio_beside_gap_padding_is_still_an_interrupted_meeting() {
+    type Write = fn(&mut SessionWal);
+    let cases: [(&str, Write); 5] = [
+        ("speech after the gap", |wal| {
+            wal.mark_gap(0, 1000, "mic: initially-unavailable").unwrap();
+            let mut pcm = vec![0.0; 16000];
+            *pcm.last_mut().unwrap() = 0.25;
+            wal.write_mic(&pcm).unwrap();
+        }),
+        ("silence no gap explains", |wal| {
+            wal.write_system(&vec![0.0; 16000]).unwrap();
+        }),
+        ("silence longer than the gap", |wal| {
+            wal.mark_gap(0, 1000, "mic: initially-unavailable").unwrap();
+            wal.write_mic(&vec![0.0; 16160]).unwrap();
+        }),
+        ("a gap on the other leg", |wal| {
+            wal.mark_gap(0, 1000, "mic: initially-unavailable").unwrap();
+            wal.write_system(&vec![0.0; 16000]).unwrap();
+        }),
+        ("a gap whose silence was delivered", |wal| {
+            wal.mark_gap(0, 1000, "system: tap-stall-silent").unwrap();
+            wal.write_system(&vec![0.0; 16000]).unwrap();
+        }),
+    ];
+    for (name, write) in cases {
+        let (root, key, dir) = killed_while_stopping(write);
+        assert!(indexed(root.path(), &key, &dir), "{name}");
+    }
+}
+
+/// The saved speech log is not evidence for this status, and reading one that
+/// blocks must not hold it up.
+#[cfg(unix)]
+#[test]
+fn recovery_status_does_not_read_the_session_speech_log() {
+    use fotw_web::speech_recovery::{RecoveryPhase, SpeechRecoveryControl};
+    let mut f = fixture(true, 48000);
+    drop(f.wal.take());
+    let control = owner(&f);
+    index(&control);
+    let id = Db::open(&f.database, &f.key)
+        .unwrap()
+        .session_note_meeting(&f.session)
+        .unwrap()
+        .unwrap();
+    let log = f.dir.join("stt.jsonl");
+    std::fs::remove_file(&log).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&log)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (sent, received) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || sent.send(control.read(&id)).unwrap());
+    let status = received.recv_timeout(Duration::from_secs(3));
+    if status.is_err() {
+        // Give the blocked reader its end of file so the test can finish.
+        drop(std::fs::OpenOptions::new().write(true).open(&log).unwrap());
+    }
+    reader.join().unwrap();
+    let status = status
+        .expect("status waited on the speech log")
+        .expect("status is readable");
+    assert_eq!(status.phase, RecoveryPhase::Incomplete);
+    assert!(status.can_retry);
+}

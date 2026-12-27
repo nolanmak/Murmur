@@ -1,5 +1,6 @@
 //! Linux desktop controls. GTK owns the window and clipboard, Rust owns each capture attempt.
 pub mod capabilities;
+mod insertion;
 mod microphone;
 
 use capabilities::{DisplayProbe, Probe, Probes, Session, StartupError, detect};
@@ -35,6 +36,11 @@ struct View<'a> {
     cancel: bool,
     transcript: &'a str,
     copy: bool,
+    restore: bool,
+    inputs: &'a [microphone::Input],
+    /// The chosen microphone's name, empty for the system default.
+    input: &'a str,
+    choose: bool,
 }
 
 #[derive(Default)]
@@ -49,6 +55,26 @@ struct Desktop {
     clipboard_ready: bool,
     shortcut: Option<X11Shortcut>,
     shortcut_failed: bool,
+    insertion: insertion::Insertion,
+    choice: microphone::Choice,
+    inputs: Vec<microphone::Input>,
+    look: Option<Receiver<AudioLook>>,
+}
+
+/// What the audio server offers, and why a dictation could not start.
+#[derive(Default)]
+struct AudioLook {
+    inputs: Vec<microphone::Input>,
+    issue: Option<String>,
+}
+
+impl AudioLook {
+    fn now(choice: &microphone::Choice) -> Self {
+        Self {
+            inputs: microphone::inputs().unwrap_or_default(),
+            issue: microphone::resolve(choice).err(),
+        }
+    }
 }
 
 struct X11Shortcut {
@@ -83,6 +109,7 @@ impl Desktop {
         use capture::MicrophoneState::Idle;
         if self.audio_issue.is_some()
             || self.attempt.is_some()
+            || self.insertion.busy()
             || self.microphone.state() != Idle
             || !self.dictation.start_manual()
         {
@@ -91,10 +118,13 @@ impl Desktop {
 
         self.outcome = None;
         self.transcript.clear();
+        // Before the microphone opens, while the field still has focus.
+        self.insertion.begin();
         let control = Arc::new(AtomicU8::new(0));
         let receiving = Arc::new(AtomicBool::new(false));
         let startup = self.microphone.clone();
         let cleanup = self.cleanup.clone();
+        let choice = self.choice.clone();
         let worker_control = control.clone();
         let worker_receiving = receiving.clone();
         let (send, result) = mpsc::sync_channel(1);
@@ -102,7 +132,7 @@ impl Desktop {
             .name("murmur-dictation".into())
             .spawn(move || {
                 let result = crate::core::contain_worker(|| {
-                    dictate(worker_control, worker_receiving, startup, cleanup)
+                    dictate(worker_control, worker_receiving, startup, cleanup, choice)
                 });
                 let _ = send.send(result);
             });
@@ -119,6 +149,7 @@ impl Desktop {
             }
             Err(_) => {
                 self.dictation.finish();
+                self.insertion.cancel();
                 self.error("Cannot start dictation. Close and reopen Murmur, then retry.".into());
             }
         }
@@ -144,6 +175,7 @@ impl Desktop {
             "cancel" if self.dictation.cancel() => {
                 let attempt = self.attempt.as_ref().expect("active dictation");
                 attempt.control.store(2, Ordering::Release);
+                self.insertion.cancel();
                 self.outcome = Some(("Cancelled", "No transcript was delivered.".into()));
             }
             "copied"
@@ -151,13 +183,55 @@ impl Desktop {
                     && self.dictation.phase == Phase::Idle
                     && !self.transcript.is_empty() =>
             {
+                // The copy replaced the clipboard, so there is nothing to
+                // give back.
+                self.insertion.cancel();
                 self.outcome = Some((
                     "Transcript copied",
                     "Paste into your destination app.".into(),
                 ));
             }
-            _ => {}
+            // The list was opened.
+            "inputs" => self.look(),
+            "restore" => {
+                self.insertion.restore();
+            }
+            _ => {
+                if let Some(name) = command.strip_prefix("input ")
+                    && self.dictation.phase == Phase::Idle
+                {
+                    self.choose(name);
+                }
+            }
         }
+    }
+
+    /// Ask the audio server again, off this thread: it can take seconds to
+    /// answer, and the shortcut must keep being read.
+    fn look(&mut self) {
+        let (send, look) = mpsc::sync_channel(1);
+        let choice = self.choice.clone();
+        let spawned = thread::Builder::new()
+            .name("murmur-audio-look".into())
+            .spawn(move || {
+                let _ = send.send(AudioLook::now(&choice));
+            });
+        if spawned.is_ok() {
+            self.look = Some(look);
+        }
+    }
+
+    fn choose(&mut self, name: &str) {
+        self.choice.microphone = (!name.is_empty()).then(|| name.into());
+        // It applies to this run even if it cannot be remembered.
+        let saved = microphone::Choice::path().and_then(|path| self.choice.save(&path));
+        self.outcome = saved.err().map(|error| {
+            (
+                "Microphone chosen",
+                format!("{error} It is used until Murmur closes."),
+            )
+        });
+        self.look();
     }
 
     fn shortcut_command(&mut self, command: &str, now: Instant) {
@@ -224,7 +298,57 @@ impl Desktop {
         }
     }
 
+    fn review(&mut self) {
+        self.outcome = Some((
+            "Review transcript",
+            if self.clipboard_ready {
+                "Select Copy transcript, then paste into your destination app."
+            } else {
+                "Clipboard unavailable. Read your transcript below."
+            }
+            .into(),
+        ));
+    }
+
+    fn delivered(&mut self, outcome: insertion::Outcome) {
+        use insertion::Outcome;
+        self.outcome = Some(match outcome {
+            Outcome::Review => return self.review(),
+            Outcome::Sent => (
+                "Paste sent",
+                "Check that the text arrived. If not, copy it from below.".into(),
+            ),
+            Outcome::Unconfirmed => (
+                "Delivery not confirmed",
+                "The text may already be in your document. Check before copying it from below."
+                    .into(),
+            ),
+            Outcome::Restored => (
+                "Clipboard restored",
+                "It is kept while Murmur is open.".into(),
+            ),
+            Outcome::ClipboardChanged => (
+                "Clipboard left as it is",
+                "Something else was copied since the text was pasted.".into(),
+            ),
+        });
+    }
+
     fn poll(&mut self) {
+        if let Some(outcome) = self.insertion.poll() {
+            self.delivered(outcome);
+        }
+        if let Some(look) = &self.look {
+            match look.try_recv() {
+                Ok(look) => {
+                    self.inputs = look.inputs;
+                    self.audio_issue = look.issue;
+                    self.look = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.look = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
         let Some(attempt) = &self.attempt else { return };
         let result = match attempt.result.try_recv() {
             Ok(result) => result,
@@ -249,24 +373,24 @@ impl Desktop {
         let _ = attempt.worker.join();
         match self.dictation.complete(attempt.generation, result) {
             Some(CompletionEffect::Transcript(text)) => {
+                if self.insertion.finish(&text) {
+                    self.outcome = Some(("Inserting…", String::new()));
+                } else {
+                    self.review();
+                }
                 self.transcript = text;
-                self.outcome = Some((
-                    "Review transcript",
-                    if self.clipboard_ready {
-                        "Select Copy transcript, then paste into your destination app."
-                    } else {
-                        "Clipboard unavailable. Read your transcript below."
-                    }
-                    .into(),
-                ));
             }
             Some(CompletionEffect::Empty) => {
+                self.insertion.cancel();
                 self.outcome = Some((
                     crate::core::NO_SPEECH,
                     "Check the input level in Sound Settings and try again.".into(),
                 ))
             }
-            Some(CompletionEffect::Error(error)) => self.error(error),
+            Some(CompletionEffect::Error(error)) => {
+                self.insertion.cancel();
+                self.error(error);
+            }
             None => {}
         }
     }
@@ -291,7 +415,9 @@ impl Desktop {
             self.outcome.as_ref().map_or(
                 (
                     activity,
-                    if self.shortcut.is_some() {
+                    if self.shortcut.is_some() && self.insertion.available() {
+                        "Hold Control in a text field to dictate into it, or use Start and copy the result here."
+                    } else if self.shortcut.is_some() {
                         "Hold Control or use Start to dictate. Review and copy the result here."
                     } else {
                         "Use Start to dictate. Review and copy the result here."
@@ -311,12 +437,17 @@ impl Desktop {
             },
             start: phase == Phase::Idle
                 && self.attempt.is_none()
+                && !self.insertion.busy()
                 && mic == Mic::Idle
                 && self.audio_issue.is_none(),
             stop: activity == "Recording",
             cancel: phase != Phase::Idle,
             transcript: &self.transcript,
             copy: self.clipboard_ready && !self.transcript.is_empty(),
+            restore: phase == Phase::Idle && self.insertion.can_restore(),
+            inputs: &self.inputs,
+            input: self.choice.microphone.as_deref().unwrap_or_default(),
+            choose: phase == Phase::Idle && self.attempt.is_none(),
         }
     }
 
@@ -343,6 +474,7 @@ fn dictate(
     receiving: Arc<AtomicBool>,
     startup: MicrophoneStartup,
     cleanup: CleanupService,
+    choice: microphone::Choice,
 ) -> Result<String, String> {
     let settings = crate::speech::Selection::load(crate::speech::Settings::path());
     let offline = NetworkPolicy::load(&NetworkPolicy::path()?)?.offline_all;
@@ -360,15 +492,17 @@ fn dictate(
                 "{error}\nConfigure speech with murmur speech, or select an installed local engine."
             )
         })?;
+    let changes = fotw_audio::device_change::DeviceChangeSignal::new();
+    let watched = changes.clone();
     capture::block_on_detached(async {
         let raw = capture::run_provider_raw_with_preparation(
-            InputPreparation::new(microphone::Microphone::prepare),
+            InputPreparation::new(move || microphone::Microphone::prepare(&choice, watched)),
             provider,
             control.clone(),
             receiving,
             crate::fallback::Progress::default(),
             startup,
-            fotw_audio::device_change::DeviceChangeSignal::new(),
+            changes,
             profile.clone(),
         )
         .await?;
@@ -481,13 +615,21 @@ pub fn run() -> Result<(), String> {
             ),
             include_str!("wayland_adapter.py"),
         ]),
-        || microphone::default_input().map(|_| ()),
+        AudioLook::now,
+        || {
+            insertion::Insertion::x11(|| {
+                let mut adapter = Command::new("python3");
+                adapter.args(["-I", "-u", "-c", include_str!("x11_insertion.py"), "gui"]);
+                adapter
+            })
+        },
     )
 }
 
 fn run_frontend(
     command: &mut Command,
-    probe_audio: impl FnOnce() -> Result<(), String>,
+    look: impl FnOnce(&microphone::Choice) -> AudioLook,
+    insert: impl FnOnce() -> insertion::Insertion,
 ) -> Result<(), String> {
     let mut ui = command
         .stdin(Stdio::piped())
@@ -515,13 +657,14 @@ fn run_frontend(
         return Err("Cannot start the Murmur window input handler.".into());
     }
 
-    let mut audio_issue = None;
+    let choice = microphone::Choice::path()
+        .map(|path| microphone::Choice::load(&path))
+        .unwrap_or_default();
+    let mut audio = AudioLook::default();
     let startup = match receive.recv_timeout(Duration::from_secs(5)) {
         Ok(line) => startup_capabilities(&line, || {
-            audio_issue = probe_audio()
-                .err()
-                .map(|error| format!("{error} Reopen Murmur after restoring microphone access."));
-            if audio_issue.is_none() {
+            audio = look(&choice);
+            if audio.issue.is_none() {
                 Probe::Ready
             } else {
                 Probe::Failed
@@ -532,7 +675,7 @@ fn run_frontend(
         }
         Err(RecvTimeoutError::Disconnected) => Err(UI_HELP.into()),
     };
-    let caps = match startup {
+    let mut caps = match startup {
         Ok(caps) => caps,
         Err(error) => {
             drop(receive);
@@ -541,6 +684,17 @@ fn run_frontend(
             return Err(error);
         }
     };
+    // Wayland has no adapter: it does not let one app paste into another.
+    let insertion = if caps.session == Session::X11 {
+        insert()
+    } else {
+        Default::default()
+    };
+    if insertion.available() {
+        caps.insertion = Probe::Ready;
+    } else if caps.session == Session::X11 {
+        caps.insertion = Probe::Failed;
+    }
     let shortcut = if caps.session == Session::Wayland && caps.bus.is_ready() {
         "Enable in window".into()
     } else {
@@ -551,13 +705,16 @@ fn run_frontend(
         caps.session, caps.bus, caps.audio, caps.insertion, caps.clipboard, caps.indicator
     );
     let mut desktop = Desktop {
-        audio_issue,
+        audio_issue: audio.issue,
+        inputs: audio.inputs,
+        choice,
         clipboard_ready: caps.clipboard.is_ready(),
         shortcut: caps
             .shortcut
             .is_ready()
             .then(|| X11Shortcut::new(Instant::now())),
         shortcut_failed: caps.shortcut == Probe::Failed,
+        insertion,
         ..Desktop::default()
     };
     let mut last = String::new();
@@ -615,6 +772,227 @@ fn run_frontend(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An adapter that answers each command in turn with the next status in
+    /// `replies`, and records what it was sent in `log`.
+    fn stub(dir: &std::path::Path, replies: &str) -> insertion::Adapter {
+        let script = format!(
+            "for status in {replies}; do IFS= read -r line || exit 0; \
+             printf '%s\\n' \"$line\" >> \"$1/log\"; \
+             [ \"$status\" = die ] && exit 1; \
+             [ \"$status\" = hang ] && exec sleep 30; \
+             printf '{{\"status\":\"%s\"}}\\n' \"$status\"; done; \
+             cat >> \"$1/log\"; : > \"$1/exited\""
+        );
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", &script, "sh"]).arg(dir);
+        insertion::Adapter::spawn(command).unwrap()
+    }
+
+    fn sent(dir: &std::path::Path) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(dir.join("log"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn poll_until(desktop: &mut Desktop, done: impl Fn(&Desktop) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done(desktop) {
+            assert!(Instant::now() < deadline, "{:?}", desktop.view().status);
+            desktop.poll();
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// One dictation of `text` into a field, up to the adapter's outcome.
+    fn deliver(dir: &std::path::Path, replies: &str, text: &str) -> Desktop {
+        let mut desktop = Desktop {
+            clipboard_ready: true,
+            insertion: insertion::Insertion::with_adapter(stub(dir, replies)),
+            ..Desktop::default()
+        };
+        desktop.insertion.begin();
+        let (send, _) = start_fixture(&mut desktop);
+        desktop.command("stop");
+        send.send(Ok(text.into())).unwrap();
+        poll_until(&mut desktop, |d| {
+            d.dictation.phase == Phase::Idle && !d.insertion.busy()
+        });
+        desktop
+    }
+
+    const FIXTURE: &str = "Synthetic café — 東京! '$(x)'";
+
+    #[test]
+    fn a_dictation_is_sent_to_the_field_it_started_in_and_never_claimed_as_inserted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desktop = deliver(dir.path(), "ready paste-attempted restored", FIXTURE);
+        assert_eq!(
+            sent(dir.path()),
+            [
+                serde_json::json!({"command": "start"}),
+                serde_json::json!({"command": "finish", "text": FIXTURE}),
+            ]
+        );
+        let view = desktop.view();
+        assert_eq!(view.status, "Paste sent");
+        assert!(view.detail.contains("Check"), "{}", view.detail);
+        assert_eq!(view.transcript, FIXTURE, "kept until the user has checked");
+        assert!(view.copy && view.restore && view.start);
+
+        desktop.command("restore");
+        poll_until(&mut desktop, |d| !d.insertion.busy());
+        assert_eq!(desktop.view().status, "Clipboard restored");
+        assert!(!desktop.view().restore);
+        assert_eq!(sent(dir.path())[2]["command"], "restore");
+    }
+
+    #[test]
+    fn a_field_that_changed_or_cannot_be_trusted_falls_back_to_review() {
+        for replies in [
+            "ready review",
+            "review-only review",
+            "ready review-restored",
+            "ready review-clipboard-changed",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let desktop = deliver(dir.path(), replies, FIXTURE);
+            let view = desktop.view();
+            assert_eq!(view.status, "Review transcript", "{replies}");
+            assert_eq!(view.transcript, FIXTURE, "{replies}");
+            assert!(view.copy && !view.restore, "{replies}");
+        }
+    }
+
+    #[test]
+    fn an_adapter_that_dies_after_it_was_asked_to_paste_leaves_the_outcome_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let desktop = deliver(dir.path(), "ready die", FIXTURE);
+        let view = desktop.view();
+        assert_eq!(view.status, "Delivery not confirmed");
+        assert!(view.detail.contains("may already"), "{}", view.detail);
+        assert_eq!(view.transcript, FIXTURE);
+        assert!(view.copy && !view.restore && view.start);
+    }
+
+    #[test]
+    fn an_adapter_that_stops_answering_is_given_up_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desktop = Desktop {
+            insertion: insertion::Insertion::with_adapter(stub(dir.path(), "ready hang")),
+            ..Desktop::default()
+        };
+        desktop.insertion.reply_deadline = Duration::from_millis(200);
+        desktop.insertion.begin();
+        let (send, _) = start_fixture(&mut desktop);
+        desktop.command("stop");
+        send.send(Ok(FIXTURE.into())).unwrap();
+        poll_until(&mut desktop, |d| !d.view().transcript.is_empty());
+        assert_eq!(desktop.view().status, "Inserting…");
+        assert!(!desktop.view().start, "one delivery at a time");
+        poll_until(&mut desktop, |d| !d.insertion.busy());
+        assert_eq!(desktop.view().status, "Delivery not confirmed");
+    }
+
+    #[test]
+    fn a_dead_adapter_costs_insertion_and_not_the_dictation() {
+        let dir = tempfile::tempdir().unwrap();
+        let desktop = deliver(dir.path(), "die", FIXTURE);
+        // It never saw the text, so nothing can have been pasted.
+        assert_eq!(desktop.view().status, "Review transcript");
+        assert_eq!(desktop.view().transcript, FIXTURE);
+    }
+
+    #[test]
+    fn a_cancelled_dictation_is_never_sent_to_the_adapter() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desktop = Desktop {
+            insertion: insertion::Insertion::with_adapter(stub(dir.path(), "ready cancelled")),
+            ..Desktop::default()
+        };
+        desktop.insertion.begin();
+        let (send, _) = start_fixture(&mut desktop);
+        desktop.command("stop");
+        desktop.command("cancel");
+        send.send(Ok(FIXTURE.into())).unwrap();
+        poll_until(&mut desktop, |d| d.attempt.is_none());
+        poll_until(&mut desktop, |_| sent(dir.path()).len() == 2);
+        assert_eq!(sent(dir.path())[1]["command"], "cancel");
+        assert_eq!(desktop.view().status, "Cancelled");
+    }
+
+    #[test]
+    fn an_empty_or_failed_dictation_releases_the_field() {
+        for result in [Ok(String::new()), Err("Synthetic failure".to_string())] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut desktop = Desktop {
+                insertion: insertion::Insertion::with_adapter(stub(dir.path(), "ready cancelled")),
+                ..Desktop::default()
+            };
+            desktop.insertion.begin();
+            let (send, _) = start_fixture(&mut desktop);
+            desktop.command("stop");
+            send.send(result).unwrap();
+            poll_until(&mut desktop, |_| sent(dir.path()).len() == 2);
+            assert_eq!(sent(dir.path())[1]["command"], "cancel");
+        }
+    }
+
+    #[test]
+    fn copying_or_a_new_dictation_gives_up_the_previous_clipboard() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut desktop = deliver(
+            dir.path(),
+            "ready paste-attempted clipboard-changed",
+            FIXTURE,
+        );
+        // GTK has already taken the clipboard when it reports a copy.
+        desktop.command("copied");
+        assert_eq!(desktop.view().status, "Transcript copied");
+        assert!(!desktop.view().restore);
+        poll_until(&mut desktop, |_| sent(dir.path()).len() == 3);
+        assert_eq!(sent(dir.path())[2]["command"], "cancel");
+    }
+
+    /// X11 forgets a clipboard when its owner exits.
+    #[test]
+    fn a_restored_clipboard_outlives_the_next_dictation_until_that_one_pastes() {
+        let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // The stub writes this once its input closes, just before it exits.
+        let gone = |dir: &tempfile::TempDir| dir.path().join("exited").exists();
+        let mut desktop = deliver(first.path(), "ready paste-attempted restored", FIXTURE);
+        for (replies, survives) in [("ready review", true), ("ready paste-attempted", false)] {
+            desktop.insertion.set_spare(stub(second.path(), replies));
+            desktop.insertion.begin();
+            let (send, _) = start_fixture(&mut desktop);
+            desktop.command("stop");
+            send.send(Ok(FIXTURE.into())).unwrap();
+            poll_until(&mut desktop, |d| {
+                d.dictation.phase == Phase::Idle && !d.insertion.busy()
+            });
+            if survives {
+                thread::sleep(Duration::from_millis(100));
+                assert!(!gone(&first), "the user's clipboard was dropped");
+            } else {
+                poll_until(&mut desktop, |_| gone(&first));
+            }
+        }
+        assert_eq!(sent(first.path())[2]["command"], "restore");
+    }
+
+    #[test]
+    fn without_an_adapter_every_dictation_is_reviewed() {
+        let mut desktop = Desktop::default();
+        desktop.insertion.begin();
+        let (send, _) = start_fixture(&mut desktop);
+        desktop.command("stop");
+        send.send(Ok(FIXTURE.into())).unwrap();
+        poll_until(&mut desktop, |d| d.attempt.is_none());
+        assert_eq!(desktop.view().status, "Review transcript");
+        assert!(!desktop.view().restore);
+    }
 
     fn start_fixture(
         desktop: &mut Desktop,
@@ -707,7 +1085,8 @@ mod tests {
     fn headless_frontend_is_reaped_even_if_it_waits_for_input() {
         let result = run_frontend(
             Command::new("/bin/sh").args(["-c", "printf 'display-missing\\n'; read -r unused"]),
-            || panic!("audio probed in headless mode"),
+            |_| panic!("audio probed in headless mode"),
+            || panic!("insertion probed in headless mode"),
         );
         assert!(
             result
@@ -723,7 +1102,8 @@ mod tests {
                 "-c",
                 "printf 'ready x11 missing ready ready ready\n'; exec 1>&-; cat >/dev/null; exec sleep 5",
             ]),
-            || Ok(()),
+            |_| AudioLook::default(),
+            insertion::Insertion::default,
         );
         assert_eq!(result.unwrap_err(), UI_HELP);
     }

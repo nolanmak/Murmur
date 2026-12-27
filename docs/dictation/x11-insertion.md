@@ -4,8 +4,34 @@ The Linux delivery entry point is `murmur x11-insert gui|terminal`. It accepts
 one utterance over stdin as newline-delimited JSON. It requires Python 3.10+,
 python-xlib and an X11 desktop with XFIXES. Automatic delivery also needs
 XTEST, an EWMH window manager, PyGObject with the Atspi 2.0 typelib, and
-application accessibility support. Linux desktop capture and
-hotkey integration are separate. Wayland sessions are refused.
+application accessibility support. Wayland sessions are refused.
+
+## In the dictation window
+
+`murmur run` uses the same adapter for every dictation on X11. Hold Control in
+a text field, speak and release: the text is pasted into that field if it is
+still focused. The window then says **Paste sent**, not that the text arrived,
+because X11 gives no confirmation. It keeps the transcript to copy, and
+**Restore clipboard** puts back what was copied before. Starting another
+dictation does that too.
+
+The transcript is only shown for review when the field changed, is a password
+field or a terminal, or cannot be identified, and when the text has more than
+one line. The Start button always leads to review, since pressing it moves
+focus to Murmur. Moving to another window before the result arrives cancels a
+held dictation, as it does without insertion. If the adapter stops answering
+after it was given the text, the window says that delivery is not confirmed.
+If the adapter cannot start, dictation works as before with review and copy.
+
+One adapter process serves one dictation, and the next one is started ahead of
+time. X11 clipboard contents last only as long as the process that owns them,
+so an adapter that gave the clipboard back stays until a later paste has taken
+the contents over, or until Murmur closes.
+
+## Protocol
+
+Before `start`, `{"command":"probe"}` replies `available`, or `review-only` when
+the display cannot paste.
 
 1. Send `{"command":"start"}` **before** capture while the intended field is
    focused. The adapter replies with `ready` or `review-only`.
@@ -87,4 +113,7 @@ their original contents. Seed the clipboard with synthetic text plus a second
 format, restore after the field check and inspect both formats. For the
 ownership race, copy a different fixture before requesting restore and check
 that it remains on the clipboard. Record versions, outcome and exact synthetic
-field contents for each case. No native X11 session was used for this change.
+field contents for each case. CI runs the GTK entry, editor, password, changed-field
+and clipboard cases in a real X11 session under Xvfb
+([desktop session test](../../crates/murmur/tests/linux_desktop_session.py)). The
+rows above need the named applications on a real desktop.

@@ -70,7 +70,7 @@ impl HoldSpace {
                     },
                     Dictating | Cancelled => Action {
                         consume: true,
-                        command: Some(Command::Finish),
+                        command: matches!(previous, Dictating).then_some(Command::Finish),
                         ..Action::default()
                     },
                     _ => Action::default(),

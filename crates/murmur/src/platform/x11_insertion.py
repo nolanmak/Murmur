@@ -457,7 +457,11 @@ def run(profile):
                 except (ValueError, RecursionError):
                     command = None
                 status = "invalid-command"
-                if command == "start" and delivery is None:
+                if command == "probe" and delivery is None:
+                    # Lets a caller start this process ahead of the dictation
+                    # it will serve, and learn whether it can paste at all.
+                    status = "available" if backend.can_dispatch else "review-only"
+                elif command == "start" and delivery is None:
                     delivery = Delivery(backend, profile)
                     status = (
                         "ready" if delivery.target.kind == "editable"
