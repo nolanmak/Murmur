@@ -15,6 +15,7 @@ Gtk, Gdk = UI["Gtk"], UI["Gdk"]
 WINDOW = UI["window"]
 LONG_ERROR = ("Microphone unavailable. Allow microphone access in Sound Settings. "
               "Then reconnect the input device and retry. ") * 10 + "x" * 240
+LONG_NAME = "Fixture Conference Speakerphone Pro (USB Audio) Mono Fallback"
 SYNTHETIC = "Synthetic transcript for the Murmur desktop indicator."
 STATES = (
     ("Idle", "Use Start to dictate.", "", True, False, False),
@@ -49,7 +50,8 @@ class IndicatorLayout(unittest.TestCase):
             with self.subTest(status=status):
                 UI["render"](dict(status=status, detail=detail, transcript=transcript,
                                   start=start, stop=stop, cancel=cancel, copy=bool(transcript),
-                                  restore=status == "Paste sent"))
+                                  restore=status == "Paste sent", choose=not cancel,
+                                  inputs=[dict(name="fixture", label=LONG_NAME)], input="fixture"))
                 # Allocate synchronously, including after a review pane is shown.
                 WINDOW.check_resize()
                 settle()
