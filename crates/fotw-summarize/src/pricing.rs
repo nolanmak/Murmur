@@ -1,11 +1,8 @@
 //! The dated price table (spec 8.2, SUM-11).
 //!
-//! **Never hardcode a price without an effective-from date.** Spec 7.1 says it
-//! about STT and spec 8.2 proves why for LLMs in the same breath: Sonnet 5's
-//! introductory $2/$10 **expires 2026-08-31**, three weeks after the spec was
-//! written, reverting to $3/$15. A single `const SONNET_INPUT` somewhere is a
-//! cost estimator that silently understates by a third on a date nobody
-//! diaried.
+//! **Never hardcode a price without an effective-from date.** A single
+//! `const SONNET_INPUT` somewhere is a cost that silently changes for every
+//! past meeting on the day somebody updates it.
 //!
 //! So the table is a list of `(model, effective_from)` rows and
 //! [`price_for`] picks the row in force on a given date. Adding the next
@@ -34,9 +31,11 @@ pub struct Price {
 
 /// Published prices, oldest first per model (spec 8.2).
 ///
-/// The Sonnet 5 row for 2026-08-31 is the repricing spec 8.2 asks to ship
-/// *now* rather than on the day. It is not a guess: the spec states the
-/// introductory rate expires on that date and reverts to $3/$15.
+/// Checked against <https://platform.claude.com/docs/en/about-claude/pricing>
+/// on 2026-12-27. That page gives no date for a price that has not changed, so
+/// `2026-01-01` means "every date this app has run on". Sonnet 5 launched with
+/// $2/$10 as an introductory price ending 2026-08-31; the page now says that is
+/// the standard price and the increase will not occur.
 pub const PRICES: &[Price] = &[
     Price {
         model: crate::capabilities::MODEL_OPUS_5,
@@ -49,12 +48,6 @@ pub const PRICES: &[Price] = &[
         effective_from: "2026-01-01",
         input_per_mtok_usd: 2.0,
         output_per_mtok_usd: 10.0,
-    },
-    Price {
-        model: crate::capabilities::MODEL_SONNET_5,
-        effective_from: "2026-08-31",
-        input_per_mtok_usd: 3.0,
-        output_per_mtok_usd: 15.0,
     },
     Price {
         model: crate::capabilities::MODEL_HAIKU_4_5,
@@ -78,7 +71,11 @@ pub const CACHE_READ_MULTIPLIER: f64 = 0.1;
 /// because users spend their own money).
 #[must_use]
 pub fn price_for(model: &str, date: &str) -> Option<&'static Price> {
-    PRICES
+    in_force(PRICES, model, date)
+}
+
+fn in_force<'a>(prices: &'a [Price], model: &str, date: &str) -> Option<&'a Price> {
+    prices
         .iter()
         .rfind(|price| price.model == model && price.effective_from <= date)
 }
@@ -105,26 +102,68 @@ pub fn cost_usd(price: &Price, usage: &Usage, write_ttl: CacheTtl) -> f64 {
         + usage.output_tokens as f64 * per_output
 }
 
+/// Millionths of a USD for a run's calls, each on its own model, or `None` if
+/// any of them has no known price: part of a total would read as all of it.
+#[must_use]
+pub fn run_cost_micros(calls: &[(&str, &Usage)], write_ttl: CacheTtl, date: &str) -> Option<i64> {
+    let mut usd = 0.0;
+    for (model, usage) in calls {
+        usd += cost_usd(price_for(model, date)?, usage, write_ttl);
+    }
+    // Far below f64's exact range: a million dollars is 1e12.
+    Some((usd * 1_000_000.0).round() as i64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::capabilities::{MODEL_HAIKU_4_5, MODEL_OPUS_5, MODEL_SONNET_5};
 
     #[test]
-    fn sonnet_5_reprices_on_the_last_day_of_august_2026() {
-        // Spec 8.2's warning, encoded rather than diarized. If this ever fails
-        // it is because somebody edited a row instead of appending one, and a
-        // meeting summarized in July is now costed at August's prices.
-        let before = price_for(MODEL_SONNET_5, "2026-08-30").expect("priced");
-        assert!((before.input_per_mtok_usd - 2.0).abs() < f64::EPSILON);
-        assert!((before.output_per_mtok_usd - 10.0).abs() < f64::EPSILON);
+    fn the_newest_row_in_force_wins_and_earlier_dates_keep_theirs() {
+        let row = |effective_from, input| Price {
+            model: "m",
+            effective_from,
+            input_per_mtok_usd: input,
+            output_per_mtok_usd: 1.0,
+        };
+        let table = [row("2026-01-01", 2.0), row("2026-09-01", 3.0)];
+        let input = |date| in_force(&table, "m", date).map(|p| p.input_per_mtok_usd);
+        assert_eq!(input("2025-12-31"), None);
+        assert_eq!(input("2026-08-31"), Some(2.0));
+        assert_eq!(input("2026-09-01"), Some(3.0));
+        assert_eq!(input("2027-01-15"), Some(3.0));
+    }
 
-        let after = price_for(MODEL_SONNET_5, "2026-08-31").expect("priced");
-        assert!((after.input_per_mtok_usd - 3.0).abs() < f64::EPSILON);
-        assert!((after.output_per_mtok_usd - 15.0).abs() < f64::EPSILON);
+    #[test]
+    fn sonnet_5_kept_its_introductory_price() {
+        // The table used to raise it to $3/$15 on 2026-08-31. Anthropic
+        // cancelled that increase, so every later summary read as a third
+        // dearer than it was.
+        for date in ["2026-08-30", "2026-08-31", "2026-09-01", "2026-12-27"] {
+            let price = price_for(MODEL_SONNET_5, date).expect("priced");
+            assert!(
+                (price.input_per_mtok_usd - 2.0).abs() < f64::EPSILON,
+                "{date}"
+            );
+            assert!(
+                (price.output_per_mtok_usd - 10.0).abs() < f64::EPSILON,
+                "{date}"
+            );
+        }
+    }
 
-        let later = price_for(MODEL_SONNET_5, "2027-01-15").expect("priced");
-        assert_eq!(later, after, "the newest row in force must win");
+    #[test]
+    fn a_run_is_priced_per_model_and_an_unknown_model_prices_nothing() {
+        let usage = Usage {
+            input_tokens: 1_000_000,
+            ..Usage::default()
+        };
+        let cost =
+            |a, b| run_cost_micros(&[(a, &usage), (b, &usage)], CacheTtl::None, "2026-12-27");
+        assert_eq!(cost(MODEL_OPUS_5, MODEL_HAIKU_4_5), Some(6_000_000));
+        // Half a total would read as the whole one.
+        assert_eq!(cost(MODEL_OPUS_5, "gpt-9"), None);
     }
 
     #[test]

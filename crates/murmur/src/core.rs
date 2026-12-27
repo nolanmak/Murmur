@@ -101,6 +101,9 @@ impl Dictation {
         self.finish();
         Some(effect)
     }
+    pub fn stop_if_due(&mut self, elapsed: std::time::Duration) -> bool {
+        elapsed >= std::time::Duration::from_secs(120) && self.stop()
+    }
     pub fn stop(&mut self) -> bool {
         if self.phase == Phase::Recording {
             self.phase = Phase::Processing;

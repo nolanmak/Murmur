@@ -145,6 +145,10 @@ pub struct MeetingDetail {
     /// The template identifier recorded on the current summary, if known.
     #[serde(default)]
     pub summary_template_id: Option<String>,
+    /// Millionths of a USD, at list prices, for every version of the summary.
+    /// Absent when no version ran on an engine billed by the token.
+    #[serde(default)]
+    pub summary_cost_micros: Option<i64>,
     /// Why there is no summary, when there is none: `no_engine`,
     /// `engine_unresolvable`, `failed` — or `ok` when there is one.
     ///

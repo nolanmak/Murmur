@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Murmur
-Comment=Record, review, and copy dictation
+Comment=Dictate into the focused field, or review and copy
 Exec=murmur run
 Terminal=false
 Categories=Utility;Accessibility;

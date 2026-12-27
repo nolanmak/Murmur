@@ -34,19 +34,6 @@ pub enum Command {
     Which,
 }
 
-impl Command {
-    /// Whether applying this command may depend on the local engine, so the
-    /// worker probes its readiness before the result reaches the UI.
-    pub fn may_need_local(self) -> bool {
-        !matches!(self, Command::Which | Command::Use(Target::Deepgram))
-    }
-    /// Whether applying this command may land on cloud-only Deepgram, so the
-    /// worker checks that a key loads. Backup falls back to local without one.
-    pub fn may_need_cloud(self) -> bool {
-        matches!(self, Command::Undo | Command::Use(Target::Deepgram))
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Decision {
     /// Save `to` for the next utterance and show `message`.
@@ -161,6 +148,19 @@ pub fn decide(
             _ => "Nothing to undo".into(),
         });
     };
+    switch(target, current, offline_all, local, cloud_key)
+}
+
+/// Decide a switch to `target`, however it was asked for: by voice or by the
+/// chord (`crate::engine_hotkey`). The same rules hold for both.
+pub fn switch(
+    target: Provider,
+    current: Option<&Provider>,
+    offline_all: bool,
+    local: &Result<(), String>,
+    cloud_key: &Result<(), String>,
+) -> Decision {
+    let current_label = current.map(label).unwrap_or("the current setting");
     if current == Some(&target) {
         return Decision::Report(format!("Already using {}", label(&target)));
     }
@@ -190,7 +190,35 @@ pub fn decide(
     }
 }
 
-/// Probe the local engine a spoken switch would land on, in the profile's
+/// Everything a switch to `target` must pass before it is saved: the local
+/// engine it needs is loaded and takes `language`, and cloud-only has a key.
+/// `target` is `None` for a command that names no engine.
+pub async fn probe(
+    target: Option<&Provider>,
+    settings: Option<&crate::speech::Settings>,
+    language: &str,
+    cloud_key: impl FnOnce() -> Result<(), String>,
+) -> (Result<(), String>, Result<(), String>) {
+    let local = match (target.and_then(Provider::local_engine), settings) {
+        // Switching to streaming needs it loaded and warm.
+        _ if target == Some(&Provider::LocalStreaming) => {
+            crate::local_streaming::Endpoint::shared()
+                .switch_probe(language)
+                .await
+        }
+        (None, _) => Ok(()),
+        (Some(_), None) => Err("Speech settings are invalid".to_string()),
+        (Some(engine), Some(settings)) => probe_local(settings, engine, language).await,
+    };
+    let cloud = if target == Some(&Provider::Deepgram) {
+        cloud_key()
+    } else {
+        Ok(())
+    };
+    (local, cloud)
+}
+
+/// Probe the local engine a switch would land on, in the profile's
 /// language, so the switch is refused rather than saved when that engine
 /// could not take the next dictation.
 pub async fn probe_local(

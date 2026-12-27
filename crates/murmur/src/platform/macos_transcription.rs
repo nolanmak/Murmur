@@ -1,5 +1,6 @@
 //! Native Transcription menu (nolanmak/murmur-deprecated#101): one checked engine choice, the explicit
 //! Parakeet model install, and the local models' licenses.
+use crate::engine_hotkey::{Availability, menu_label};
 use crate::speech::Provider;
 use muda::{CheckMenuItem, MenuItem, PredefinedMenuItem, Submenu};
 
@@ -91,10 +92,16 @@ impl TranscriptionMenu {
         }
     }
 
-    /// Choices and installs wait for an idle dictation.
-    pub fn set_enabled(&self, enabled: bool) {
-        for (_, item) in &self.items {
-            item.set_enabled(enabled);
+    /// Choices and installs wait for an idle dictation. An engine known not to
+    /// be ready stays disabled and says why.
+    pub fn set_enabled(&self, enabled: bool, known: &Availability) {
+        for (provider, item) in &self.items {
+            let blocked = known.blocked(provider);
+            let text = menu_label(provider, blocked);
+            if item.text() != text {
+                item.set_text(text);
+            }
+            item.set_enabled(enabled && blocked.is_none());
         }
         self.install.set_enabled(enabled);
     }

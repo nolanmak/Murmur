@@ -539,6 +539,26 @@ where
         &crate::documents::name_corrections(db, meeting_id),
     );
 
+    // Only a run billed by the token has a cost. A CLI run is part of the
+    // user's subscription and a local one is free; a list price beside either
+    // would report money nobody spent.
+    let cost_micros = if matches!(engine, crate::engine::Engine::Anthropic { .. }) {
+        let today: String = db
+            .conn()
+            .query_row("SELECT date('now')", [], |r| r.get(0))
+            .map_err(fotw_store::StoreError::from)?;
+        fotw_summarize::pricing::run_cost_micros(
+            &[
+                (prose_model, &outcome.usage_a),
+                (extraction_model, &outcome.usage_b),
+            ],
+            PipelineConfig::default().cache_ttl(),
+            &today,
+        )
+    } else {
+        None
+    };
+
     // Versioned, never overwritten. A user regenerating with a different
     // template must be able to compare, and losing the previous version to do
     // that would make the feature actively worse than not having it.
@@ -552,7 +572,7 @@ where
         coverage: Some(coverage),
         input_tokens: Some((outcome.usage_a.input_tokens + outcome.usage_b.input_tokens) as i64),
         output_tokens: Some((outcome.usage_a.output_tokens + outcome.usage_b.output_tokens) as i64),
-        cost_micros: None,
+        cost_micros,
         template_id: Some(template.slug.clone()),
         origin_device_id: "local".to_owned(),
     };

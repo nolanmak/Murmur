@@ -72,3 +72,93 @@ fn embedded_lookup_ignores_the_environment_and_dotenv() {
         murmur::config::resolve_for(false, &vars, Some(&file), || panic!("not reached")).unwrap();
     assert_eq!(standalone.key.expose(), "from-env");
 }
+
+fn os(path: &std::path::Path) -> Option<std::ffi::OsString> {
+    Some(path.as_os_str().to_owned())
+}
+
+#[test]
+fn linux_settings_follow_xdg_and_macos_settings_do_not_move() {
+    use murmur::config::settings_dir_for;
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let xdg = home.join("elsewhere");
+    assert_eq!(
+        settings_dir_for(true, os(home), None).unwrap(),
+        home.join(".config/murmur")
+    );
+    assert_eq!(
+        settings_dir_for(true, os(home), os(&xdg)).unwrap(),
+        xdg.join("murmur")
+    );
+    // The specification says to ignore a relative or empty value.
+    for ignored in ["", "relative/config"] {
+        assert_eq!(
+            settings_dir_for(true, os(home), Some(ignored.into())).unwrap(),
+            home.join(".config/murmur")
+        );
+    }
+    assert_eq!(
+        settings_dir_for(false, os(home), os(&xdg)).unwrap(),
+        home.join("Library/Application Support/Murmur")
+    );
+    assert!(settings_dir_for(true, None, None).is_err());
+    // XDG alone is enough.
+    assert_eq!(
+        settings_dir_for(true, None, os(&xdg)).unwrap(),
+        xdg.join("murmur")
+    );
+}
+
+#[test]
+fn settings_from_an_earlier_linux_build_stay_where_they_are_until_moved() {
+    use murmur::config::settings_dir_for;
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let earlier = home.join("Library/Application Support/Murmur");
+    std::fs::create_dir_all(&earlier).unwrap();
+    std::fs::write(earlier.join("speech.json"), "{}").unwrap();
+    assert_eq!(settings_dir_for(true, os(home), None).unwrap(), earlier);
+    // A key file in the new folder must not hide the settings.
+    let dir = home.join(".config/murmur");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("murmur.env"), "").unwrap();
+    assert_eq!(settings_dir_for(true, os(home), None).unwrap(), earlier);
+    std::fs::write(dir.join("speech.json"), "{}").unwrap();
+    assert_eq!(
+        settings_dir_for(true, os(home), None).unwrap(),
+        home.join(".config/murmur")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_key_file_others_can_read_is_refused_by_name_and_not_by_content() {
+    use murmur::config::private_env;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(private_env(dir.path()).unwrap(), None);
+    let file = dir.path().join("murmur.env");
+    std::fs::write(&file, "DEEPGRAM_API_KEY=synthetic-secret\n").unwrap();
+    for (mode, private) in [
+        (0o600, true),
+        (0o400, true),
+        (0o640, false),
+        (0o604, false),
+        (0o644, false),
+    ] {
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        let found = private_env(dir.path());
+        if private {
+            assert_eq!(found.unwrap().as_ref(), Some(&file), "{mode:o}");
+        } else {
+            let error = found.expect_err("readable by others");
+            assert!(error.contains("chmod 600"), "{error}");
+            assert!(!error.contains("synthetic-secret"));
+        }
+    }
+    // Not something that can only look like a key file.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert!(private_env(dir.path()).is_err());
+}

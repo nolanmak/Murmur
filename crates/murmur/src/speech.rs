@@ -90,6 +90,11 @@ pub struct Settings {
     /// Whisper, so existing users move only when they choose to.
     #[serde(default = "LocalEngine::legacy")]
     pub local_engine: LocalEngine,
+    /// The chord that cycles engines (`crate::engine_hotkey`), or "off".
+    /// Absent means the default. Kept as written, so a mistake in it costs
+    /// the shortcut and not dictation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_shortcut: Option<String>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -97,10 +102,19 @@ impl Default for Settings {
             provider: Provider::Deepgram,
             local_endpoint: "http://127.0.0.1:17863".into(),
             local_engine: LocalEngine::Parakeet,
+            engine_shortcut: None,
         }
     }
 }
 impl Settings {
+    /// The chord that cycles engines; `None` when it is turned off.
+    pub fn engine_chord(&self) -> Result<Option<crate::engine_hotkey::Chord>, String> {
+        match self.engine_shortcut.as_deref().map(str::trim) {
+            None => Ok(Some(Default::default())),
+            Some(off) if off.eq_ignore_ascii_case("off") => Ok(None),
+            Some(chord) => chord.parse().map(Some),
+        }
+    }
     /// The engine local dictation uses under this choice, or under
     /// Offline-all while a cloud-only choice is saved.
     pub fn effective_local_engine(&self) -> LocalEngine {
@@ -171,10 +185,7 @@ impl Settings {
     }
 
     pub fn path() -> Result<PathBuf, String> {
-        Ok(
-            PathBuf::from(std::env::var_os("HOME").ok_or("Cannot locate home directory")?)
-                .join("Library/Application Support/Murmur/speech.json"),
-        )
+        Ok(crate::config::settings_dir()?.join("speech.json"))
     }
     pub fn load(path: &Path) -> Result<Self, String> {
         match std::fs::read(path) {
@@ -286,4 +297,11 @@ fn whisper_runtime_installed(settings: &Path) -> bool {
         .parent()
         .and_then(Path::parent)
         .is_some_and(|support| support.join("murmur/local-whisper/model.bin").exists())
+        // On Linux the runtime's folder is not beside the settings.
+        || cfg!(target_os = "linux")
+            && std::env::var_os("HOME").is_some_and(|home| {
+                Path::new(&home)
+                    .join("Library/Application Support/murmur/local-whisper/model.bin")
+                    .exists()
+            })
 }

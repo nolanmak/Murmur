@@ -707,7 +707,7 @@ Do **not** send `temperature`, `top_p`, `top_k`, or `budget_tokens` — all retu
 | `cheap` | `claude-sonnet-5` | low |
 | `local` | user-selected Ollama / LM Studio | — |
 
-⚠️ **Sonnet 5's introductory $2/$10 pricing expires 2026-08-31** — three weeks from this document's date — reverting to $3/$15. Ship that change in the dated price table *now*.
+> **Correction (2026-12-27).** Sonnet 5 stays at $2/$10. This section said the introductory price would revert to $3/$15 after 2026-08-31; [Anthropic's pricing page](https://platform.claude.com/docs/en/about-claude/pricing) now calls it the standard price and says the increase will not occur. The dated price table no longer has the increase.
 
 The adapter interface branches on **capability flags, never on provider name**:
 

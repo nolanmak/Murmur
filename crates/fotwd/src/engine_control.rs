@@ -122,6 +122,8 @@ impl SummarizeControl for EngineControl {
             && crate::engine::local_config(&db, &settings).is_some();
         #[cfg(not(target_os = "macos"))]
         let local_installed = false;
+        // A total that cannot be read must not hide the engine's state.
+        let month_cost_micros = db.summary_spend_this_month().unwrap_or_default();
         drop(db);
         // Presence, never the value. KEY-01 keeps the key in the keychain, and
         // "is one configured" is all a settings form needs to render.
@@ -163,6 +165,7 @@ impl SummarizeControl for EngineControl {
             resolved_binary: resolved.map(|p| p.to_string_lossy().into_owned()),
             api_key_present,
             api_key_checked,
+            month_cost_micros,
             disclosures: SummarizeStatus::all_disclosures(),
         }
     }

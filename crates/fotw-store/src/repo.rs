@@ -846,6 +846,16 @@ impl MeetingRepo<'_> {
         read_current_summary(self.db.conn(), meeting_id)
     }
 
+    /// Millionths of a USD recorded for every version of a meeting's summary,
+    /// or `None` when none of them recorded a cost.
+    pub fn summary_cost_micros(&self, meeting_id: &str) -> Result<Option<i64>> {
+        Ok(self.db.conn().query_row(
+            "SELECT SUM(cost_micros) FROM summaries WHERE meeting_id = ?1",
+            params![meeting_id],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Every summary version, newest first. The history is the point of the
     /// append-only design; nothing is allowed to hide it.
     pub fn summary_versions(&self, meeting_id: &str) -> Result<Vec<Summary>> {
@@ -906,6 +916,7 @@ fn ensure_summary_meeting(conn: &Connection, meeting_id: &str) -> Result<()> {
 }
 
 fn append_summary(conn: &Transaction<'_>, meeting_id: &str, s: NewSummary) -> Result<Summary> {
+    let origin = s.origin_device_id.clone();
     let id = new_id();
     let now = now_ms();
     let version: i64 = conn.query_row(
@@ -946,8 +957,48 @@ fn append_summary(conn: &Transaction<'_>, meeting_id: &str, s: NewSummary) -> Re
         ],
     )?;
 
+    if let Some(cost) = s.cost_micros {
+        add_summary_spend(conn, cost, now, &origin)?;
+    }
+
     let sql = format!("SELECT {} FROM summaries WHERE id = ?1", Summary::COLUMNS);
     conn.query_row(&sql, params![id], |r| Ok(Summary::from_row(r)))?
+}
+
+/// The setting that totals a UTC month's summary spending. Only the month and
+/// the amount are kept, so deleting a meeting neither lowers what was spent nor
+/// leaves a trace of when that meeting was summarized.
+fn spend_key(conn: &Connection, at_ms: i64) -> Result<String> {
+    Ok(conn.query_row(
+        "SELECT strftime('summary_spend.%Y-%m', ?1 / 1000, 'unixepoch')",
+        [at_ms],
+        |r| r.get(0),
+    )?)
+}
+
+fn add_summary_spend(conn: &Connection, cost_micros: i64, at_ms: i64, origin: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at, lamport, origin_device_id)
+         VALUES (?1, CAST(?2 AS TEXT), ?3, 0, ?4)
+         ON CONFLICT (key) DO UPDATE SET
+             value = CAST(CAST(settings.value AS INTEGER) + ?2 AS TEXT),
+             updated_at = excluded.updated_at,
+             lamport = settings.lamport + 1",
+        params![spend_key(conn, at_ms)?, cost_micros, at_ms, origin],
+    )?;
+    Ok(())
+}
+
+impl Db {
+    /// Millionths of a USD recorded for summaries this UTC month, including
+    /// those of meetings deleted since.
+    pub fn summary_spend_this_month(&self) -> Result<i64> {
+        let key = spend_key(self.conn(), now_ms())?;
+        Ok(self
+            .get_setting(&key)?
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0))
+    }
 }
 
 fn read_current_summary(conn: &Connection, meeting_id: &str) -> Result<Option<Summary>> {

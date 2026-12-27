@@ -15,10 +15,7 @@ pub trait ProfileFile: Sized {
 }
 impl ProfileFile for Profile {
     fn path() -> Result<PathBuf, String> {
-        Ok(
-            PathBuf::from(std::env::var_os("HOME").ok_or("Cannot locate home directory")?)
-                .join("Library/Application Support/Murmur/vocabulary.json"),
-        )
+        Ok(crate::config::settings_dir()?.join("vocabulary.json"))
     }
     fn read(path: &Path) -> Result<Self, String> {
         use std::io::Read;
