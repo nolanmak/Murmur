@@ -43,6 +43,16 @@ impl Look {
         }
     }
 
+    /// The activity label with the engine that will transcribe, once the
+    /// microphone is recording. A streaming partial needs the room itself.
+    pub fn activity_text(self, engine: &str) -> Option<String> {
+        let label = self.activity_label()?;
+        Some(match self {
+            Self::Listening if !engine.is_empty() => format!("{label} · {engine}"),
+            _ => label.into(),
+        })
+    }
+
     pub fn animation_width(self) -> f64 {
         match self {
             Self::Starting | Self::Listening | Self::Processing => ACTIVITY_ANIMATION_WIDTH,

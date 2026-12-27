@@ -16,6 +16,12 @@ pub mod macos_vocabulary;
 pub mod macos_embed;
 
 #[cfg(target_os = "macos")]
+mod macos_engines;
+
+#[cfg(target_os = "macos")]
+mod macos_hotkey;
+
+#[cfg(target_os = "macos")]
 mod macos_sleep;
 
 #[cfg(target_os = "macos")]

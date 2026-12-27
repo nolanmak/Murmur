@@ -90,6 +90,11 @@ pub struct Settings {
     /// Whisper, so existing users move only when they choose to.
     #[serde(default = "LocalEngine::legacy")]
     pub local_engine: LocalEngine,
+    /// The chord that cycles engines (`crate::engine_hotkey`), or "off".
+    /// Absent means the default. Kept as written, so a mistake in it costs
+    /// the shortcut and not dictation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_shortcut: Option<String>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -97,10 +102,19 @@ impl Default for Settings {
             provider: Provider::Deepgram,
             local_endpoint: "http://127.0.0.1:17863".into(),
             local_engine: LocalEngine::Parakeet,
+            engine_shortcut: None,
         }
     }
 }
 impl Settings {
+    /// The chord that cycles engines; `None` when it is turned off.
+    pub fn engine_chord(&self) -> Result<Option<crate::engine_hotkey::Chord>, String> {
+        match self.engine_shortcut.as_deref().map(str::trim) {
+            None => Ok(Some(Default::default())),
+            Some(off) if off.eq_ignore_ascii_case("off") => Ok(None),
+            Some(chord) => chord.parse().map(Some),
+        }
+    }
     /// The engine local dictation uses under this choice, or under
     /// Offline-all while a cloud-only choice is saved.
     pub fn effective_local_engine(&self) -> LocalEngine {
