@@ -159,11 +159,14 @@ class X11Shortcut:
             self.next_event(self.display, C.byref(event))
             cookie = event.cookie
             if cookie.type == self.MAPPING_NOTIFY:
+                # The server also sends this when typing moves to another
+                # keyboard. Only a change to the keys read here matters.
+                keys = self.controls, self.escape
                 self.refresh_mapping(C.byref(event))
                 self.mapping()
                 if not self.controls:
                     raise RuntimeError("No X11 Control key")
-                reset = True
+                reset = reset or (self.controls, self.escape) != keys
                 continue
             if (cookie.type != self.GENERIC_EVENT or cookie.extension != self.opcode
                     or cookie.evtype not in (self.RAW_KEY_PRESS, self.RAW_KEY_RELEASE)
@@ -187,7 +190,10 @@ class X11Shortcut:
                     lines.append("chord")
             else:
                 if code not in self.down:
-                    reset = True
+                    # A Control release can repeat. It changes nothing, and the
+                    # keymap comparison below still catches a missed press.
+                    reset = reset or code not in self.controls
+                    continue
                 self.down.discard(code)
             if code in self.controls:
                 modified = any(key not in self.controls for key in self.down)
