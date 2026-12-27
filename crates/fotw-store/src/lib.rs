@@ -34,6 +34,7 @@
 #![warn(missing_docs)]
 
 mod archive;
+mod checkpoint;
 mod db;
 mod delete;
 mod disclosure;
@@ -58,6 +59,7 @@ pub use crate::archive::{
     ArchiveOptions, ArchiveReport, Conflict, ImportReport, LEGACY_SWEEP_KEY, LIBRARY_SCHEMA,
     LibraryManifest, PLAINTEXT_WARNING, Progress, Projection, archived_tables,
 };
+pub use crate::checkpoint::MAX_SUMMARY_CHECKPOINTS;
 pub use crate::db::Db;
 pub use crate::delete::DeleteOutcome;
 pub use crate::error::{Result, StoreError};
