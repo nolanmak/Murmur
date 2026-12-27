@@ -855,9 +855,10 @@ fn a_partial_restore_never_replaces_the_key_to_encrypted_recordings() {
     }
     let new_mac = InMemoryKeyStore::new();
     let mut ceremony = Scripted::new();
-    let error = fotwd::open_library_with(&f.root, &new_mac, &mut ceremony, KDF_FOR_TESTS)
-        .err()
-        .expect("a new library was started over encrypted recordings");
+    let Err(error) = fotwd::open_library_with(&f.root, &new_mac, &mut ceremony, KDF_FOR_TESTS)
+    else {
+        panic!("a new library was started over encrypted recordings");
+    };
     assert!(error.contains("fotwd recover"), "{error}");
     assert_eq!(ceremony.reveals, 0);
     assert_eq!(std::fs::read(f.blob_path()).unwrap(), sealed);

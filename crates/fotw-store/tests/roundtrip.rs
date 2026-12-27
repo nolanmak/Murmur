@@ -1459,7 +1459,7 @@ fn exported_audio_opens_in_a_library_with_another_key() {
 
     std::fs::create_dir_all(&f.fresh).unwrap();
     let key = fotw_store::DbKey::from_bytes([0x02; 32]);
-    let mut other = Db::open(&f.fresh.join("db.sqlite3"), &key).unwrap();
+    let mut other = Db::open(f.fresh.join("db.sqlite3"), &key).unwrap();
     let report = other
         .import_library_with(&f.archive, None, Some(&f.fresh))
         .unwrap();
