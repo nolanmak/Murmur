@@ -106,6 +106,7 @@ const el = {
   sumEnabled: document.getElementById("sum-enabled"),
   sumSave: document.getElementById("sum-save"),
   sumStatus: document.getElementById("sum-status"),
+  sumSpend: document.getElementById("sum-spend"),
 };
 
 // --------------------------------------------------------------- ING-10
@@ -534,6 +535,8 @@ function renderDetail(detail) {
     if (detail.summary_template_id) {
       summary.appendChild(text("p", `Template: ${detail.summary_template_id}`, "meta"));
     }
+    const cost = summaryCostLine(detail);
+    if (cost) summary.appendChild(text("p", cost, "meta"));
     const body = document.createElement("div");
     body.className = "summary-body";
     renderMarkdown(detail.summary_md, body);
@@ -775,6 +778,31 @@ function transcriptTimeline(segments, switches) {
 
 function switchRow(marker) {
   return text("p", "Recording " + formatElapsed(marker.start_ms) + " · " + marker.text, "transcript-switch");
+}
+
+// Millionths of a dollar, as money. "$0.00" would call a cheap run a free one.
+function dollars(micros) {
+  if (micros < 10000) return "under $0.01";
+  return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(micros / 1e6);
+}
+
+// What this meeting's summary cost, or null when nothing was billed by the
+// token: a subscription, a model on this Mac, or a summary from before costs
+// were kept.
+function summaryCostLine(detail) {
+  if (!detail.summary_cost_micros) return null;
+  return "Cost: about " + dollars(detail.summary_cost_micros) +
+    " at Anthropic list prices, every version of this summary included.";
+}
+
+// This month's total for the settings pane. It counts only what is recorded, so
+// it says what is not.
+function monthlySpendLine(status) {
+  const spent = status.month_cost_micros || 0;
+  if (!spent && status.engine !== "anthropic") return null;
+  const left = " Titles and meeting documents are not included. Your Anthropic bill is the exact figure.";
+  if (!spent) return "Nothing spent on summaries this month (UTC)." + left;
+  return "About " + dollars(spent) + " on summaries this month (UTC), at Anthropic list prices." + left;
 }
 
 // Why this meeting has no summary, in words, or null to stay silent.
@@ -2344,6 +2372,9 @@ function renderSummarizeForm(body) {
   summarizeDisclosures = body.status.disclosures || {};
   paintDisclosure();
   el.sumStatus.textContent = summarizeStatusLine(body.status);
+  const spend = monthlySpendLine(body.status);
+  el.sumSpend.textContent = spend || "";
+  el.sumSpend.hidden = !spend;
   el.sumSettings.hidden = false;
 }
 
