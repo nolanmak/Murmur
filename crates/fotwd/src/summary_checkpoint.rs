@@ -56,12 +56,23 @@ impl<'a, 'db> Checkpointed<'a, 'db> {
     }
 
     fn key(&self, request: &LlmRequest) -> String {
-        // The request's own Debug form covers every field, including any added
-        // later. If that form changes, the worst case is one repeated call.
         let mut hash = Sha256::new();
         hash.update(self.inner.model_id());
         hash.update([0]);
-        hash.update(format!("{request:?}"));
+        // A request carries the whole transcript but asks about some of it.
+        // Only the lines it sends count, with the numbers they are cited by.
+        let mut rest = request.clone();
+        if let Some(part) = rest.document.take() {
+            hash.update(part.title);
+            for block in part.document.blocks_for(&part.indices) {
+                hash.update([0]);
+                hash.update(block.to_string());
+            }
+        }
+        // The Debug form covers every other field, including any added later.
+        // If that form changes, the worst case is one repeated call.
+        hash.update([0]);
+        hash.update(format!("{rest:?}"));
         let kind = if request.output_format.is_some() {
             EXTRACTION
         } else {
