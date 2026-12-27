@@ -169,6 +169,30 @@ Rules:
 - A switch applies from the next dictation.
 - Commands are checked before snippets, so a snippet whose cue starts with "Murmur" can't shadow a command.
 
+### Switch engines silently
+
+**Option+Shift+M** cycles through the engines that are ready, for when speaking
+a command would be heard. The first press shows the next engine; pressing again
+while it is on screen moves on, and after about 1.5 seconds without a press the
+one shown is checked and saved. It types nothing and needs no permission.
+
+- It makes the same checks as a spoken switch before saving, so an engine whose
+  model is still loading is refused and the current engine is kept.
+- Pressing it during a dictation does nothing, and starting a dictation drops a
+  switch that has not been applied.
+- With Offline-all on it offers only local engines.
+- To change it, set `"engine_shortcut"` in
+  `~/Library/Application Support/Murmur/speech.json` to a letter with two or
+  more of `option`, `shift` and `command`, such as `"command+option+e"`, or to
+  `"off"`, then reopen Murmur. Control is refused because holding it dictates.
+
+The Transcription menu disables an engine that is not ready and says why, for
+example "Local Parakeet — model not installed". It looks at the local engines
+every 30 seconds without loading a model. It does not look for the Deepgram key
+on a timer, so Deepgram is marked only after the shortcut has looked for one.
+While recording, the indicator names the engine: `☁︎ Nova-3`, `⌂ Parakeet`, or
+`☁︎→⌂` for Deepgram with a local backup.
+
 ### Vocabulary and deliberate snippets
 
 Use `murmur vocabulary example vocabulary.json` to create an editable profile,
