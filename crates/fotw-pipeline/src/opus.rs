@@ -866,19 +866,21 @@ impl OpusStreamReader<File> {
 }
 
 impl OpusStreamReader<Box<dyn fotw_media::MediaRead>> {
-    /// Open a track from the library: an encrypted one is checked to its last
-    /// tag first, an older plaintext one is read as it always was.
+    /// Open a track from the library. An encrypted one is authenticated to its
+    /// last tag first, which already rules out a torn or altered file. The
+    /// reader is the tolerant one for both, because an encrypted track can be a
+    /// converted older one (see [`Self::from_legacy`]).
     pub fn open_library(
         key: &fotw_media::MediaKey,
         path: &Path,
         out_rate: u32,
     ) -> Result<Self, OpusError> {
-        let input = key.open(path)?;
+        let mut input = key.open(path)?;
         if path.extension().is_some_and(|ext| ext == "age") {
-            Self::from_archive(input, out_rate)
-        } else {
-            Self::from_legacy(input, out_rate)
+            std::io::copy(&mut input, &mut std::io::sink())?;
+            input.rewind()?;
         }
+        Self::from_legacy(input, out_rate)
     }
 }
 

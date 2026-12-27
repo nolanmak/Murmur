@@ -14,6 +14,7 @@ pub mod detect;
 pub mod detection_preferences;
 pub mod disclosure;
 pub mod documents;
+pub mod encrypt_recordings;
 pub mod engine;
 pub mod engine_control;
 pub mod enrich;

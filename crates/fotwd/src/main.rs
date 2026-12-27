@@ -286,6 +286,7 @@ async fn run_cli(args: Vec<String>) -> ExitCode {
         Some("export-okf") => export_okf_command(&args[1..]),
         Some("mcp") => mcp_command(&args[1..]),
         Some("import") => import_command(&args[1..]),
+        Some("encrypt-recordings") => encrypt_recordings_command(&args[1..]),
         // The double-click. Finder runs the bundle executable with no
         // arguments and no terminal; usage printed to a stdout nobody can
         // see reads as "the app doesn't open". See `serve::bare_launch`.
@@ -328,7 +329,8 @@ async fn run_cli(args: Vec<String>) -> ExitCode {
                  export-all <dest> [dir] [--audio] [--resume] [--yes-plaintext] | \
                  export-okf <dest> [dir] | \
                  mcp [dir] | \
-                 import <dest> [dir]>"
+                 import <dest> [dir] | \
+                 encrypt-recordings [dir] [--apply]>"
             );
             eprintln!();
             eprintln!("  Run `fotwd key set deepgram` to transcribe as well as record, or");
@@ -682,6 +684,69 @@ fn export_all_command(args: &[String]) -> ExitCode {
             eprintln!("fotwd: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// `fotwd encrypt-recordings [dir] [--apply]`.
+///
+/// Holds the library's ownership lock throughout, so Murmur has to be quit:
+/// nothing may record, sweep or delete while originals are being replaced.
+fn encrypt_recordings_command(args: &[String]) -> ExitCode {
+    let root = positionals(args, &[])
+        .first()
+        .map_or_else(default_root, PathBuf::from);
+    let apply = args.iter().any(|a| a == "--apply");
+    let data_root = data_root_of(&root);
+    let fail = |message: &str| {
+        eprintln!("fotwd: {message}");
+        ExitCode::FAILURE
+    };
+
+    let _owner = match fotwd::instance::InstanceOwner::acquire(&root) {
+        Ok(owner) => owner,
+        Err(fotwd::instance::InstanceError::Busy) => {
+            return fail("Murmur is running. Quit it, then run this again.");
+        }
+        Err(e) => return fail(&e.to_string()),
+    };
+    let mut db = match open_db(&root) {
+        Ok(d) => d,
+        Err(e) => return fail(&e),
+    };
+    // Plaintext audio outlives a lost key; encrypted audio does not.
+    if apply && !fotw_secrets::recovery::blob_path_for(&data_root.join("db.sqlite3")).exists() {
+        return fail(
+            "this library has no Recovery Key, so losing the keychain entry would lose the \
+             recordings too. Set one up first; nothing was changed.",
+        );
+    }
+
+    let report = match fotwd::encrypt_recordings::run(&mut db, &data_root, apply, &mut |rel| {
+        println!("  {rel}");
+    }) {
+        Ok(report) => report,
+        Err(e) => return fail(&e),
+    };
+    println!(
+        "  unencrypted : {} recordings, {:.1} MB",
+        report.found,
+        report.found_bytes as f64 / 1_048_576.0
+    );
+    if apply {
+        println!("  encrypted   : {}", report.encrypted);
+    }
+    for (path, reason) in &report.problems {
+        println!("  ! left as it was: {path}: {reason}");
+    }
+    if !apply && report.found > 0 {
+        println!("  Nothing was changed. Re-run with --apply to encrypt them.");
+        println!("  Each one is checked against its encrypted copy before the original is");
+        println!("  removed. Copies in backups and files in sessions/ stay unencrypted.");
+    }
+    if report.problems.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 

@@ -8,7 +8,7 @@ An open-source, local-first meeting recorder for macOS, with hold-Control voice 
 
 ### Known gaps
 
-- **Live and retained session files and older plaintext recordings remain unencrypted.**
+- **Live and retained session files are not encrypted, and neither are recordings archived by an older build until you run `fotwd encrypt-recordings`.**
 - **Two speech-to-text engines: Deepgram, or whisper.cpp on your Mac.** Choose local Whisper, Deepgram, or Deepgram with offline backup in the dashboard’s Transcription panel. Model setup is explicit and checksum-verified ([#33](https://github.com/nolanmak/Murmur/issues/33)); Apple’s SpeechAnalyzer is not used. Recovery work remains tracked in [#12](https://github.com/nolanmak/Murmur/issues/12). `fotwd key set` already accepts `elevenlabs` and `openai` keys, but nothing uses them yet.
 - **Native controls require signed-app laptop acceptance.** App-bundle serving launches and `fotwd shell` connect the menu bar, consent prompt and nonactivating recording indicator to the same recorder as the dashboard. Owned AppKit controls and device-free regressions pass; actual LaunchServices/TCC, global hotkey/focus, fullscreen and device acceptance remain open in [#58](https://github.com/nolanmak/Murmur/issues/58). See [native behavior and evidence](docs/native-connected-shell-progress.md).
 - **Notes are editable during and after recording.** Autosave, explicit retry, revision conflicts and recording-time block anchors are implemented. Acknowledged recording drafts are recoverable from the encrypted library; unacknowledged keystrokes can still be lost in a crash. Physical keyboard/IME and the remaining editor acceptance are tracked in [#122](https://github.com/nolanmak/Murmur/issues/122) and [#13](https://github.com/nolanmak/Murmur/issues/13); see [notes behavior and limits](docs/notes-editor.md).
@@ -260,7 +260,7 @@ The library and the audio live in `~/Library/Application Support/com.flyonthewal
 |---|---|
 | `db.sqlite3`, with its `-wal` and `-shm` files | the encrypted library |
 | `db.sqlite3.recovery` | the library key, sealed under your Recovery Key |
-| `media/` | new encrypted recordings and any older plaintext recordings |
+| `media/` | encrypted recordings, and any older plaintext ones not yet converted |
 | `models/` | On-device speech models, which you install yourself: Whisper files, and Parakeet under `models/speechd/` |
 | `sessions/` | meetings not yet archived, raw audio and transcript, **unencrypted** |
 | `audit.jsonl` | who started each recording and the consent warning shown |

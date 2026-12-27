@@ -265,6 +265,51 @@ impl Db {
         Ok(rows)
     }
 
+    /// Tracks on disk with their id and path, by whether they are encrypted.
+    ///
+    /// # Errors
+    ///
+    /// Propagates SQLite failures.
+    pub fn recordings_by_encryption(&self, encrypted: bool) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT id, rel_path FROM recordings
+              WHERE state = 'complete' AND encrypted = ?1 ORDER BY rel_path",
+        )?;
+        let rows = stmt.query_map(params![encrypted], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Point a plaintext track's row at its encrypted copy. `false` when the
+    /// row no longer names `from`: it was deleted, purged or replaced meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// A path outside the data root, or a SQLite failure.
+    pub fn replace_with_encrypted(
+        &mut self,
+        id: &str,
+        from: &str,
+        to: &str,
+        bytes: u64,
+    ) -> Result<bool> {
+        check_rel_path(to)?;
+        let changed = self.conn().execute(
+            "UPDATE recordings
+                SET rel_path = ?3, bytes = ?4, encrypted = 1, updated_at = ?5,
+                    lamport = lamport + 1
+              WHERE id = ?1 AND rel_path = ?2 AND encrypted = 0 AND state = 'complete'",
+            params![
+                id,
+                from,
+                to,
+                i64::try_from(bytes).unwrap_or(i64::MAX),
+                now_ms()
+            ],
+        )?;
+        Ok(changed == 1)
+    }
+
     /// Read a `settings` value (§9.3), which holds a JSON scalar or document.
     ///
     /// # Errors
