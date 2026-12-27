@@ -1,7 +1,6 @@
 # Linux desktop release acceptance
 
-Linux desktop support remains open under
-[#473](https://github.com/nolanmak/Murmur/issues/473). `murmur run` opens the
+Linux desktop support remains open under #473. `murmur run` opens the
 dictation window on X11 and Wayland; what it can do in each is in the
 [support matrix](linux-support.md#support-matrix). What is missing is a
 measured result on a real desktop.
