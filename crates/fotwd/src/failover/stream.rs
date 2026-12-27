@@ -1239,15 +1239,21 @@ impl FailoverStream {
             done: Arc::clone(&self.shared.done),
         }
     }
-}
-impl Drop for FailoverStream {
-    fn drop(&mut self) {
+
+    /// Stop publication without waiting for a writer that may be stuck on disk.
+    pub(crate) fn abort(&self) {
         self.shared.stop_requested.store(true, Ordering::Release);
         self.shared.terminal(Some(failure(
             "source dropped before transcription completed; audio retained",
         )));
         self.shared.input_closed.store(true, Ordering::Release);
         self.shared.wake.notify_one();
+    }
+}
+
+impl Drop for FailoverStream {
+    fn drop(&mut self) {
+        self.abort();
     }
 }
 

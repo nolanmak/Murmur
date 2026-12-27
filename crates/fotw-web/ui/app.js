@@ -55,6 +55,7 @@ const el = {
   recording: document.getElementById("recording"),
   recordingLimit: document.getElementById("recording-limit"),
   experimentalProcessing: document.getElementById("experimental-processing"),
+  recordingFailure: document.getElementById("recording-failure"),
   captureHealth: document.getElementById("capture-health"),
   speechHealth: document.getElementById("speech-health"),
   liveStatus: document.getElementById("live-status"),
@@ -1068,8 +1069,9 @@ function handleStreamFrame(frame) {
     if (frame.reason === "persisted" && frame.session_id && typeof FOTWNotes !== "undefined") {
       FOTWNotes.finishSession(frame.session_id, frame.meeting_id);
     }
-    if (frame.reason === "persisted" && frame.session_id === liveSessionId) {
+    if (frame.reason === "persisted" && frame.session_id && frame.session_id === liveSessionId) {
       liveSavedMeetingId = frame.meeting_id;
+      say(lastFinalMs === null ? "Saved to your library." : "Saved — " + formatElapsed(lastFinalMs) + ".");
       adoptSavedLive();
     }
     refreshLibrary(frame.meeting_id);
@@ -1536,10 +1538,17 @@ function renderRecording(body) {
   if (recState !== "idle") el.consent.checked = false;
   paintRecordButton();
 
-  // finishing → idle is the moment the meeting reached the library, and the
-  // moment to say so.
-  if (was === "finishing" && recState === "idle" && !objectionPending && (!objectedSession || liveSessionId !== null)) {
-    say(lastFinalMs === null ? "Saved to your library." : "Saved — " + formatElapsed(lastFinalMs) + ".");
+  // The recorder can go idle before persistence completes. Only a matching
+  // meeting_ready confirms a save. Keep failures separate from transient notices.
+  const failure = recState === "idle" ? body.last_failure || "" : "";
+  if (el.recordingFailure && el.recordingFailure.textContent !== failure) {
+    el.recordingFailure.textContent = failure;
+    el.recordingFailure.hidden = !failure;
+  }
+  if (failure && was !== "idle") {
+    say("");
+  } else if (was === "finishing" && recState === "idle" && !liveSavedMeetingId && !objectionPending && (!objectedSession || liveSessionId !== null)) {
+    say("Recording stopped.");
   }
   // Belt and braces for #78. The `meeting_ready` frame is what normally
   // refreshes the library; this recovers a tab that never received it — one
@@ -1970,6 +1979,8 @@ async function onRecord() {
       say(body.preparation_cancel_requested ? "Stopping capture. Any buffered audio is being saved." : "Starting capture. Audio may already be buffered; Stop to end it.");
     } else if (body.state === "preparing") {
       say(body.preparation_cancel_requested ? "Cancelled. Waiting for setup to finish releasing its resources." : "Preparing recording. Audio has not started.");
+    } else if (body.last_failure) {
+      say("");
     } else if (body.state === "finishing") {
       say("Stopped. Finishing — writing the meeting to your library.");
     } else {
