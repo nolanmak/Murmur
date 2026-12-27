@@ -1139,6 +1139,31 @@ mod tests {
     use fotw_summarize::coverage::CoverageReport;
     use fotw_summarize::validate::ValidationReport;
 
+    /// A recording that starts during a run ends that run, even if the
+    /// recording is over by the next look.
+    #[test]
+    fn a_recording_started_mid_run_closes_the_gate_for_good() {
+        let root = tempfile::tempdir().unwrap();
+        let gate = RecordingGate::new(Some(&root.path().join("db.sqlite3")));
+        assert!(!gate.recording());
+        let mut wal = fotw_pipeline::wal::SessionWal::create(
+            crate::retention::sessions_dir(root.path()),
+            16_000,
+            1,
+        )
+        .unwrap();
+        wal.write_system(&[0.25; 160]).unwrap();
+        wal.flush().unwrap();
+        let started = std::time::Instant::now();
+        while !gate.recording() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(3));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        wal.finalize().unwrap();
+        assert!(gate.recording() && gate.stopped());
+        assert!(!RecordingGate::new(None).recording());
+    }
+
     /// A `SummaryOutcome` carrying exactly `warnings` and nothing else of note.
     ///
     /// Built by hand rather than by running the pipeline: what is under test is
