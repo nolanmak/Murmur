@@ -268,8 +268,6 @@ impl NewSegment {
 /// what a reader needs.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StoredSegment {
-    /// `segments.id`: what a summary's [`LineSource`] cites.
-    pub id: String,
     /// `mic` or `system` — which capture leg produced these words (#64).
     pub channel: String,
     /// Position in the transcript.
