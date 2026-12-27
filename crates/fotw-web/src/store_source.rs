@@ -200,20 +200,16 @@ impl MeetingSource for StoreSource {
             .map_err(map_err)?
             .map(|(body, _)| body);
 
-        let stored = match db.meetings().primary_transcript_id(id).map_err(map_err)? {
-            Some(transcript_id) => db
-                .meetings()
-                .transcript_segments(&transcript_id)
-                .map_err(map_err)?,
-            // A meeting with no transcript is normal, not broken: recording
-            // without a provider configured is a supported state.
-            None => Vec::new(),
-        };
+        let transcript = db.meetings().primary_transcript_id(id).map_err(map_err)?;
         // A later cleanup pass replaces the transcript and its segment ids. A
         // citation is resolved now, not when it was written, so one that no
         // longer points anywhere is reported as that.
-        let index: std::collections::HashMap<&str, i64> =
-            stored.iter().map(|s| (s.id.as_str(), s.idx)).collect();
+        let positions = transcript
+            .as_deref()
+            .map(|transcript| db.meetings().segment_positions(transcript))
+            .transpose()
+            .map_err(map_err)?
+            .unwrap_or_default();
         let summary_sources = summary
             .as_ref()
             .and_then(|summary| summary.sources.as_ref())
@@ -223,7 +219,7 @@ impl MeetingSource for StoreSource {
                 let segments: Vec<i64> = source
                     .segments
                     .iter()
-                    .filter_map(|id| index.get(id.as_str()).copied())
+                    .filter_map(|id| positions.get(id).copied())
                     .collect();
                 crate::source::SummaryLineSource {
                     line: source.line,
@@ -232,16 +228,24 @@ impl MeetingSource for StoreSource {
                 }
             })
             .collect();
-        let segments = stored
-            .into_iter()
-            .map(|s| Segment {
-                idx: s.idx,
-                start_ms: s.start_ms,
-                channel: s.channel,
-                speaker: s.speaker,
-                text: s.text,
-            })
-            .collect();
+        let segments = match transcript {
+            Some(transcript_id) => db
+                .meetings()
+                .transcript_segments(&transcript_id)
+                .map_err(map_err)?
+                .into_iter()
+                .map(|s| Segment {
+                    idx: s.idx,
+                    start_ms: s.start_ms,
+                    channel: s.channel,
+                    speaker: s.speaker,
+                    text: s.text,
+                })
+                .collect(),
+            // A meeting with no transcript is normal, not broken: recording
+            // without a provider configured is a supported state.
+            None => Vec::new(),
+        };
         let (summary_md, summary_template_id) = summary
             .map(|summary| (Some(summary.body_md), summary.template_id))
             .unwrap_or_default();

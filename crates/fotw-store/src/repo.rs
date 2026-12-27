@@ -611,7 +611,7 @@ impl MeetingRepo<'_> {
     pub fn transcript_segments(&self, transcript_id: &str) -> Result<Vec<StoredSegment>> {
         let conn = self.db.conn();
         let mut stmt = conn.prepare(&format!(
-            "SELECT idx, start_ms, end_ms, speaker_label, text, confidence, channel, id
+            "SELECT idx, start_ms, end_ms, speaker_label, text, confidence, channel
                    FROM segments {OWN_SEGMENTS} ORDER BY idx"
         ))?;
         let rows = stmt.query_map(params![transcript_id], |r| {
@@ -623,7 +623,6 @@ impl MeetingRepo<'_> {
                 text: r.get(4)?,
                 confidence: r.get(5)?,
                 channel: r.get(6)?,
-                id: r.get(7)?,
             })
         })?;
         let mut out = Vec::new();
@@ -631,6 +630,18 @@ impl MeetingRepo<'_> {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    /// `segments.id` to position, for resolving what a summary's
+    /// [`LineSource`](crate::LineSource) cites.
+    pub fn segment_positions(
+        &self,
+        transcript_id: &str,
+    ) -> Result<std::collections::HashMap<String, i64>> {
+        let conn = self.db.conn();
+        let mut stmt = conn.prepare(&format!("SELECT id, idx FROM segments {OWN_SEGMENTS}"))?;
+        let rows = stmt.query_map(params![transcript_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     // --------------------------------------------------------------- notes
