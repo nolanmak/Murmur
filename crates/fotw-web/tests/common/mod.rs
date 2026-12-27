@@ -51,6 +51,7 @@ pub async fn start() -> Harness {
         },
         summary_md: Some("## Decisions\n- ship the guard".to_owned()),
         summary_template_id: Some("design-review".to_owned()),
+        summary_cost_micros: None,
         enrich_status: Some("ok".to_owned()),
         enrich_detail: None,
         capture_status: None,

@@ -191,6 +191,8 @@ impl MeetingSource for StoreSource {
             .map(|summary| (Some(summary.body_md), summary.template_id))
             .unwrap_or_default();
 
+        let summary_cost_micros = db.meetings().summary_cost_micros(id).map_err(map_err)?;
+
         // Propagates a real database failure instead of folding it into "no
         // transcript". `MeetingRepo::primary_transcript_id` distinguishes the
         // two; the previous hand-rolled query used `.ok()` and would have
@@ -248,6 +250,7 @@ impl MeetingSource for StoreSource {
             meeting: row(meeting),
             summary_md,
             summary_template_id,
+            summary_cost_micros,
             note_md,
             segments,
         }))

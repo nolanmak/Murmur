@@ -65,6 +65,7 @@ impl SummarizeControl for FakeSummarize {
                 .then(|| format!("/fixture/bin/{}", settings.binary)),
             api_key_present: false,
             api_key_checked: true,
+            month_cost_micros: 0,
             disclosures: SummarizeStatus::all_disclosures(),
         }
     }
@@ -411,6 +412,7 @@ async fn no_secret_field_exists_on_this_api() {
             "disclosures",
             "engine",
             "local_model",
+            "month_cost_micros",
             "resolved_binary",
         ],
         "a field appeared on the status document"

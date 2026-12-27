@@ -1367,3 +1367,57 @@ async fn the_default_keeps_invitee_names_out_of_summary_requests() {
         );
     }
 }
+
+/// Call A and Call B on two models, with the cache fields the API reports.
+fn priced_replies() -> Arc<MockTransport> {
+    let usage = |input, written, read, output| {
+        serde_json::json!({
+            "input_tokens": input, "cache_creation_input_tokens": written,
+            "cache_read_input_tokens": read, "output_tokens": output,
+        })
+    };
+    let reply = |text: &str, usage| {
+        serde_json::json!({
+            "content": [{"type": "text", "text": text}], "usage": usage, "stop_reason": "end_turn"
+        })
+    };
+    Arc::new(
+        MockTransport::new()
+            .with_json(reply("Numbers were above target.", usage(1_000, 20_000, 0, 2_000)))
+            .with_json(reply(
+                r#"{"action_items":[],"decisions":[],"open_questions":[],"follow_ups":[],"topics":[]}"#,
+                usage(500, 0, 10_000, 300),
+            )),
+    )
+}
+
+#[tokio::test]
+async fn a_paid_summary_records_what_its_tokens_cost_at_list_price() {
+    let dir = tmpdir("cost");
+    let mut db = db_at(&dir);
+    let id = seeded_meeting(&mut db, &dir);
+    db.put_setting(
+        "summarize",
+        r#"{"policy":"anthropic","acknowledged_egress":true}"#,
+    )
+    .unwrap();
+    for runs in 1..=2 {
+        summarize::summarize_meeting_with(&mut db, &anthropic(), &id, &general(), priced_replies())
+            .await
+            .unwrap();
+        // Call A on Opus 5: 1000 at $5, 20000 written to the cache at 1.25x,
+        // 2000 out at $25 = $0.18. Call B on Sonnet 5: 500 at $2, 10000 read
+        // at 0.1x, 300 out at $10 = $0.006.
+        let summary = db.meetings().current_summary(&id).unwrap().unwrap();
+        assert_eq!(summary.cost_micros, Some(186_000));
+        assert_eq!(
+            db.meetings().summary_cost_micros(&id).unwrap(),
+            Some(186_000 * runs),
+            "every version was paid for"
+        );
+        assert_eq!(db.summary_spend_this_month().unwrap(), 186_000 * runs);
+    }
+    // The money stays spent when the meeting goes.
+    db.meetings().delete(&id).unwrap();
+    assert_eq!(db.summary_spend_this_month().unwrap(), 372_000);
+}
