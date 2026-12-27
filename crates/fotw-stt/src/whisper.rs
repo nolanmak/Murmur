@@ -334,8 +334,8 @@ impl WhisperRecognizer {
         speech: Option<&[std::ops::Range<usize>]>,
     ) -> Result<Vec<Recognized>, SttError> {
         let mut recognized = Vec::new();
-        for (index, window) in pcm.chunks(DECODE_WINDOW_SAMPLES).enumerate() {
-            self.decode_window(window, (index * WINDOW_MS) as u64, speech, &mut recognized)?;
+        for (offset_ms, window) in decode_windows(pcm) {
+            self.decode_window(window, offset_ms, speech, &mut recognized)?;
         }
         Ok(recognized)
     }
@@ -411,6 +411,13 @@ impl WhisperRecognizer {
         }
         Ok(())
     }
+}
+
+/// The bounded inference calls a batch is split into, each with its offset.
+fn decode_windows(pcm: &[f32]) -> impl Iterator<Item = (u64, &[f32])> {
+    pcm.chunks(DECODE_WINDOW_SAMPLES)
+        .enumerate()
+        .map(|(index, window)| ((index * WINDOW_MS) as u64, window))
 }
 
 fn centiseconds_to_ms(cs: i64) -> u64 {
@@ -495,6 +502,26 @@ mod tests {
         let probabilities = detector.probabilities(&vec![0.0; 16_000]).unwrap();
         assert_eq!(probabilities.len(), 16_000usize.div_ceil(WINDOW_SAMPLES));
         assert!(probabilities.iter().all(|&p| p < 0.5), "{probabilities:?}");
+    }
+
+    /// #241: one inference call over ten minutes returned almost no words.
+    /// The recorded-meeting check for it is the ignored test in
+    /// `examples/local_whisper_smoke.rs`; this one needs no model.
+    #[test]
+    fn a_long_batch_is_decoded_whole_in_windows_no_longer_than_a_live_chunk() {
+        // 10 minutes, 7 seconds and a last partial millisecond.
+        let pcm: Vec<f32> = (0..607 * 16_000 + 5).map(|i| i as f32).collect();
+        let windows: Vec<_> = decode_windows(&pcm).collect();
+        assert_eq!(windows.len(), 21);
+        for (index, (offset_ms, window)) in windows.iter().enumerate() {
+            assert!(window.len() <= 30 * 16_000, "window {index}");
+            assert_eq!(*offset_ms, index as u64 * 30_000);
+            // The offset is where the window's first sample really is.
+            assert_eq!(window[0], (*offset_ms * 16) as f32);
+        }
+        let decoded: usize = windows.iter().map(|(_, window)| window.len()).sum();
+        assert_eq!(decoded, pcm.len(), "the tail is decoded too");
+        assert_eq!(decode_windows(&[]).count(), 0);
     }
 
     #[test]

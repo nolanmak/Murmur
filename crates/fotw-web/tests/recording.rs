@@ -662,3 +662,15 @@ fn experimental_processing_is_named_only_when_active() {
         Some("EXPERIMENTAL echo cancellation")
     );
 }
+
+#[test]
+fn idle_failure_round_trips_without_changing_healthy_or_legacy_status() {
+    let mut idle = serde_json::to_value(RecordingStatus::idle()).unwrap();
+    assert!(idle.get("last_failure").is_none());
+    let healthy: RecordingStatus = serde_json::from_value(idle.clone()).unwrap();
+    assert!(healthy.last_failure.is_none());
+    idle["last_failure"] = "The last meeting was not saved.".into();
+    let failed: RecordingStatus = serde_json::from_value(idle.clone()).unwrap();
+    assert!(!failed.is_active());
+    assert_eq!(serde_json::to_value(failed).unwrap(), idle);
+}
