@@ -25,7 +25,7 @@ provider is involved.
 | --- | --- |
 | [Window layout](../../crates/murmur/tests/linux_indicator_layout.py) | Every window state fits at 1x and 2x, and a long error scrolls. The screenshots are kept with the run as `linux-window`. |
 | [Control shortcut](../../crates/murmur/tests/linux_x11_shortcut.py) | XI2 reports holds, overlaps, chords and Escape, and a focus change discards a held key. |
-| [Desktop session](../../crates/murmur/tests/linux_desktop_session.py) | Ten dictations in a row and a clean exit, hold and release, a quick tap, a cancelled late result, and a microphone lost mid-capture. In another application's window: the exact text once in an entry and a multi-line editor, the clipboard given back, and nothing typed into a password field, a field focus has moved to, or after leaving the window. |
+| [Desktop session](../../crates/murmur/tests/linux_desktop_session.py) | Ten dictations in a row and a clean exit, hold and release, a quick tap, a cancelled late result, a microphone lost mid-capture, choosing a microphone and finding it again after a restart, and the default changing. In another application's window: the exact text once in an entry and a multi-line editor, the clipboard given back, and nothing typed into a password field, a field focus has moved to, or after leaving the window. |
 
 Xvfb is a real X server without a screen or a physical keyboard. These checks
 do not replace the native rows below: they use no real desktop environment,

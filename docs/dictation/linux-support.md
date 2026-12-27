@@ -33,11 +33,20 @@ after an explicit click. Denial and revocation return the user to manual
 controls. The target matrix and recovery checks are in the
 [Wayland acceptance notes](wayland.md).
 
+The window lists the audio server's microphones and never its monitors, which
+carry what the speakers are playing. **System default** follows Sound Settings.
+A chosen microphone that is not connected is an error; Murmur does not record a
+different one. Opening the list asks the audio server again, which also clears a
+failed startup check. The choice is kept in `microphone.json` beside
+`speech.json`.
+
 The audio preflight verifies that the recorder is executable and that the
-audio server recognizes a default input other than a monitor. Recording access
+audio server recognizes the microphone. Recording access
 is checked when the capture worker opens the stream. Each audio-server query
-has a one-second deadline. Reopen the app after fixing a failed startup audio
-probe. GTK clipboard readiness is an adapter preflight. Native acceptance
+has a one-second deadline. While recording, Murmur follows `pactl subscribe`.
+The dictation ends with an error if its microphone goes away, because the server
+may move the recording to another one, or if it follows the default and the
+default changes. GTK clipboard readiness is an adapter preflight. Native acceptance
 includes copying into a destination window. Available transcripts stay visible
 when the clipboard capability fails.
 
