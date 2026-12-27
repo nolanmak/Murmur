@@ -316,11 +316,12 @@ impl Desktop {
             Outcome::Review => return self.review(),
             Outcome::Sent => (
                 "Paste sent",
-                "Check that the text arrived. If it did not, copy it from below. Restore clipboard puts back what you had copied before.".into(),
+                "Check that the text arrived. If not, copy it from below.".into(),
             ),
             Outcome::Unconfirmed => (
                 "Delivery not confirmed",
-                "The text may already be in your document. Check before copying it from below.".into(),
+                "The text may already be in your document. Check before copying it from below."
+                    .into(),
             ),
             Outcome::Restored => (
                 "Clipboard restored",

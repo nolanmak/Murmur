@@ -26,8 +26,7 @@ STATES = (
     ("Review transcript", "Select Copy transcript.", SYNTHETIC, True, False, False),
     ("Transcript copied", "Paste into your destination app.", SYNTHETIC, True, False, False),
     ("Inserting…", "", SYNTHETIC, False, False, False),
-    ("Paste sent", "Check that the text arrived. If it did not, copy it from below. "
-     "Restore clipboard puts back what you had copied before.", SYNTHETIC, True, False, False),
+    ("Paste sent", "Check that the text arrived. If not, copy it from below.", SYNTHETIC, True, False, False),
     ("Delivery not confirmed", "The text may already be in your document.", SYNTHETIC, True, False, False),
     ("No speech detected", "Check the input level.", "", True, False, False),
     ("Dictation unavailable", LONG_ERROR, "", True, False, False),
