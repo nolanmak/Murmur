@@ -239,7 +239,7 @@ jobs:
         run: >
           sudo apt-get install -y --no-install-recommends xvfb xauth openbox
           xdotool dbus-x11 at-spi2-core python3-gi gir1.2-gtk-3.0
-          gir1.2-atspi-2.0 adwaita-icon-theme fonts-dejavu-core
+          gir1.2-atspi-2.0 python3-xlib adwaita-icon-theme fonts-dejavu-core
       - name: Test dictation's window in an X11 session
         if: runner.os == 'Linux'
         timeout-minutes: 10
@@ -261,7 +261,7 @@ jobs:
               ' bash "crates/murmur/tests/$test.py"
           done
           # Every state at both scales, or the check did not run.
-          test "$(find "$MURMUR_SCREENSHOTS" -name '*.png' | wc -l)" -eq 20
+          test "$(find "$MURMUR_SCREENSHOTS" -name '*.png' | wc -l)" -eq 26
       - name: Keep the window screenshots
         if: runner.os == 'Linux' && !cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

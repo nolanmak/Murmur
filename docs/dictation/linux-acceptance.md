@@ -8,7 +8,7 @@ measured result on a real desktop.
 | Acceptance criterion | Evidence and status |
 | --- | --- |
 | Linux and macOS formatting, Clippy, workspace tests and repository checks | Configured in [CI](../../.github/workflows/ci.yml). The Linux synthetic capture step runs in a fresh home and loopback-only network namespace. A second step runs the built `murmur run` window in an X11 session (Xvfb with a window manager and session bus), described below. A Wayland session job is open. |
-| Manual and shortcut capture through finalization and insertion | [Shared capture tests](../../crates/murmur/tests/capture.rs) exercise both controller triggers with generated PCM and a fake provider that sends the final result after `CloseStream`. The [X11 session test](../../crates/murmur/tests/linux_desktop_session.py) drives the real window by button and by holding Control, from a synthetic microphone to the reviewed transcript. Insertion into a target application is open. |
+| Manual and shortcut capture through finalization and insertion | [Shared capture tests](../../crates/murmur/tests/capture.rs) exercise both controller triggers with generated PCM and a fake provider that sends the final result after `CloseStream`. The [X11 session test](../../crates/murmur/tests/linux_desktop_session.py) drives the real window by button and by holding Control, from a synthetic microphone to the reviewed transcript, and into the fields of a separate GTK application. Browsers, editors and terminals are open. |
 | X11 and Wayland release evidence | All scenarios below are open. |
 | Exact versions and native Wayland plus XWayland results | Open. Record one result per row and target configuration using the fields below. |
 | Real microphone and Deepgram checks | Opt-in manual gates below, both open. |
@@ -25,7 +25,7 @@ provider is involved.
 | --- | --- |
 | [Window layout](../../crates/murmur/tests/linux_indicator_layout.py) | Every window state fits at 1x and 2x, and a long error scrolls. The screenshots are kept with the run as `linux-window`. |
 | [Control shortcut](../../crates/murmur/tests/linux_x11_shortcut.py) | XI2 reports holds, overlaps, chords and Escape, and a focus change discards a held key. |
-| [Desktop session](../../crates/murmur/tests/linux_desktop_session.py) | Ten dictations in a row and a clean exit, hold and release, a quick tap, a cancelled late result, and a microphone lost mid-capture. |
+| [Desktop session](../../crates/murmur/tests/linux_desktop_session.py) | Ten dictations in a row and a clean exit, hold and release, a quick tap, a cancelled late result, and a microphone lost mid-capture. In another application's window: the exact text once in an entry and a multi-line editor, the clipboard given back, and nothing typed into a password field, a field focus has moved to, or after leaving the window. |
 
 Xvfb is a real X server without a screen or a physical keyboard. These checks
 do not replace the native rows below: they use no real desktop environment,

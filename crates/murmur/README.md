@@ -225,8 +225,14 @@ install `packaging/murmur.desktop` into `~/.local/share/applications/` with
 Choose a speech provider with `murmur speech`. Click **Start**, wait for
 **Recording**, then click **Stop**. Click **Cancel** or press **Esc** in Murmur
 to discard an active recording or processing attempt. Review the result, click
-**Copy transcript**, and paste into your destination. Linux uses manual copy
-and paste. The window's status updates leave focus where you put it.
+**Copy transcript**, and paste into your destination. The window's status
+updates leave focus where you put it.
+
+On X11, hold **Control** in a text field instead, speak and release: the text is
+pasted into that field if it still has focus. This also needs `python3-xlib`,
+`gir1.2-atspi-2.0` and `at-spi2-core`. Password fields and terminals always go
+to review. See [X11 insertion](../../docs/dictation/x11-insertion.md) for what
+it checks and how your clipboard is restored. Wayland uses review and copy.
 
 If capture fails, check that the microphone is connected, enabled, and selected
 as the default input in Sound Settings. If Murmur runs in a sandbox, allow

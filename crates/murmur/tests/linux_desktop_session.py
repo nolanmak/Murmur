@@ -42,6 +42,30 @@ while not os.path.exists(os.environ["FIXTURE_UNPLUGGED"]):
     time.sleep(0.02)
 """
 
+# Another application, with the kinds of field a dictation can land in. Its
+# clipboard starts with something of the user's.
+TARGET = """
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, Gtk
+window = Gtk.Window(title="Fixture target")
+box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+window.add(box)
+for name in ("plain", "other", "password"):
+    entry = Gtk.Entry(visibility=name != "password")
+    if name == "password":
+        entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+    entry.get_accessible().set_name(name)
+    box.add(entry)
+area = Gtk.TextView()
+area.get_accessible().set_name("editor")
+box.add(area)
+window.show_all()
+Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text("copied before", -1)
+Gtk.main()
+"""
+
 
 class Engine(BaseHTTPRequestHandler):
     def reply(self, value):
@@ -131,13 +155,13 @@ class DesktopSession(unittest.TestCase):
         self.fail(f"timed out waiting for {what}; window: {self.texts()}")
 
     @staticmethod
-    def find_window():
+    def find_window(title="Murmur"):
         desktop = Atspi.get_desktop(0)
         for index in range(desktop.get_child_count()):
             app = desktop.get_child_at_index(index)
             for child in range(app.get_child_count() if app else 0):
                 window = app.get_child_at_index(child)
-                if window is not None and window.get_name() == "Murmur":
+                if window is not None and window.get_name() == title:
                     return window
         return None
 
@@ -230,6 +254,111 @@ class DesktopSession(unittest.TestCase):
         time.sleep(0.2)
         self.button("Stop")
         self.reviewed()
+
+    def target(self):
+        """Open the other application and return its accessible fields."""
+        process = subprocess.Popen(["/usr/bin/python3", "-c", TARGET])
+        self.addCleanup(process.wait, 10)
+        self.addCleanup(process.terminate)
+        window = self.until(lambda: self.find_window("Fixture target"), "the target")
+        return {node.get_name(): node for node in descendants(window)
+                if node.get_role() in (Atspi.Role.TEXT, Atspi.Role.PASSWORD_TEXT)}
+
+    def focus(self, field):
+        subprocess.run(["xdotool", "search", "--name", "^Fixture target$",
+                        "windowactivate", "--sync"], check=True, timeout=10)
+        self.assertTrue(field.grab_focus())
+
+        def focused():
+            field.clear_cache()
+            return field.get_state_set().contains(Atspi.StateType.FOCUSED) or None
+        self.until(focused, "focus in the target")
+        time.sleep(0.2)  # Past the poll that quarantines a focus change.
+
+    @staticmethod
+    def content(field):
+        return Atspi.Text.get_text(field, 0, -1)
+
+    @staticmethod
+    def clipboard():
+        """The clipboard as an unrelated application reads it."""
+        return subprocess.run(
+            ["/usr/bin/python3", "-c", """
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, Gtk
+print(Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).wait_for_text())
+"""], check=True, timeout=10, capture_output=True, text=True).stdout.strip()
+
+    def hold(self, while_held=lambda: None):
+        subprocess.run(["xdotool", "keydown", "Control_L"], check=True)
+        self.status("Recording")
+        while_held()
+        subprocess.run(["xdotool", "keyup", "Control_L"], check=True)
+
+    def test_a_held_dictation_lands_once_in_the_field_it_started_in(self):
+        fields = self.target()
+        for name in ("plain", "editor"):
+            with self.subTest(field=name):
+                self.focus(fields[name])
+                self.hold()
+                self.status("Paste sent")
+                self.until(lambda: self.content(fields[name]) == TEXT or None, "the text")
+                time.sleep(0.3)
+                self.assertEqual(self.content(fields[name]), TEXT, "once, and no Return")
+                self.assertEqual(self.clipboard(), TEXT)
+                self.button("Restore clipboard")
+                self.status("Clipboard restored")
+                self.assertEqual(self.clipboard(), "copied before")
+        self.assertEqual(self.content(fields["other"]), "")
+        self.assertEqual(self.content(fields["password"]), "")
+
+    def test_the_next_dictation_gives_the_clipboard_back_by_itself(self):
+        fields = self.target()
+        self.focus(fields["plain"])
+        for count in (1, 2):
+            self.hold()
+            self.status("Paste sent")
+            self.until(lambda: self.content(fields["plain"]) == TEXT * count or None, "the text")
+        self.button("Restore clipboard")
+        self.status("Clipboard restored")
+        self.assertEqual(self.clipboard(), "copied before")
+
+    def test_a_password_field_gets_nothing(self):
+        fields = self.target()
+        self.focus(fields["password"])
+        self.hold()
+        self.reviewed()
+        self.assertEqual(self.content(fields["password"]), "")
+        self.assertEqual(self.clipboard(), "copied before")
+
+    def test_moving_to_another_field_before_the_result_gets_nothing(self):
+        fields = self.target()
+        self.engine.release.clear()
+        self.focus(fields["plain"])
+        self.hold()
+        self.until(lambda: self.engine.requests or None, "the engine request")
+        self.focus(fields["other"])
+        self.engine.release.set()
+        self.reviewed()
+        for field in fields.values():
+            self.assertEqual(self.content(field), "")
+        self.assertEqual(self.clipboard(), "copied before")
+
+    def test_leaving_the_window_before_the_result_cancels(self):
+        fields = self.target()
+        self.engine.release.clear()
+        self.focus(fields["plain"])
+        self.hold()
+        self.until(lambda: self.engine.requests or None, "the engine request")
+        subprocess.run(["xdotool", "search", "--name", "^Fixture target$", "windowclose"],
+                       check=True)
+        self.status("Cancelled")
+        self.engine.release.set()
+        time.sleep(0.5)
+        self.assertIn("Cancelled", self.texts())
+        self.assertEqual(self.transcript(), "")
 
 
 if __name__ == "__main__":
