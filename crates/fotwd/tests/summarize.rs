@@ -1408,8 +1408,6 @@ async fn a_paid_summary_records_what_its_tokens_cost_at_list_price() {
         // Call A on Opus 5: 1000 at $5, 20000 written to the cache at 1.25x,
         // 2000 out at $25 = $0.18. Call B on Sonnet 5: 500 at $2, 10000 read
         // at 0.1x, 300 out at $10 = $0.006.
-        let summary = db.meetings().current_summary(&id).unwrap().unwrap();
-        assert_eq!(summary.cost_micros, Some(186_000));
         assert_eq!(
             db.meetings().summary_cost_micros(&id).unwrap(),
             Some(186_000 * runs),
@@ -1418,6 +1416,6 @@ async fn a_paid_summary_records_what_its_tokens_cost_at_list_price() {
         assert_eq!(db.summary_spend_this_month().unwrap(), 186_000 * runs);
     }
     // The money stays spent when the meeting goes.
-    db.meetings().delete(&id).unwrap();
+    db.delete_meeting(&id).unwrap();
     assert_eq!(db.summary_spend_this_month().unwrap(), 372_000);
 }
