@@ -201,7 +201,11 @@ class DesktopSession(unittest.TestCase):
                 self.button("Stop")
                 self.reviewed()
         self.assertEqual(self.engine.requests, SESSIONS)
-        subprocess.run(["xdotool", "search", "--name", "^Murmur$", "windowclose"], check=True)
+        # Ask the window manager to close it, as a user would. xdotool's
+        # windowclose destroys the window under the application instead.
+        subprocess.run(["xdotool", "search", "--name", "^Murmur$",
+                        "windowactivate", "--sync"], check=True, timeout=10)
+        subprocess.run(["xdotool", "key", "alt+F4"], check=True)
         self.assertEqual(self.murmur.wait(10), 0)
 
     def test_held_control_records_and_release_finishes_once(self):
