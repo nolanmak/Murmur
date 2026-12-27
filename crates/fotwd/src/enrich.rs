@@ -341,6 +341,12 @@ pub async fn enrich_meeting_with(
             // title call and Call A — the spawn says so by name, which is a
             // better report than the "no engine is configured" a second
             // resolve produced for a machine that plainly has one.
+            // Not even the title: on this Mac that is a model load too.
+            EngineResolution::Engine(engine)
+                if engine.is_local() && crate::summarize::recording_now(db) =>
+            {
+                deferred(meeting_id)
+            }
             EngineResolution::Engine(engine) => {
                 // The title **first**, which is what makes #67's "within
                 // seconds of finalising" true: it is one small call over the
@@ -354,8 +360,9 @@ pub async fn enrich_meeting_with(
                         .await;
                 }
                 let outcome = summarize(db, &engine, meeting_id, &mut report).await;
-                if let Err(error) =
-                    crate::documents::prepare_automatic(db, &engine, meeting_id).await
+                if outcome.0 != "deferred"
+                    && let Err(error) =
+                        crate::documents::prepare_automatic(db, &engine, meeting_id).await
                 {
                     report.problems.push(format!("sharing document: {error}"));
                 }
@@ -1008,6 +1015,7 @@ async fn summarize(
             report.problems.push(NO_ENGINE.to_owned());
             ("no_engine", None)
         }
+        Err(SummarizeRunError::Deferred) => deferred(meeting_id),
         // The user steered the summary in an agent session while this pass
         // ran (#372 D11). Their version stands; the meeting has a summary, so
         // nothing failed.
@@ -1019,6 +1027,15 @@ async fn summarize(
         }
         Err(e) => fail(format!("summarize: {e}")),
     }
+}
+
+/// An on-device summary gave way to a recording. Not a problem to report: it is
+/// waiting its turn, and the hourly pass has it in its queue.
+fn deferred(meeting_id: &str) -> (&'static str, Option<String>) {
+    crate::journal::record(&format!(
+        "enrich   : meeting {meeting_id} deferred — a recording is in flight"
+    ));
+    ("deferred", None)
 }
 
 /// What "no engine" says.
