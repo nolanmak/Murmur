@@ -6,6 +6,7 @@ Set MURMUR_SCREENSHOTS to an existing directory to save renderer previews.
 import os
 from pathlib import Path
 import runpy
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,8 +30,15 @@ STATES = (
 )
 
 
+def settle():
+    while Gtk.events_pending():
+        Gtk.main_iteration_do(False)
+
+
 class IndicatorLayout(unittest.TestCase):
     def test_states_fit_and_long_error_scrolls(self):
+        # A button fades between enabled and disabled; picture the end of it.
+        Gtk.Settings.get_default().set_property("gtk-enable-animations", False)
         WINDOW.set_default_size(280, 260)
         WINDOW.show_all()
         for status, detail, transcript, start, stop, cancel in STATES:
@@ -39,8 +47,7 @@ class IndicatorLayout(unittest.TestCase):
                                   start=start, stop=stop, cancel=cancel, copy=bool(transcript)))
                 # Allocate synchronously, including after a review pane is shown.
                 WINDOW.check_resize()
-                while Gtk.events_pending():
-                    Gtk.main_iteration_do(False)
+                settle()
                 pill = UI["status"]
                 if scale := os.environ.get("GDK_SCALE"):
                     self.assertEqual(pill.get_scale_factor(), int(scale))
@@ -57,6 +64,16 @@ class IndicatorLayout(unittest.TestCase):
                     self.assertGreater(adjustment.get_upper(), adjustment.get_page_size())
                 if directory := os.environ.get("MURMUR_SCREENSHOTS"):
                     surface = WINDOW.get_window()
+                    painted = []
+                    clock = surface.get_frame_clock()
+                    handler = clock.connect("after-paint", lambda *_: painted.append(True))
+                    WINDOW.queue_draw()
+                    # Without this the picture is of the state before.
+                    deadline = time.monotonic() + 5
+                    while not painted and time.monotonic() < deadline:
+                        settle()
+                    clock.disconnect(handler)
+                    self.assertTrue(painted, "the window was not drawn")
                     screenshot = Gdk.pixbuf_get_from_window(
                         surface, 0, 0, surface.get_width(), surface.get_height()
                     )
