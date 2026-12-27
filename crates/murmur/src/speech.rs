@@ -171,10 +171,7 @@ impl Settings {
     }
 
     pub fn path() -> Result<PathBuf, String> {
-        Ok(
-            PathBuf::from(std::env::var_os("HOME").ok_or("Cannot locate home directory")?)
-                .join("Library/Application Support/Murmur/speech.json"),
-        )
+        Ok(crate::config::settings_dir()?.join("speech.json"))
     }
     pub fn load(path: &Path) -> Result<Self, String> {
         match std::fs::read(path) {
@@ -286,4 +283,11 @@ fn whisper_runtime_installed(settings: &Path) -> bool {
         .parent()
         .and_then(Path::parent)
         .is_some_and(|support| support.join("murmur/local-whisper/model.bin").exists())
+        // On Linux the runtime's folder is not beside the settings.
+        || cfg!(target_os = "linux")
+            && std::env::var_os("HOME").is_some_and(|home| {
+                Path::new(&home)
+                    .join("Library/Application Support/murmur/local-whisper/model.bin")
+                    .exists()
+            })
 }

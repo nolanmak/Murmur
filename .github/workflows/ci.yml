@@ -239,14 +239,18 @@ jobs:
         run: >
           sudo apt-get install -y --no-install-recommends xvfb xauth openbox
           xdotool dbus-x11 at-spi2-core python3-gi gir1.2-gtk-3.0
-          gir1.2-atspi-2.0 python3-xlib adwaita-icon-theme fonts-dejavu-core
+          gir1.2-atspi-2.0 python3-xlib desktop-file-utils adwaita-icon-theme fonts-dejavu-core
       - name: Test dictation's window in an X11 session
         if: runner.os == 'Linux'
         timeout-minutes: 10
         shell: bash
         run: |
           cargo build --locked -p murmur --bin murmur
-          export MURMUR_BIN="$PWD/target/debug/murmur" XDG_SESSION_TYPE=x11
+          python3 -m unittest discover -s crates/murmur/tests -p 'test_linux_install.py'
+          # Drive the installed copy, as a user would have it.
+          sh crates/murmur/packaging/linux-install.sh install \
+            --binary target/debug/murmur --prefix "$RUNNER_TEMP/murmur"
+          export MURMUR_BIN="$RUNNER_TEMP/murmur/bin/murmur" XDG_SESSION_TYPE=x11
           export MURMUR_SCREENSHOTS="$RUNNER_TEMP/linux-window"
           mkdir -p "$MURMUR_SCREENSHOTS"
           for run in "1 linux_indicator_layout" "2 linux_indicator_layout" \

@@ -60,9 +60,11 @@ settings page. Environment variables and `.env` files are ignored there.
 The `murmur` CLI and the Linux window resolve it in this order:
 
 1. Nonempty `DEEPGRAM_API_KEY` in the process environment.
-2. The file named by `FOTW_ENV_FILE`, otherwise `.env` beside the app bundle,
-   then `.env` in the working directory.
-3. The Keychain item above.
+2. The first of these files that exists: the one named by `FOTW_ENV_FILE`,
+   `.env` beside the app bundle, on Linux `murmur.env` in the
+   [settings folder](#linux-settings-and-keys), then `.env` in the working
+   directory.
+3. The Keychain item above, or on Linux the desktop keyring.
 
 ```sh
 murmur doctor  # shows the credential source, never the value
@@ -186,6 +188,53 @@ base.en is English-only; other languages require an explicitly imported
 multilingual model. Plain external whisper.cpp servers without capabilities
 remain English-only from Murmur's point of view. See [language behavior](../../docs/dictation/vocabulary.md#explicit-language-selection).
 
+### Install on Linux
+
+There are no published Linux packages; build from source. The target is Ubuntu
+24.04 LTS on amd64. CI builds, installs and drives the window there, and other
+distributions and architectures are untested.
+
+```sh
+sudo apt-get install build-essential cmake pkg-config libdbus-1-dev libssl-dev \
+  python3-gi gir1.2-gtk-3.0 pulseaudio-utils \
+  python3-xlib gir1.2-atspi-2.0 at-spi2-core
+just linux-install
+```
+
+The last line of packages is for typing into X11 fields; without it you copy
+each transcript. Rust and `just` are covered in
+[CONTRIBUTING](../../CONTRIBUTING.md#prerequisites).
+
+This installs `murmur`, a launcher entry and the license notices under
+`~/.local`, or under another folder with `--prefix /absolute/path`. Add
+`--autostart` to open Murmur when you log in. Run it again to upgrade.
+`just linux-uninstall` removes those files and keeps your settings; add
+`--purge` to delete the settings and key file as well.
+
+Murmur needs a graphical session and an audio source on the machine it runs on.
+Over SSH or on a server it exits with a message, and in a remote desktop session
+it records that computer's microphone, not the one in front of you.
+
+### Linux settings and keys
+
+Settings are in `$XDG_CONFIG_HOME/murmur`, which is `~/.config/murmur` unless
+you changed it. If an earlier build left settings in
+`~/Library/Application Support/Murmur`, they are used from there until you move
+the `.json` files.
+
+To keep a Deepgram key in a file, create it without letting other users read it
+and without typing the key into a command:
+
+```sh
+mkdir -p ~/.config/murmur
+install -m 600 /dev/null ~/.config/murmur/murmur.env
+"${EDITOR:-nano}" ~/.config/murmur/murmur.env   # DEEPGRAM_API_KEY=your key
+murmur doctor                                    # shows the source, never the key
+```
+
+Murmur refuses the file if other users can read it. The process environment and
+`FOTW_ENV_FILE` take precedence, as listed under [Credentials](#credentials).
+
 ### Linux desktop controls
 
 See the [Linux support matrix](../../docs/dictation/linux-support.md) for capability checks and
@@ -193,11 +242,10 @@ native validation status.
 
 On a Linux graphical desktop, install Python 3 with PyGObject and the GTK 3
 typelib, plus the PulseAudio utilities (`pactl` and `parec`, version 16 or
-later). Capture goes through PulseAudio or PipeWire's PulseAudio compatibility
+later). See [Install on Linux](#install-on-linux). Capture goes through PulseAudio or PipeWire's PulseAudio compatibility
 server. It uses the default microphone until you choose another from the list in
-the window; the choice is remembered. Run `murmur run` from a graphical terminal. For application-menu access,
-install `packaging/murmur.desktop` into `~/.local/share/applications/` with
-`murmur` on the desktop session's `PATH`.
+the window; the choice is remembered. Open Murmur from the
+application launcher, or run `murmur run` from a graphical terminal.
 
 Choose a speech provider with `murmur speech`. Click **Start**, wait for
 **Recording**, then click **Stop**. Click **Cancel** or press **Esc** in Murmur
