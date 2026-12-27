@@ -63,10 +63,9 @@ fn embedded_lookup_ignores_the_environment_and_dotenv() {
     .unwrap();
     assert_eq!(embedded.key.expose(), "from-keychain");
     assert_eq!(embedded.source, "Murmur Keychain");
-    assert!(
-        murmur::config::resolve_for(true, &vars, Some(&file), || Ok(None)).is_err(),
-        "no keychain key means no key, whatever the environment holds"
-    );
+    let missing = murmur::config::resolve_for(true, &vars, Some(&file), || Ok(None)).unwrap_err();
+    assert!(missing.starts_with("No Deepgram key."));
+    assert!(!missing.contains("from-env"));
 
     // The CLI and the standalone app keep every fallback.
     let standalone =

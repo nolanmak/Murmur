@@ -23,11 +23,12 @@ impl<'a> MacLocalBoard<'a> {
             dispatch: Box::new(dispatch),
         }
     }
+}
+impl Board for MacLocalBoard<'_> {
     fn revision(&self) -> Revision {
         Revision(self.board.changeCount() as u64)
     }
-}
-impl Board for MacLocalBoard<'_> {
+
     fn snapshot(&mut self) -> Result<Snapshot, Failure> {
         let revision = self.revision();
         let mut saved = Vec::new();
@@ -89,21 +90,22 @@ impl Board for MacLocalBoard<'_> {
             }
             objects.push(native);
         }
-        if self.revision() != expected {
-            return Err(WriteFailure::Changed);
-        }
-        let owned = Revision(self.board.clearContents() as u64);
-        if objects.is_empty() {
-            return Ok(owned);
-        }
-        if self.revision() != owned {
-            return Err(WriteFailure::Changed);
-        }
         let refs: Vec<&ProtocolObject<dyn NSPasteboardWriting>> = objects
             .iter()
             .map(|item| ProtocolObject::from_ref(&**item))
             .collect();
-        let success = self.board.writeObjects(&NSArray::from_slice(&refs));
+        let writers = NSArray::from_slice(&refs);
+        if self.revision() != expected {
+            return Err(WriteFailure::Changed);
+        }
+        let owned = Revision(self.board.clearContents() as u64);
+        if self.revision() != owned {
+            return Err(WriteFailure::Changed);
+        }
+        if refs.is_empty() {
+            return Ok(owned);
+        }
+        let success = self.board.writeObjects(&writers);
         let after = self.revision();
         if !success {
             return Err(WriteFailure::Owned(after));
