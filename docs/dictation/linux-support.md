@@ -16,7 +16,7 @@ remain open.
 | Session bus | Reports missing, failed or ready independently | Reports missing, failed or ready independently | Desktop probes skipped |
 | Manual dictation audio | Requires successful PulseAudio input preflight | Same | Unavailable through desktop entry point |
 | Global shortcut | Hold Control on XI2 2.1+ | Optional portal-managed chord. Native acceptance open. | Unsupported |
-| Automatic insertion | Unsupported | Unsupported | Unsupported |
+| Automatic insertion | Hold Control in a text field. Needs python-xlib, XTEST, XFIXES, AT-SPI and an EWMH window manager; otherwise the transcript is reviewed | Unsupported | Unsupported |
 | Clipboard copy | Requires GTK clipboard and selection notification support | Same | Unsupported |
 
 GTK initializes the display and reports the backend it actually opened.
@@ -47,13 +47,16 @@ Murmur uses distribution-supplied components. Its Linux desktop code embeds
 the Python frontend and starts the interpreter and PulseAudio utilities as
 separate processes. On the target distribution the runtime packages include
 `python3`, `python3-gi`, `gir1.2-gtk-3.0`, `pulseaudio-utils` and
-`pipewire-pulse`.
+`pipewire-pulse`. Automatic insertion on X11 also needs `python3-xlib`,
+`gir1.2-atspi-2.0` and `at-spi2-core`.
 
 | Component | Role | Upstream licensing |
 | --- | --- | --- |
 | CPython 3 | Frontend interpreter | Python Software Foundation License |
 | PyGObject | Python bindings for GTK and GIO | LGPL-2.1-or-later |
 | GTK 3 and GLib/GIO | Display, indicator, clipboard and session bus client | LGPL-2.1-or-later |
+| python-xlib | X11 focus, clipboard and paste shortcut for insertion | LGPL-2.1-or-later |
+| AT-SPI 2 (`at-spi2-core`) | Identifies the focused field and password fields | LGPL-2.1-or-later |
 | PulseAudio utilities (`pactl`, `parec`) | Query input and record audio | LGPL-2.1-or-later |
 | PipeWire (with `pipewire-pulse`) | Target audio server | MIT for the PipeWire core |
 
