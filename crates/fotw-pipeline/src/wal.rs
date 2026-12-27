@@ -997,10 +997,31 @@ pub(crate) fn verify_encoded_track(
     format: Option<TrackFormat>,
 ) -> std::io::Result<()> {
     let invalid = |message| std::io::Error::new(std::io::ErrorKind::InvalidData, message);
+    let path = archive_path(dir, name, &track.file)?;
+    if !std::fs::symlink_metadata(&path)?.file_type().is_file() {
+        return Err(invalid("archive must be an ordinary file"));
+    }
+    let mut options = crate::opus::archive_open_options();
+    options.read(true);
+    #[cfg(windows)]
+    options.write(true);
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() || file.metadata()?.len() != track.opus_bytes {
+        return Err(invalid("archive size differs from completion metadata"));
+    }
+    verify_archive_contents(&file, track, format)?;
+    file.sync_all()
+}
+
+pub(crate) fn verify_archive_contents(
+    reader: impl Read,
+    track: &EncodedTrack,
+    format: Option<TrackFormat>,
+) -> std::io::Result<()> {
+    let invalid = |message| std::io::Error::new(std::io::ErrorKind::InvalidData, message);
     if !SUPPORTED_RATES.contains(&track.sample_rate_hz) {
         return Err(invalid("archive does not match its declared source"));
     }
-    let path = archive_path(dir, name, &track.file)?;
     let encoded_frames = if let Some(format) = format {
         if format.sample_rate_hz == 0
             || format.channels == 0
@@ -1030,19 +1051,8 @@ pub(crate) fn verify_encoded_track(
     };
     let expected_ticks = u64::try_from(encoded_frames * u128::from(48000 / track.sample_rate_hz))
         .map_err(|_| invalid("archive sample count overflow"))?;
-    if !std::fs::symlink_metadata(&path)?.file_type().is_file() {
-        return Err(invalid("archive must be an ordinary file"));
-    }
-    let mut options = crate::opus::archive_open_options();
-    options.read(true);
-    #[cfg(windows)]
-    options.write(true);
-    let file = options.open(path)?;
-    if !file.metadata()?.is_file() || file.metadata()?.len() != track.opus_bytes {
-        return Err(invalid("archive size differs from completion metadata"));
-    }
     let observed = crate::opus::inspect_complete_archive(
-        (&file).take(
+        reader.take(
             track
                 .opus_bytes
                 .checked_add(1)
@@ -1057,7 +1067,7 @@ pub(crate) fn verify_encoded_track(
     {
         return Err(invalid("archive timing differs from original audio"));
     }
-    file.sync_all()
+    Ok(())
 }
 
 /// Read a session's manifest.

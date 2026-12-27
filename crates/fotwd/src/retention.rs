@@ -408,8 +408,8 @@ fn publish_claimed(
 ) -> Result<Promotion, String> {
     crate::persist::refresh_speech_projection(db, session_dir, meeting_id)
         .map_err(|e| e.to_string())?;
-    let promoted =
-        promote::publish_stamped(session_dir, data_root, meeting_id).map_err(|e| e.to_string())?;
+    let promoted = promote::publish_stamped(db.media_key(), session_dir, data_root, meeting_id)
+        .map_err(|e| e.to_string())?;
     if db
         .meeting_was_deleted(meeting_id)
         .map_err(|e| e.to_string())?
@@ -419,11 +419,13 @@ fn publish_claimed(
         return Err("the meeting was deleted during archiving".into());
     }
     check_capture_alias(db, session_dir, meeting_id)?;
-    let capture_owner = promote::verify_before_indexing(session_dir, data_root, &promoted)
-        .map_err(|e| e.to_string())?;
+    let capture_owner =
+        promote::verify_before_indexing(db.media_key(), session_dir, data_root, &promoted)
+            .map_err(|e| e.to_string())?;
     record(db, &promoted)?;
     drop(capture_owner);
-    promote::retire_finished(session_dir, data_root, &promoted).map_err(|e| e.to_string())?;
+    promote::retire_finished(db.media_key(), session_dir, data_root, &promoted)
+        .map_err(|e| e.to_string())?;
     Ok(promoted)
 }
 
@@ -486,6 +488,7 @@ fn record(db: &mut Db, promoted: &Promotion) -> Result<(), String> {
         .tracks
         .iter()
         .map(|track| NewRecording {
+            encrypted: true,
             channel: track.channel.clone(),
             rel_path: track.rel_path.clone(),
             bytes: track.bytes,

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+  "crates/fotw-media",
   "crates/fotw-audio",
   "crates/fotw-pipeline",
   "crates/fotw-dsp",

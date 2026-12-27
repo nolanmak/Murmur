@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+fotw-media = { path = "../fotw-media" }
 thiserror = { workspace = true }
 serde = { workspace = true }
 # `float_roundtrip` is NOT optional here, and the reason is a defect the export

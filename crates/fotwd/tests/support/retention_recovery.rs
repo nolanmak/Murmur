@@ -47,7 +47,7 @@ pub fn archive_during_recovery(
     let session = wal.finalize().unwrap();
     promote::claim(&session, &id, (now - 46 * DAY_MS) as u64).unwrap();
     promote::encode(&session).unwrap();
-    let archive = promote::publish(&session, data_root).unwrap();
+    let archive = promote::publish(db.media_key(), &session, data_root).unwrap();
     promote::stamp(&session, &archive).unwrap();
     db.conn().execute_batch(&format!(
         "CREATE TRIGGER edit_policy_during_recovery AFTER INSERT ON recordings BEGIN {edit_policy}; END;"

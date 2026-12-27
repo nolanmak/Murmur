@@ -865,6 +865,23 @@ impl OpusStreamReader<File> {
     }
 }
 
+impl OpusStreamReader<Box<dyn fotw_media::MediaRead>> {
+    /// Open a track from the library: an encrypted one is checked to its last
+    /// tag first, an older plaintext one is read as it always was.
+    pub fn open_library(
+        key: &fotw_media::MediaKey,
+        path: &Path,
+        out_rate: u32,
+    ) -> Result<Self, OpusError> {
+        let input = key.open(path)?;
+        if path.extension().is_some_and(|ext| ext == "age") {
+            Self::from_archive(input, out_rate)
+        } else {
+            Self::from_legacy(input, out_rate)
+        }
+    }
+}
+
 /// The last granule position before the stream ends or tears.
 fn final_granule<R: Read + Seek>(rdr: R) -> Result<u64, OpusError> {
     let mut reader = PacketReader::new(rdr);
@@ -882,6 +899,21 @@ fn final_granule<R: Read + Seek>(rdr: R) -> Result<u64, OpusError> {
 }
 
 impl<R: Read + Seek> OpusStreamReader<R> {
+    /// Validate the entire saved track (including the last age tag), then rewind.
+    pub fn from_archive(mut rdr: R, out_rate: u32) -> Result<Self, OpusError> {
+        let archive = inspect_complete_archive(&mut rdr)?;
+        rdr.rewind()?;
+        Self::new(rdr, out_rate, archive.final_granule)
+    }
+
+    /// A track written before encryption. Some of those end with too little
+    /// padding for [`Self::from_archive`]'s check but hold all their audio.
+    pub fn from_legacy(mut rdr: R, out_rate: u32) -> Result<Self, OpusError> {
+        let last_granule = final_granule(&mut rdr)?;
+        rdr.rewind()?;
+        Self::new(rdr, out_rate, last_granule)
+    }
+
     fn new(rdr: R, out_rate: u32, last_granule: u64) -> Result<Self, OpusError> {
         if !SUPPORTED_RATES.contains(&out_rate) {
             return Err(OpusError::UnsupportedRate(out_rate));

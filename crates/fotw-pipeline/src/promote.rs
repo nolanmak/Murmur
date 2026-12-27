@@ -34,9 +34,8 @@
 //!
 //! **The session directory is the only copy until the media provably is one.**
 //! It is removed last, by [`retire`], and only after every published file has
-//! been re-stat'd and found at the exact byte length that was recorded. Not
-//! "the rename returned `Ok` earlier" — the file, now, at the size it should
-//! be. A missing or truncated track aborts the retire and leaves the session
+//! been checked for ciphertext length, authenticated and decoded against
+//! the original timing. A missing or damaged track leaves the session
 //! where it is, which turns the worst case from "the meeting is gone" into
 //! "the disk did not get smaller".
 //!
@@ -55,6 +54,7 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 
+use fotw_media::MediaKey;
 use serde::{Deserialize, Serialize};
 
 use crate::opus::OpusError;
@@ -290,7 +290,7 @@ pub fn encode(session_dir: impl AsRef<Path>) -> Result<(), PromoteError> {
     Ok(())
 }
 
-/// Step 3: copy the finished Opus tracks into the media tree.
+/// Step 3: encrypt the finished Opus tracks into the media tree.
 ///
 /// Each track is written to `<name>.part`, `fsync`'d, and then `rename`d onto
 /// its final name, so no reader ever sees a partial file under a name that
@@ -303,6 +303,7 @@ pub fn encode(session_dir: impl AsRef<Path>) -> Result<(), PromoteError> {
 /// [`PromoteError::NotEncoded`] if the session is not ready, and
 /// [`PromoteError::Io`] for anything the filesystem refuses.
 pub fn publish(
+    key: &MediaKey,
     session_dir: impl AsRef<Path>,
     data_root: impl AsRef<Path>,
 ) -> Result<Promotion, PromoteError> {
@@ -332,7 +333,14 @@ pub fn publish(
 
     let mut tracks = Vec::with_capacity(LEGS.len());
     for (channel, track) in [("system", &encoded.system), ("mic", &encoded.mic)] {
-        tracks.push(publish_one(dir, &dest, &claim.rel_dir, channel, track)?);
+        tracks.push(publish_one(
+            key,
+            dir,
+            &dest,
+            &claim.rel_dir,
+            channel,
+            track,
+        )?);
     }
     // One directory sync for the whole meeting rather than one per track: the
     // renames are already durable-in-order, and what this pins is the
@@ -375,13 +383,15 @@ pub fn stamp(session_dir: impl AsRef<Path>, promotion: &Promotion) -> Result<(),
 /// [`PromoteError::Unverified`] if any published track is missing or is not
 /// the length that was published. The session directory is left alone.
 pub fn retire(
+    key: &MediaKey,
     session_dir: impl AsRef<Path>,
     data_root: impl AsRef<Path>,
 ) -> Result<u64, PromoteError> {
-    retire_verified(session_dir.as_ref(), data_root.as_ref(), None)
+    retire_verified(key, session_dir.as_ref(), data_root.as_ref(), None)
 }
 
 fn retire_verified(
+    key: &MediaKey,
     dir: &Path,
     root: &Path,
     indexed: Option<&Promotion>,
@@ -396,7 +406,17 @@ fn retire_verified(
             io("acquiring archive ownership", dir)(error)
         }
     })?;
-    let manifest = verify_stamped_audio(dir, root, indexed)?;
+    let manifest = verify_stamped_audio(key, dir, root, indexed)?;
+
+    // A crash on an older build can leave plaintext beside the replacement.
+    // Only clean this verified meeting after indexing, even if replay is pending.
+    let media = root.join(&manifest.promoted.as_ref().expect("verified stamp").rel_dir);
+    for (_, name) in LEGS {
+        for path in [media.join(name), media.join(format!("{name}{PART_SUFFIX}"))] {
+            remove_if_present(&path)?;
+        }
+    }
+    sync_dir(&media);
 
     let replay_guard = crate::replay::retirement_guard(dir, &manifest.id)
         .map_err(|error| PromoteError::PendingTranscription {
@@ -429,16 +449,18 @@ fn retire_verified(
 ///
 /// Ownership, identity, published media or retained audio could not be verified.
 pub fn verify_before_indexing(
+    key: &MediaKey,
     dir: &Path,
     root: &Path,
     published: &Promotion,
 ) -> Result<Option<crate::capture_clock::CaptureOwner>, PromoteError> {
     let owner = wal::archive_owner(dir).map_err(io("acquiring archive ownership", dir))?;
-    verify_stamped_audio(dir, root, Some(published))?;
+    verify_stamped_audio(key, dir, root, Some(published))?;
     Ok(owner)
 }
 
 fn verify_stamped_audio(
+    key: &MediaKey,
     dir: &Path,
     root: &Path,
     expected: Option<&Promotion>,
@@ -454,7 +476,7 @@ fn verify_stamped_audio(
     if expected.is_some_and(|expected| expected != promoted) {
         return Err(identity_changed(dir));
     }
-    verify(root, promoted, dir, &manifest)?;
+    verify(key, root, promoted, dir, &manifest)?;
     wal::verify_retained_pcm(
         dir,
         manifest
@@ -481,14 +503,15 @@ fn verify_stamped_audio(
 ///
 /// Any [`PromoteError`]. The session directory always survives a failure.
 pub fn promote(
+    key: &MediaKey,
     session_dir: impl AsRef<Path>,
     data_root: impl AsRef<Path>,
 ) -> Result<Promotion, PromoteError> {
     let dir = session_dir.as_ref();
     let root = data_root.as_ref();
 
-    let promotion = publish_stamped_inner(dir, root, None)?;
-    retire_finished(dir, root, &promotion)?;
+    let promotion = publish_stamped_inner(key, dir, root, None)?;
+    retire_finished(key, dir, root, &promotion)?;
     Ok(promotion)
 }
 
@@ -498,14 +521,16 @@ pub fn promote(
 ///
 /// A mismatched claim or stamp, or failure to encode, publish or stamp.
 pub fn publish_stamped(
+    key: &MediaKey,
     dir: &Path,
     root: &Path,
     expected_meeting: &str,
 ) -> Result<Promotion, PromoteError> {
-    publish_stamped_inner(dir, root, Some(expected_meeting))
+    publish_stamped_inner(key, dir, root, Some(expected_meeting))
 }
 
 fn publish_stamped_inner(
+    key: &MediaKey,
     dir: &Path,
     root: &Path,
     expected_meeting: Option<&str>,
@@ -517,12 +542,12 @@ fn publish_stamped_inner(
     }
     if let Some(done) = &manifest.promoted {
         check_identity(dir, &claim, done)?;
-        if verify(root, done, dir, &manifest).is_ok() {
+        if verify(key, root, done, dir, &manifest).is_ok() {
             return Ok(done.clone());
         }
     }
     encode(dir)?;
-    let promotion = publish(dir, root)?;
+    let promotion = publish(key, dir, root)?;
     check_identity(dir, &claim, &promotion)?;
     stamp(dir, &promotion)?;
     Ok(promotion)
@@ -534,8 +559,13 @@ fn publish_stamped_inner(
 ///
 /// Stamp or claim mismatch, or an ordinary retirement error other than pending
 /// transcription, which leaves the directory in place for a retry.
-pub fn retire_finished(dir: &Path, root: &Path, indexed: &Promotion) -> Result<(), PromoteError> {
-    match retire_verified(dir, root, Some(indexed)) {
+pub fn retire_finished(
+    key: &MediaKey,
+    dir: &Path,
+    root: &Path,
+    indexed: &Promotion,
+) -> Result<(), PromoteError> {
+    match retire_verified(key, dir, root, Some(indexed)) {
         Ok(_) | Err(PromoteError::PendingTranscription { .. }) => Ok(()),
         Err(error) => Err(error),
     }
@@ -585,6 +615,7 @@ pub fn pending(sessions_root: impl AsRef<Path>) -> std::io::Result<Vec<PathBuf>>
 /// disk went read-only must not stop the other nine from being archived.
 #[must_use]
 pub fn resume(
+    key: &MediaKey,
     sessions_root: impl AsRef<Path>,
     data_root: impl AsRef<Path>,
 ) -> Vec<Result<Promotion, PromoteError>> {
@@ -594,7 +625,7 @@ pub fn resume(
     pending(root)
         .unwrap_or_default()
         .into_iter()
-        .map(|dir| promote(&dir, data_root))
+        .map(|dir| promote(key, &dir, data_root))
         .collect()
 }
 
@@ -653,6 +684,7 @@ fn check_identity(dir: &Path, claim: &Claim, stamp: &Promotion) -> Result<(), Pr
 }
 
 fn publish_one(
+    key: &MediaKey,
     session_dir: &Path,
     dest: &Path,
     rel_dir: &str,
@@ -660,11 +692,11 @@ fn publish_one(
     track: &EncodedTrack,
 ) -> Result<PromotedTrack, PromoteError> {
     let src = session_dir.join(&track.file);
-    let final_name = format!("{channel}.opus");
+    let final_name = format!("{channel}.opus.age");
     let part = dest.join(format!("{final_name}{PART_SUFFIX}"));
     let final_path = dest.join(&final_name);
 
-    let bytes = copy_durably(&src, &part)?;
+    let bytes = encrypt_durably(key, &src, &part)?;
     std::fs::rename(&part, &final_path).map_err(io("publishing the track to", &final_path))?;
 
     Ok(PromotedTrack {
@@ -679,30 +711,49 @@ fn publish_one(
     })
 }
 
-/// Copy `src` to `dst` and force it to the platter, returning the bytes
+fn remove_if_present(path: &Path) -> Result<(), PromoteError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(io("removing superseded media", path)(e)),
+    }
+}
+
+/// Encrypt `src` to `dst` and sync it, returning the ciphertext bytes
 /// written.
 ///
 /// `sync_all`, not `flush`: a rename onto a file whose contents are still only
 /// in the page cache is durable against `kill -9` and not against a power cut,
 /// and this is the one copy of the meeting that is about to become the only
 /// one.
-fn copy_durably(src: &Path, dst: &Path) -> Result<u64, PromoteError> {
+fn encrypt_durably(key: &MediaKey, src: &Path, dst: &Path) -> Result<u64, PromoteError> {
     let mut from = BufReader::new(File::open(src).map_err(io("opening the encoded track", src))?);
-    let file = File::create(dst).map_err(io("creating the media file", dst))?;
-    let mut to = BufWriter::new(file);
-    let n = std::io::copy(&mut from, &mut to).map_err(io("writing the media file", dst))?;
-    let file = to.into_inner().map_err(|e| PromoteError::Io {
-        what: "flushing the media file",
-        path: dst.to_path_buf(),
-        source: e.into_error(),
-    })?;
+    remove_if_present(dst)?;
+    let file = File::create_new(dst).map_err(io("creating the media file", dst))?;
+    let mut to = key
+        .encrypt(BufWriter::new(file))
+        .map_err(io("encrypting media", dst))?;
+    std::io::copy(&mut from, &mut to).map_err(io("writing the media file", dst))?;
+    let file = to
+        .finish()
+        .map_err(io("finishing encrypted media", dst))?
+        .into_inner()
+        .map_err(|e| PromoteError::Io {
+            what: "flushing the media file",
+            path: dst.to_path_buf(),
+            source: e.into_error(),
+        })?;
     file.sync_all().map_err(io("syncing the media file", dst))?;
-    Ok(n)
+    Ok(file
+        .metadata()
+        .map_err(io("measuring encrypted media", dst))?
+        .len())
 }
 
 /// Verify both published tracks against their source identity, exact original
 /// frame counts and complete native-decoded Opus contents before retirement.
 fn verify(
+    key: &MediaKey,
     data_root: &Path,
     promoted: &Promotion,
     dir: &Path,
@@ -745,8 +796,7 @@ fn verify(
             .iter()
             .find(|t| t.channel == channel)
             .ok_or_else(invalid)?;
-        if t.rel_path != format!("{}/{name}", promoted.rel_dir)
-            || t.bytes != track.opus_bytes
+        if t.rel_path != format!("{}/{name}.age", promoted.rel_dir)
             || t.duration_ms != track.duration_ms
             || t.sample_rate_hz != track.sample_rate_hz
         {
@@ -765,10 +815,23 @@ fn verify(
         // generation selected by the source session's manifest.
         wal::archive_path(dir, name, &track.file)
             .map_err(io("verifying source archive identity", dir))?;
-        let mut published_track = track.clone();
-        published_track.file = name.into();
-        wal::verify_encoded_track(&parent, name, &published_track, Some(format))
+        if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+            return Err(invalid());
+        }
+        let mut options = crate::opus::archive_open_options();
+        options.read(true);
+        #[cfg(windows)]
+        options.write(true);
+        let file = options
+            .open(&path)
+            .map_err(io("opening published archive", &path))?;
+        let reader = key
+            .decrypt(&file)
+            .map_err(io("decrypting published archive", &path))?;
+        wal::verify_archive_contents(reader, track, Some(format))
             .map_err(io("verifying published archive audio", &path))?;
+        file.sync_all()
+            .map_err(io("syncing published archive", &path))?;
     }
     Ok(())
 }

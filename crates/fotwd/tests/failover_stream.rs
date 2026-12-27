@@ -1387,6 +1387,7 @@ async fn local_restart_recovers_only_pending_audio_and_projects_once_without_rep
             fixture.dir.exists(),
             "initial partial projection must retain canonical input"
         );
+        let media_key = db.media_key().clone();
         drop(db);
         let original_pcm = std::fs::read(fixture.dir.join("system.pcm")).unwrap();
         let original_canonical = std::fs::read(fixture.dir.join("system.stt16")).unwrap();
@@ -1430,7 +1431,7 @@ async fn local_restart_recovers_only_pending_audio_and_projects_once_without_rep
         assert_eq!(snapshot.epochs[1].reason, Some(SwitchReason::ResumePending));
         // Crash after inference, before projection: the filesystem-only
         // publisher cannot retire these newly recovered words yet.
-        fotw_pipeline::promote::promote(&fixture.dir, fixture._root.path()).unwrap();
+        fotw_pipeline::promote::promote(&media_key, &fixture.dir, fixture._root.path()).unwrap();
         assert!(fixture.dir.join("system.stt-coverage.jsonl").exists());
         // A duplicate inference attempt adds no artificial switch or text.
         let (complete, _events) =

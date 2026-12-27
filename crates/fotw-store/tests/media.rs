@@ -22,6 +22,7 @@ fn meeting(db: &mut Db, started_at_ms: i64) -> String {
 
 fn track(channel: &str, rel_path: &str, bytes: u64) -> NewRecording {
     NewRecording {
+        encrypted: false,
         channel: channel.to_owned(),
         rel_path: rel_path.to_owned(),
         bytes,
@@ -56,9 +57,20 @@ fn a_promoted_track_is_stored_once_per_channel_and_a_re_promotion_updates_it_in_
     let a = db
         .upsert_recording(&id, &track("system", "media/2026/08/x/system.opus", 4_096))
         .unwrap();
-    let b = db
-        .upsert_recording(&id, &track("system", "media/2026/08/x/system.opus", 8_192))
-        .unwrap();
+    let encrypted = |db: &Db| {
+        db.conn()
+            .query_row(
+                "SELECT encrypted FROM recordings WHERE id = ?1",
+                [&a],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
+    assert!(!encrypted(&db));
+    let mut replacement = track("system", "media/2026/08/x/system.opus.age", 8_192);
+    replacement.encrypted = true;
+    let b = db.upsert_recording(&id, &replacement).unwrap();
+    assert!(encrypted(&db));
     assert_eq!(a, b, "the second promotion minted a second row");
 
     let rows = db.audio_inventory().unwrap();

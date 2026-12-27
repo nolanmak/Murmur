@@ -26,6 +26,10 @@ use crate::error::{Result, StoreError};
 pub struct DbKey([u8; 32]);
 
 impl DbKey {
+    pub(crate) fn media_key(&self) -> fotw_media::MediaKey {
+        fotw_media::MediaKey::derive(&self.0)
+    }
+
     /// Wrap 32 bytes of key material.
     #[must_use]
     pub fn from_bytes(bytes: [u8; 32]) -> Self {

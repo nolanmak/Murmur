@@ -192,6 +192,7 @@ mod tests {
             db.upsert_recording(
                 &id,
                 &NewRecording {
+                    encrypted: false,
                     channel: channel.into(),
                     rel_path: format!("media/2026/10/{id}/{channel}.opus"),
                     bytes: 10,

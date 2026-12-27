@@ -23,8 +23,9 @@ first one.
 Everything on `main` today. It is an early build: macOS 14.4 or later only,
 built from source.
 
-**Limits worth knowing before you use it.** Recorded audio is not encrypted at
-rest yet; only the library database is. Speech-to-text is Deepgram, or
+**Limits worth knowing before you use it.** New archived recordings use age encryption
+under the recoverable library key. Session files and older plaintext archives
+remain unencrypted. Speech-to-text is Deepgram, or
 whisper.cpp on the Mac itself. Audio capture is implemented for macOS only: `fotw-audio` has Windows
 and Linux modules behind its platform seam, and CI checks that it compiles for
 Windows, but neither captures anything.

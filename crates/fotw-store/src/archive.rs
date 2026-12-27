@@ -38,9 +38,8 @@
 //! parent directory has, and it will be picked up by whatever backs that
 //! directory up. The README written into the archive root says exactly this,
 //! the manifest carries `"encryption": "none"`, and the CLI makes the user
-//! acknowledge it before a bulk export runs. Audio is not encrypted in the
-//! data root either (#56), so [`ArchiveOptions::include_audio`] copies those
-//! files unchanged.
+//! acknowledge it before a bulk export runs. [`ArchiveOptions::include_audio`] copies
+//! recordings unchanged, preserving age encryption where present.
 //!
 //! # Conflict policy, and why not `INSERT OR IGNORE`
 //!
@@ -67,7 +66,7 @@
 //!    which half is missing.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use rusqlite::{ErrorCode, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -100,8 +99,7 @@ const README_TMP_FILE: &str = ".flyonthewall-archive-readme.tmp";
 pub const PLAINTEXT_WARNING: &str = "\
 This archive is NOT ENCRYPTED.
 
-Your Murmur library database is encrypted; the audio files beside it are
-not. This directory is plain text: every transcript, every note and every
+Your Murmur library database is encrypted. The exported text is plain text: every transcript, every note and every
 summary in it can be read by anyone — or any program — that can read these
 files. That is deliberate, because an export another tool cannot open is not an
 export. It is also the thing to understand before you copy this directory to a
@@ -110,8 +108,8 @@ shared drive, a synced folder or a backup service.
 Two consequences worth stating outright:
 
   * Deleting a meeting inside Murmur does not reach into this directory.
-  * If you asked for audio, the recordings here are unchanged copies of the
-    audio files Murmur keeps on disk, which are not encrypted either.
+  * Audio is decrypted too, so any player opens it, and so can anyone who has
+    these files. Importing encrypts it again for the library it goes into.
 
 library.json         the manifest, and the tables shared across meetings
 meetings/<id>.json   one meeting each, complete: segments, word timings,
@@ -128,7 +126,7 @@ media/...            audio, only if you asked for it
 pub struct ArchiveOptions {
     /// Copy the audio too. **Off by default** — audio is the overwhelming
     /// majority of the bytes (§9.5: ~20 GB/year for a heavy user) and it is
-    /// the part a user is least likely to want a second plaintext copy of.
+    /// written in the clear like the rest of the archive.
     pub include_audio: bool,
     /// The app data root that `*_rel_path` columns are relative to (§9.7
     /// invariant 5). Required for any file copying; without it the archive is
@@ -569,9 +567,45 @@ impl Db {
             report.templates_restored = copy_markdown_dir(&src.join("templates"), dir, true)?;
         }
         if let Some(root) = data_root {
-            report.media_restored = copy_tree(&src.join("media"), &root.join("media"))?;
+            // Tracks this library will call encrypted arrive in the clear and
+            // are sealed to its own key, whichever library exported them.
+            let sealed: Vec<(PathBuf, &str)> = docs
+                .iter()
+                .flat_map(|doc| &doc.recordings)
+                .filter(|row| stays_in_media(&row.rel_path))
+                .filter_map(|row| {
+                    let from = src.join(plain_name(&row.rel_path)?);
+                    from.is_file().then_some((from, row.rel_path.as_str()))
+                })
+                .collect();
+            let skip: BTreeSet<&Path> = sealed.iter().map(|(from, _)| from.as_path()).collect();
+            report.media_restored = copy_tree(&src.join("media"), &root.join("media"), &skip)?;
+            for (from, rel) in &sealed {
+                self.seal_media(from, &root.join(rel))
+                    .map_err(|e| StoreError::io("restoring a media file", from, e))?;
+                report.media_restored += 1;
+            }
         }
         Ok(report)
+    }
+
+    /// Encrypt `from` into the library as `to`, which appears only when whole.
+    fn seal_media(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        let dir = to.parent().unwrap_or(Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        let mut name = to.file_name().unwrap_or_default().to_owned();
+        name.push(".part");
+        let part = dir.join(name);
+        let written = (|| {
+            let mut out = self.media_key().encrypt(std::fs::File::create(&part)?)?;
+            std::io::copy(&mut std::fs::File::open(from)?, &mut out)?;
+            out.finish()?.sync_all()?;
+            std::fs::rename(&part, to)
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
+        written
     }
 
     fn copy_media_out(
@@ -614,12 +648,28 @@ impl Db {
                 report.missing_media.push(rel);
                 continue;
             }
-            let to = dest.join(&rel);
+            // The archive is plaintext by design, and a track only this
+            // library's key opens would be lost with the key.
+            let to = dest.join(plain_name(&rel).unwrap_or(&rel));
             if let Some(parent) = to.parent() {
                 create_dir(parent)?;
             }
-            let bytes = std::fs::copy(&from, &to)
-                .map_err(|e| StoreError::io("copying media into the archive", &from, e))?;
+            let bytes = if plain_name(&rel).is_some() {
+                (|| {
+                    let mut input = self.media_key().open(&from)?;
+                    let mut out = std::fs::File::create(&to)?;
+                    let bytes = std::io::copy(&mut input, &mut out)?;
+                    out.sync_all()?;
+                    Ok(bytes)
+                })()
+            } else {
+                std::fs::copy(&from, &to)
+            }
+            .map_err(|e| {
+                // Never leave a truncated track that looks complete.
+                let _ = std::fs::remove_file(&to);
+                StoreError::io("copying media into the archive", &from, e)
+            })?;
             if is_audio {
                 report.audio_files += 1;
                 report.audio_bytes += bytes;
@@ -916,8 +966,20 @@ fn copy_markdown_dir(src: &Path, dest: &Path, allow_read_errors: bool) -> Result
     Ok(n)
 }
 
-/// Recursively copy a tree, returning how many files landed.
-fn copy_tree(src: &Path, dest: &Path) -> Result<usize> {
+/// The archive name of an encrypted track; `None` for one stored in the clear.
+fn plain_name(rel: &str) -> Option<&str> {
+    rel.strip_suffix(".age")
+}
+
+/// `rel` comes from an archive file, so it may name only a place in `media/`.
+fn stays_in_media(rel: &str) -> bool {
+    let mut parts = Path::new(rel).components();
+    parts.next() == Some(Component::Normal("media".as_ref()))
+        && parts.all(|part| matches!(part, Component::Normal(_)))
+}
+
+/// Recursively copy a tree except `skip`, returning how many files landed.
+fn copy_tree(src: &Path, dest: &Path, skip: &BTreeSet<&Path>) -> Result<usize> {
     let Ok(entries) = std::fs::read_dir(src) else {
         return Ok(0);
     };
@@ -926,8 +988,11 @@ fn copy_tree(src: &Path, dest: &Path) -> Result<usize> {
     for entry in entries.flatten() {
         let from = entry.path();
         let to = dest.join(entry.file_name());
+        if skip.contains(from.as_path()) {
+            continue;
+        }
         if from.is_dir() {
-            n += copy_tree(&from, &to)?;
+            n += copy_tree(&from, &to, skip)?;
         } else {
             std::fs::copy(&from, &to)
                 .map_err(|e| StoreError::io("restoring a media file", &from, e))?;
@@ -984,17 +1049,14 @@ mod tests {
     }
 
     #[test]
-    fn the_readme_never_implies_the_stored_audio_is_encrypted() {
-        // Only the database is encrypted; the audio beside it is not (#56).
-        // Calling the archived recordings "decrypted" would tell the user the
-        // originals were protected.
+    fn the_readme_says_audio_is_readable_and_sealed_again_on_import() {
         let flat = PLAINTEXT_WARNING
             .to_lowercase()
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        assert!(!flat.contains("decrypted"));
-        assert!(flat.contains("library database is encrypted; the audio files beside it are not"));
+        assert!(flat.contains("audio is decrypted too"));
+        assert!(flat.contains("importing encrypts it again"));
     }
 
     #[test]

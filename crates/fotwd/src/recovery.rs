@@ -218,26 +218,20 @@ fn preamble(ceremony: &mut dyn Ceremony, first_run: bool) {
     ceremony.tell("");
     ceremony.tell("  ─── Your Recovery Key ─────────────────────────────────────────");
     ceremony.tell("");
-    // The audio sentences are not optional hedging. This copy once said the
-    // audio was encrypted, and it is not (#56): only the SQLCipher database
-    // is. Someone who believes otherwise backs up or syncs the folder and
-    // hands other people's voices to whoever can read the copy.
     if first_run {
         ceremony.tell("  Murmur has just created your meeting library. Its database —");
         ceremony.tell("  transcripts, notes, summaries — is encrypted with a key stored in");
         ceremony.tell("  your keychain.");
         ceremony.tell("");
-        ceremony.tell("  Recorded audio is NOT encrypted yet. Until a meeting is archived,");
-        ceremony.tell("  its raw audio and transcript sit in sessions/; after that its audio");
-        ceremony.tell("  is stored as .opus files in media/. Anyone who can read the library");
-        ceremony.tell("  folder, or a backup of it, can play those recordings.");
     } else {
         ceremony.tell("  Your library database already exists and is already encrypted. It");
         ceremony.tell("  has never had a Recovery Key, so it is one lost keychain entry away");
         ceremony.tell("  from being unreadable forever. This fixes that, and does not");
-        ceremony.tell("  re-encrypt or move a single byte of your data. Recorded audio in");
-        ceremony.tell("  sessions/ and media/ stays unencrypted; this does not change that.");
+        ceremony.tell("  re-encrypt or move a single byte of your data.");
     }
+    ceremony.tell("  New archived recordings in media/ are encrypted with a key derived");
+    ceremony.tell("  from the same library key. Older plaintext recordings and files in");
+    ceremony.tell("  sessions/ are not encrypted and can be read from a backup.");
     ceremony.tell("");
     ceremony.tell("  If that keychain entry is ever lost — a wiped machine, a restore onto");
     ceremony.tell("  new hardware, a keychain that no longer recognises this app — the key");
@@ -611,11 +605,8 @@ mod tests {
         assert!(UNATTENDED_VALUE.len() > 10);
     }
 
-    /// Both branches of the preamble, because both are a user's first sight of
-    /// what the library protects. See the comment in [`preamble`] for why the
-    /// audio has to be named as unencrypted rather than left unmentioned.
     #[test]
-    fn the_ceremony_copy_never_claims_the_audio_is_encrypted() {
+    fn recovery_explains_which_audio_is_protected() {
         #[derive(Default)]
         struct Said(Vec<String>);
         impl Ceremony for Said {
@@ -643,8 +634,9 @@ mod tests {
                 "first_run={first_run}: the copy never says the audio is unencrypted:\n{text}"
             );
             assert!(
-                !text.contains("audio is encrypted") && !text.contains("summaries, audio"),
-                "first_run={first_run}: the copy claims the audio is encrypted:\n{text}"
+                text.contains("media/ are encrypted")
+                    && text.contains("sessions/ are not encrypted"),
+                "first_run={first_run}: unclear audio protection:\n{text}"
             );
         }
     }

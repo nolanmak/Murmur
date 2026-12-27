@@ -10,6 +10,8 @@ use std::io::Read;
 /// Verified timing of a complete single-stream mono Opus archive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CompleteArchive {
+    /// End position including the encoder pre-skip, for streaming playback.
+    pub final_granule: u64,
     /// Informational encoder input rate recorded in OpusHead.
     pub input_rate_hz: u32,
     /// Intended PCM duration in 48 kHz granule ticks, excluding pre-skip.
@@ -248,6 +250,7 @@ pub fn inspect_complete_archive<R: Read>(mut reader: R) -> Result<CompleteArchiv
             return Err(invalid("archive has data after end-of-stream"));
         }
         return Ok(CompleteArchive {
+            final_granule: granule,
             input_rate_hz: input_rate,
             pcm_samples_48k: pcm,
             packets: packet_index - 2,
