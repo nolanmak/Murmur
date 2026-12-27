@@ -792,7 +792,9 @@ fn sibling(dir: &Path, suffix: &str) -> PathBuf {
         .join(format!("{name}{suffix}"))
 }
 
-fn is_retired(path: &Path) -> bool {
+/// Whether `path` is a promoted session's directory, renamed for removal. Its
+/// recording is already in the archive; there is nothing in it to recover.
+pub fn is_retired(path: &Path) -> bool {
     path.file_name()
         .is_some_and(|n| n.to_string_lossy().ends_with(RETIRED_SUFFIX))
 }
