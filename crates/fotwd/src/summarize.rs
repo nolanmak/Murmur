@@ -18,6 +18,7 @@ use fotw_summarize::template::{Template, TemplateSet};
 use fotw_summarize::title;
 use fotw_summarize::{AnthropicAdapter, LlmAdapter, Preset};
 
+use crate::summary_checkpoint::Checkpointed;
 use crate::summary_guard::{GuardedAdapter, PolicyStamp, changed};
 use crate::transport::AllowlistedTransport;
 
@@ -435,8 +436,17 @@ where
             crate::invitees::check_egress(&db, sharing_names).map_err(|_| changed())?;
             stamp.check(&db)
         };
-        let prose = GuardedAdapter::new(built.prose.as_ref(), &check);
-        let extraction = GuardedAdapter::new(built.extraction.as_ref(), &check);
+        // Only a local run is worth resuming: it can take half an hour, where
+        // a hosted one takes a minute and its answers belong to its bill.
+        let kept_prose = Checkpointed::new(built.prose.as_ref(), &borrowed, meeting_id);
+        let kept_extraction = Checkpointed::new(built.extraction.as_ref(), &borrowed, meeting_id);
+        let (prose, extraction): (&dyn LlmAdapter, &dyn LlmAdapter) = if engine.is_local() {
+            (&kept_prose, &kept_extraction)
+        } else {
+            (built.prose.as_ref(), built.extraction.as_ref())
+        };
+        let prose = GuardedAdapter::new(prose, &check);
+        let extraction = GuardedAdapter::new(extraction, &check);
         let pipeline = Pipeline::new(&prose, &extraction).with_config(PipelineConfig {
             speech_context: Some(fotw_summarize::speech_context::SpeechContext::new(epochs)),
             template_body: template.prompt_body(),
@@ -459,6 +469,10 @@ where
             run.await
         };
         built.finish().await;
+        if let Err(error) = &outcome {
+            kept_prose.failed(error);
+            kept_extraction.failed(error);
+        }
         let outcome = outcome?;
         check()?;
         outcome
@@ -471,6 +485,8 @@ where
             )
         })
     {
+        // The prose is still good; only the extraction is asked for again.
+        let _ = db.clear_summary_checkpoints(meeting_id, crate::summary_checkpoint::EXTRACTION);
         return Err(fotw_summarize::SummarizeError::SchemaViolation(
             "Local action extraction failed. Try a shorter transcript or a different installed model. Any previous summary is preserved.".into(),
         ).into());
@@ -610,6 +626,9 @@ where
             stamp.version(),
         )?,
     };
+
+    // Best effort: what is left only takes space, and goes with the meeting.
+    let _ = db.clear_summary_checkpoints(meeting_id, "");
 
     Ok(SummarizeOutcome {
         version: summary.version,

@@ -74,7 +74,8 @@ const ALL_TABLES: &[&str] = &[
 /// Device-local attendee release state (#326 D17, N9) and share-by-email
 /// state (#372 D8). These tables are never archived, so the snapshot leaves
 /// them out and `release_state_never_enters_an_archive` and
-/// `share_state_never_enters_an_archive` prove they stay out.
+/// `share_state_never_enters_an_archive` prove they stay out. So does
+/// `unfinished_summaries_never_enter_an_archive` for work in progress.
 const DEVICE_LOCAL_TABLES: &[&str] = &[
     "meeting_releases",
     "meeting_shares",
@@ -82,6 +83,7 @@ const DEVICE_LOCAL_TABLES: &[&str] = &[
     "release_eligibility",
     "release_sent_addresses",
     "share_recipients",
+    "summary_checkpoints",
 ];
 
 // --------------------------------------------------------------- the snapshot
@@ -2083,6 +2085,25 @@ fn release_state_never_enters_an_archive() {
             0,
             "{table}"
         );
+    }
+}
+
+/// Parts of a summary that was never finished are not a summary, and they hold
+/// what was said in the meeting.
+#[test]
+fn unfinished_summaries_never_enter_an_archive() {
+    let (f, mut source) = fixture();
+    source
+        .put_summary_checkpoint("mtg-1", "p:unfinished-key", "unfinished words")
+        .unwrap();
+    source
+        .export_library(&f.archive, &ArchiveOptions::default(), &mut |_| {})
+        .unwrap();
+    for entry in walk(&f.archive) {
+        if let Ok(text) = std::fs::read_to_string(&entry) {
+            assert!(!text.contains("unfinished"), "{}", entry.display());
+            assert!(!text.contains("summary_checkpoints"), "{}", entry.display());
+        }
     }
 }
 

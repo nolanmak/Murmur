@@ -46,6 +46,7 @@ pub mod share;
 pub mod speechd;
 pub mod stt;
 pub mod summarize;
+mod summary_checkpoint;
 mod summary_guard;
 pub mod talk;
 /// Names the integration tests share, so none of them hand-writes one that
