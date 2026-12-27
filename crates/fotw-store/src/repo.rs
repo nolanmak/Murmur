@@ -632,6 +632,18 @@ impl MeetingRepo<'_> {
         Ok(out)
     }
 
+    /// `segments.id` to position, for resolving what a summary's
+    /// [`LineSource`](crate::LineSource) cites.
+    pub fn segment_positions(
+        &self,
+        transcript_id: &str,
+    ) -> Result<std::collections::HashMap<String, i64>> {
+        let conn = self.db.conn();
+        let mut stmt = conn.prepare(&format!("SELECT id, idx FROM segments {OWN_SEGMENTS}"))?;
+        let rows = stmt.query_map(params![transcript_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     // --------------------------------------------------------------- notes
 
     /// Create or replace the meeting's note document and its anchors.
