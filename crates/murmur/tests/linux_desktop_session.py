@@ -24,23 +24,33 @@ from gi.repository import Atspi
 
 TEXT = "Fixture café 42."
 SESSIONS = int(os.environ.get("MURMUR_SESSIONS", "10"))
+# The audio server: its sources, its default, and a feed of change events, each
+# a file the test can edit.
 PACTL = """#!/bin/sh
-case "$1" in
-  get-default-source) echo fixture_microphone ;;
-  get-source-mute) echo "Mute: no" ;;
+cd "$FIXTURE_AUDIO" || exit 1
+case "$*" in
+  get-default-source) cat default ;;
+  "get-source-mute "*) grep -q "\\"$2\\"" sources && echo "Mute: no" ;;
+  "--format=json list sources") cat sources ;;
+  subscribe) exec tail -n 0 -f events ;;
   *) exit 1 ;;
 esac
 """
 # A quiet square wave at the rate a device would deliver it, until killed or
-# told that the device has gone.
+# until its device has gone.
 PAREC = """#!/usr/bin/env python3
 import os, sys, time
+os.chdir(os.environ["FIXTURE_AUDIO"])
+device = sys.argv[sys.argv.index("--device") + 1]
+with open("recorded", "a") as log:
+    log.write(device + "\\n")
 block = (b"\\x00\\x10" * 40 + b"\\x00\\xf0" * 40) * 4
-while not os.path.exists(os.environ["FIXTURE_UNPLUGGED"]):
+while f'"{device}"' in open("sources").read():
     sys.stdout.buffer.write(block)
     sys.stdout.flush()
     time.sleep(0.02)
 """
+DESK, HEADSET = "alsa_input.usb-desk", "bluez_input.headset"
 
 # Another application, with the kinds of field a dictation can land in. Its
 # clipboard starts with something of the user's.
@@ -123,7 +133,17 @@ class DesktopSession(unittest.TestCase):
             "provider": "local-whisper",
             "local_endpoint": f"http://127.0.0.1:{self.engine.server_port}",
         }))
-        self.unplugged = root / "unplugged"
+        self.audio = root / "audio"
+        self.audio.mkdir()
+        self.connect(DESK, HEADSET)
+        (self.audio / "default").write_text(DESK)
+        (self.audio / "events").touch()
+        (self.audio / "recorded").touch()
+        self.root = root
+        self.launch()
+
+    def launch(self):
+        root = self.root
         env = {k: v for k, v in os.environ.items()
                if k in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
                         "XDG_SESSION_TYPE", "AT_SPI_BUS_ADDRESS", "LANG")}
@@ -131,7 +151,7 @@ class DesktopSession(unittest.TestCase):
             [os.environ["MURMUR_BIN"], "run"], cwd=root,
             env={**env, "HOME": str(root), "PATH": f"{root}/bin:/usr/bin:/bin",
                  "GTK_MODULES": "", "NO_AT_BRIDGE": "0",
-                 "FIXTURE_UNPLUGGED": str(self.unplugged)})
+                 "FIXTURE_AUDIO": str(self.audio)})
         self.addCleanup(self.end)
         self.window = self.until(self.find_window, "the Murmur window")
         self.status("Idle")
@@ -141,6 +161,22 @@ class DesktopSession(unittest.TestCase):
         if self.murmur.poll() is None:
             self.murmur.send_signal(signal.SIGTERM)
             self.murmur.wait(10)
+
+    def connect(self, *names):
+        """Make these the microphones, beside the speakers' monitor."""
+        sources = [{"name": name, "description": f"Fixture {name.split('.')[-1]}",
+                    "monitor_source": "", "properties": {"device.class": "sound"}}
+                   for name in names]
+        sources.append({"name": "speakers.monitor", "description": "Monitor of Speakers",
+                        "monitor_source": "speakers", "properties": {"device.class": "monitor"}})
+        (self.audio / "sources").write_text(json.dumps(sources))
+
+    def event(self, line):
+        with open(self.audio / "events", "a") as events:
+            events.write(line + "\n")
+
+    def recorded(self):
+        return (self.audio / "recorded").read_text().split()
 
     def until(self, check, what, timeout=15):
         deadline = time.monotonic() + timeout
@@ -244,14 +280,89 @@ class DesktopSession(unittest.TestCase):
     def test_losing_the_microphone_ends_with_an_error_and_recovers(self):
         self.button("Start")
         self.status("Recording")
-        self.unplugged.touch()
+        self.connect(HEADSET)
         self.status("Dictation unavailable")
         self.assertEqual(self.transcript(), "")
         self.assertEqual(self.engine.requests, 0)
-        self.unplugged.unlink()
+        self.connect(DESK, HEADSET)
         self.button("Start")
         self.status("Recording")
         time.sleep(0.2)
+        self.button("Stop")
+        self.reviewed()
+
+    def dictate(self):
+        self.button("Start")
+        self.status("Recording")
+        time.sleep(0.2)
+        self.button("Stop")
+        self.reviewed()
+
+    def microphones(self):
+        """The choices in the microphone list, by label."""
+        def find():
+            for node in descendants(self.window):
+                if node.get_name() == "Microphone":
+                    return node
+            return None
+        box = self.until(find, "the microphone list")
+        self.assertTrue(box.do_action(0))  # Opens the list, which refreshes it.
+        return {node.get_name(): node for node in descendants(box)
+                if node.get_role() == Atspi.Role.MENU_ITEM}
+
+    def choose(self, label):
+        item = self.until(lambda: self.microphones().get(label), f"microphone {label!r}")
+        self.assertTrue(item.do_action(0))
+
+    def test_a_chosen_microphone_is_used_and_remembered(self):
+        self.dictate()
+        self.assertEqual(self.recorded(), [DESK], "the system default")
+        self.assertEqual(sorted(self.microphones()),
+                         ["Fixture headset", "Fixture usb-desk", "System default"],
+                         "never what the speakers are playing")
+        self.choose("Fixture headset")
+        self.dictate()
+        self.end()
+        self.launch()
+        self.dictate()
+        self.assertEqual(self.recorded(), [DESK, HEADSET, HEADSET])
+        self.choose("System default")
+        self.dictate()
+        self.assertEqual(self.recorded()[-1], DESK)
+
+    def test_a_missing_choice_is_an_error_and_not_another_microphone(self):
+        self.choose("Fixture headset")
+        self.dictate()
+        self.connect(DESK)
+        self.button("Start")
+        self.status("Dictation unavailable")
+        self.assertEqual(self.recorded(), [HEADSET])
+        self.choose("Fixture usb-desk")
+        self.dictate()
+        self.assertEqual(self.recorded(), [HEADSET, DESK])
+
+    def test_changing_the_default_microphone_ends_a_dictation_that_follows_it(self):
+        self.button("Start")
+        self.status("Recording")
+        # Other events are not a reason to stop.
+        self.event("Event 'change' on sink-input #7")
+        self.event("Event 'change' on source #1")
+        time.sleep(0.5)
+        self.assertIn("Recording", self.texts())
+        (self.audio / "default").write_text(HEADSET)
+        self.event("Event 'change' on server #-1")
+        self.status("Dictation unavailable")
+        self.assertEqual(self.engine.requests, 0)
+        self.dictate()
+        self.assertEqual(self.recorded(), [DESK, HEADSET])
+
+    def test_a_chosen_microphone_ignores_the_default_changing(self):
+        self.choose("Fixture headset")
+        self.button("Start")
+        self.status("Recording")
+        (self.audio / "default").write_text("alsa_input.other")
+        self.event("Event 'change' on server #-1")
+        time.sleep(0.5)
         self.button("Stop")
         self.reviewed()
 

@@ -37,6 +37,10 @@ struct View<'a> {
     transcript: &'a str,
     copy: bool,
     restore: bool,
+    inputs: &'a [microphone::Input],
+    /// The chosen microphone's name, empty for the system default.
+    input: &'a str,
+    choose: bool,
 }
 
 #[derive(Default)]
@@ -52,6 +56,25 @@ struct Desktop {
     shortcut: Option<X11Shortcut>,
     shortcut_failed: bool,
     insertion: insertion::Insertion,
+    choice: microphone::Choice,
+    inputs: Vec<microphone::Input>,
+    look: Option<Receiver<AudioLook>>,
+}
+
+/// What the audio server offers, and why a dictation could not start.
+#[derive(Default)]
+struct AudioLook {
+    inputs: Vec<microphone::Input>,
+    issue: Option<String>,
+}
+
+impl AudioLook {
+    fn now(choice: &microphone::Choice) -> Self {
+        Self {
+            inputs: microphone::inputs().unwrap_or_default(),
+            issue: microphone::resolve(choice).err(),
+        }
+    }
 }
 
 struct X11Shortcut {
@@ -101,6 +124,7 @@ impl Desktop {
         let receiving = Arc::new(AtomicBool::new(false));
         let startup = self.microphone.clone();
         let cleanup = self.cleanup.clone();
+        let choice = self.choice.clone();
         let worker_control = control.clone();
         let worker_receiving = receiving.clone();
         let (send, result) = mpsc::sync_channel(1);
@@ -108,7 +132,7 @@ impl Desktop {
             .name("murmur-dictation".into())
             .spawn(move || {
                 let result = crate::core::contain_worker(|| {
-                    dictate(worker_control, worker_receiving, startup, cleanup)
+                    dictate(worker_control, worker_receiving, startup, cleanup, choice)
                 });
                 let _ = send.send(result);
             });
@@ -167,11 +191,47 @@ impl Desktop {
                     "Paste into your destination app.".into(),
                 ));
             }
+            // The list was opened.
+            "inputs" => self.look(),
             "restore" => {
                 self.insertion.restore();
             }
-            _ => {}
+            _ => {
+                if let Some(name) = command.strip_prefix("input ")
+                    && self.dictation.phase == Phase::Idle
+                {
+                    self.choose(name);
+                }
+            }
         }
+    }
+
+    /// Ask the audio server again, off this thread: it can take seconds to
+    /// answer, and the shortcut must keep being read.
+    fn look(&mut self) {
+        let (send, look) = mpsc::sync_channel(1);
+        let choice = self.choice.clone();
+        let spawned = thread::Builder::new()
+            .name("murmur-audio-look".into())
+            .spawn(move || {
+                let _ = send.send(AudioLook::now(&choice));
+            });
+        if spawned.is_ok() {
+            self.look = Some(look);
+        }
+    }
+
+    fn choose(&mut self, name: &str) {
+        self.choice.microphone = (!name.is_empty()).then(|| name.into());
+        // It applies to this run even if it cannot be remembered.
+        let saved = microphone::Choice::path().and_then(|path| self.choice.save(&path));
+        self.outcome = saved.err().map(|error| {
+            (
+                "Microphone chosen",
+                format!("{error} It is used until Murmur closes."),
+            )
+        });
+        self.look();
     }
 
     fn shortcut_command(&mut self, command: &str, now: Instant) {
@@ -278,6 +338,17 @@ impl Desktop {
         if let Some(outcome) = self.insertion.poll() {
             self.delivered(outcome);
         }
+        if let Some(look) = &self.look {
+            match look.try_recv() {
+                Ok(look) => {
+                    self.inputs = look.inputs;
+                    self.audio_issue = look.issue;
+                    self.look = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.look = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
         let Some(attempt) = &self.attempt else { return };
         let result = match attempt.result.try_recv() {
             Ok(result) => result,
@@ -374,6 +445,9 @@ impl Desktop {
             transcript: &self.transcript,
             copy: self.clipboard_ready && !self.transcript.is_empty(),
             restore: phase == Phase::Idle && self.insertion.can_restore(),
+            inputs: &self.inputs,
+            input: self.choice.microphone.as_deref().unwrap_or_default(),
+            choose: phase == Phase::Idle && self.attempt.is_none(),
         }
     }
 
@@ -400,6 +474,7 @@ fn dictate(
     receiving: Arc<AtomicBool>,
     startup: MicrophoneStartup,
     cleanup: CleanupService,
+    choice: microphone::Choice,
 ) -> Result<String, String> {
     let settings = crate::speech::Selection::load(crate::speech::Settings::path());
     let offline = NetworkPolicy::load(&NetworkPolicy::path()?)?.offline_all;
@@ -417,15 +492,17 @@ fn dictate(
                 "{error}\nConfigure speech with murmur speech, or select an installed local engine."
             )
         })?;
+    let changes = fotw_audio::device_change::DeviceChangeSignal::new();
+    let watched = changes.clone();
     capture::block_on_detached(async {
         let raw = capture::run_provider_raw_with_preparation(
-            InputPreparation::new(microphone::Microphone::prepare),
+            InputPreparation::new(move || microphone::Microphone::prepare(&choice, watched)),
             provider,
             control.clone(),
             receiving,
             crate::fallback::Progress::default(),
             startup,
-            fotw_audio::device_change::DeviceChangeSignal::new(),
+            changes,
             profile.clone(),
         )
         .await?;
@@ -538,7 +615,7 @@ pub fn run() -> Result<(), String> {
             ),
             include_str!("wayland_adapter.py"),
         ]),
-        || microphone::default_input().map(|_| ()),
+        AudioLook::now,
         || {
             insertion::Insertion::x11(|| {
                 let mut adapter = Command::new("python3");
@@ -551,7 +628,7 @@ pub fn run() -> Result<(), String> {
 
 fn run_frontend(
     command: &mut Command,
-    probe_audio: impl FnOnce() -> Result<(), String>,
+    look: impl FnOnce(&microphone::Choice) -> AudioLook,
     insert: impl FnOnce() -> insertion::Insertion,
 ) -> Result<(), String> {
     let mut ui = command
@@ -580,13 +657,14 @@ fn run_frontend(
         return Err("Cannot start the Murmur window input handler.".into());
     }
 
-    let mut audio_issue = None;
+    let choice = microphone::Choice::path()
+        .map(|path| microphone::Choice::load(&path))
+        .unwrap_or_default();
+    let mut audio = AudioLook::default();
     let startup = match receive.recv_timeout(Duration::from_secs(5)) {
         Ok(line) => startup_capabilities(&line, || {
-            audio_issue = probe_audio()
-                .err()
-                .map(|error| format!("{error} Reopen Murmur after restoring microphone access."));
-            if audio_issue.is_none() {
+            audio = look(&choice);
+            if audio.issue.is_none() {
                 Probe::Ready
             } else {
                 Probe::Failed
@@ -627,7 +705,9 @@ fn run_frontend(
         caps.session, caps.bus, caps.audio, caps.insertion, caps.clipboard, caps.indicator
     );
     let mut desktop = Desktop {
-        audio_issue,
+        audio_issue: audio.issue,
+        inputs: audio.inputs,
+        choice,
         clipboard_ready: caps.clipboard.is_ready(),
         shortcut: caps
             .shortcut
@@ -1005,7 +1085,7 @@ mod tests {
     fn headless_frontend_is_reaped_even_if_it_waits_for_input() {
         let result = run_frontend(
             Command::new("/bin/sh").args(["-c", "printf 'display-missing\\n'; read -r unused"]),
-            || panic!("audio probed in headless mode"),
+            |_| panic!("audio probed in headless mode"),
             || panic!("insertion probed in headless mode"),
         );
         assert!(
@@ -1022,7 +1102,7 @@ mod tests {
                 "-c",
                 "printf 'ready x11 missing ready ready ready\n'; exec 1>&-; cat >/dev/null; exec sleep 5",
             ]),
-            || Ok(()),
+            |_| AudioLook::default(),
             insertion::Insertion::default,
         );
         assert_eq!(result.unwrap_err(), UI_HELP);

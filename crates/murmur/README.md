@@ -216,9 +216,10 @@ See the [Linux support matrix](../../docs/dictation/linux-support.md) for capabi
 native validation status.
 
 On a Linux graphical desktop, install Python 3 with PyGObject and the GTK 3
-typelib, plus the PulseAudio utilities (`pactl` and `parec`). Capture uses the
-default microphone through PulseAudio or PipeWire's PulseAudio compatibility
-server. Run `murmur run` from a graphical terminal. For application-menu access,
+typelib, plus the PulseAudio utilities (`pactl` and `parec`, version 16 or
+later). Capture goes through PulseAudio or PipeWire's PulseAudio compatibility
+server. It uses the default microphone until you choose another from the list in
+the window; the choice is remembered. Run `murmur run` from a graphical terminal. For application-menu access,
 install `packaging/murmur.desktop` into `~/.local/share/applications/` with
 `murmur` on the desktop session's `PATH`.
 
@@ -234,6 +235,6 @@ pasted into that field if it still has focus. This also needs `python3-xlib`,
 to review. See [X11 insertion](../../docs/dictation/x11-insertion.md) for what
 it checks and how your clipboard is restored. Wayland uses review and copy.
 
-If capture fails, check that the microphone is connected, enabled, and selected
-as the default input in Sound Settings. If Murmur runs in a sandbox, allow
+If capture fails, check that the microphone is connected and enabled, and that it
+is chosen in the window or is the default input in Sound Settings. If Murmur runs in a sandbox, allow
 microphone access and access to the session audio server.
