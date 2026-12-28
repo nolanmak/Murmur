@@ -1,9 +1,9 @@
 use super::{Tail, conversation};
 use crate::{
-    agent::{Agent, history, queue::Queue, speaking, speech},
+    agent::{Agent, history, queue::Queue, speech},
     capture::{self, CaptureProvider, InputPreparation},
     cleanup_config::NetworkPolicy,
-    vocabulary::{Profile, ProfileFile},
+    vocabulary::Profile,
 };
 use fotw_audio::device_change::DeviceChangeSignal;
 use std::{
@@ -167,7 +167,11 @@ pub fn on_interrupt(_: impl Fn() + Send + 'static) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 fn listen(control: Arc<AtomicU8>) -> Result<String, String> {
-    use crate::speech::{Selection, Settings};
+    use crate::{
+        agent::speaking,
+        speech::{Selection, Settings},
+        vocabulary::ProfileFile,
+    };
     let mut probe = speaking::Probe::open(&speaking::path()?)?;
     let quitting = || control.load(Ordering::Acquire) == 2;
     if !wait_for_quiet(|| probe.active(), quitting, SETTLE) {
