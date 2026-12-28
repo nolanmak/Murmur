@@ -13,7 +13,7 @@ fotw-audio = { path = "../fotw-audio" }
 fotw-stt = { path = "../fotw-stt" }
 fotw-secrets = { path = "../fotw-secrets" }
 fotw-speechd-client = { path = "../fotw-speechd-client" }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

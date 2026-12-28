@@ -469,6 +469,8 @@ impl Playback {
             .as_mut()
         {
             let _ = child.kill();
+            // Silent before this returns: hands-free listening starts next.
+            let _ = child.wait();
         }
     }
     pub fn stopped(&self) -> bool {
@@ -480,6 +482,9 @@ impl Player for Playback {
         if self.stopped() {
             return Err("Speech stopped".into());
         }
+        let _speaking = super::speaking::path()
+            .ok()
+            .and_then(|path| super::speaking::mark(&path));
         let child = std::process::Command::new(program)
             .args(args)
             .stdin(std::process::Stdio::null())
