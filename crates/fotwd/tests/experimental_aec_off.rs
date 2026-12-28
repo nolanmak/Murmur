@@ -272,9 +272,12 @@ fn archives(recording: &BTreeMap<String, String>) -> Vec<(&str, &str)> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_late_leg_moves_only_its_measured_anchor() {
     let (on_time, _) = record_anchored(SessionControl::new(), Duration::ZERO).await;
-    let (late, anchors) = record_anchored(SessionControl::new(), Duration::from_millis(30)).await;
+    let (late, anchors) = record_anchored(SessionControl::new(), Duration::from_millis(100)).await;
     assert_eq!(late, on_time);
-    // 30 ms late is at least 480 samples; generous upper bound for scheduling.
+    // The delay is on the system leg alone, and the anchor is the gap between
+    // the legs, so whatever the microphone takes to start comes off it. 100 ms
+    // leaves 70 for that before 30 ms (480 samples) is no longer certain.
+    // Generous upper bound for scheduling.
     let system = anchors["system.stt16"];
     assert!((480..16_000).contains(&system), "{anchors:?}");
     assert_eq!(anchors["mic.stt16"], 0);
