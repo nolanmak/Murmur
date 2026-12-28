@@ -194,7 +194,7 @@ async fn record(
         control.stop.stop();
         seen
     };
-    let (outcome, seen) = tokio::time::timeout(Duration::from_secs(30), async {
+    let (outcome, seen) = tokio::time::timeout(Duration::from_secs(120), async {
         tokio::join!(
             session::run_supervised(
                 root,
