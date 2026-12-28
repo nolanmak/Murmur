@@ -52,8 +52,8 @@ from the bundled catalog. It stages only hash-verified runtime files, binds
 each weight shard to its verified open file, and starts its worker through
 macOS Seatbelt. The worker and descendants inherit the network and Mach
 bootstrap lookup denials. One lookup is allowed, Metal's shader compiler
-(`com.apple.MTLCompilerService`): without it the runtime aborts on its first GPU
-call on a Mac that has not compiled those shaders before. The sole network
+(`com.apple.MTLCompilerService`): without it the runtime aborted on its first GPU
+call on an M3 Mac with macOS 26.3. The sole network
 exception is inbound traffic to the worker's private Unix socket. The daemon authenticates the native peer PID
 before sending bytes and uses a fixed set of IPC operations. There is no URL
 resolution, DNS, proxy configuration, or redirect following in inference.

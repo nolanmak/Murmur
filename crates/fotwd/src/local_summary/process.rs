@@ -311,9 +311,8 @@ impl Drop for Process {
 
 // Block bootstrap lookups as well as direct sockets so the runtime cannot
 // delegate DNS or networking to a Mach service outside its process tree.
-/// No network, and no system service but one. Metal compiles its shaders in
-/// `MTLCompilerService`, which has no network of its own; without it the
-/// runtime aborts on its first GPU call wherever they are not cached yet.
+// The one exception is the service Metal compiles shaders in. Without it the
+// runtime aborted on its first GPU call (M3, macOS 26.3).
 const PROFILE: &str = "(version 1)(allow default)(deny network*)(deny mach-lookup)(allow mach-lookup (xpc-service-name \"com.apple.MTLCompilerService\"))(allow network-inbound (local unix-socket (path-literal (param \"FOTW_SOCKET\"))))";
 
 pub(super) fn validate(config: &RuntimeConfig) -> Result<(), String> {
