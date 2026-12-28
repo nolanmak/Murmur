@@ -1305,6 +1305,14 @@ fn user_warnings(outcome: &SummaryOutcome) -> Vec<UserWarning> {
             // the meeting shorter after the fact. The generation path is stored
             // with the summary alongside the prompt hash.
             Warning::MapReduced { .. } => None,
+            // Otherwise a reader takes the repeated headings for a fault.
+            Warning::PartsNotMerged { parts } => Some(UserWarning {
+                text: format!(
+                    "This summary is in {parts} parts, in the order of the meeting, because \
+                     they were too long to merge. The same point can appear in more than one."
+                ),
+                placement: Placement::Leading,
+            }),
             // A cost diagnostic. It says Call B paid full input price for a
             // prefix Call A had already cached — money, not meaning, and
             // nothing the reader of a summary can do about it. #84 made it
@@ -1467,6 +1475,16 @@ mod tests {
         // `SummaryOutcome::map_reduced`.
         let warnings = user_warnings(&outcome_with(vec![Warning::MapReduced { chunks: 4 }]));
         assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_summary_left_in_parts_says_so_above_the_text() {
+        let warnings = user_warnings(&outcome_with(vec![Warning::PartsNotMerged { parts: 3 }]));
+        let [warning] = warnings.as_slice() else {
+            panic!("{warnings:?}");
+        };
+        assert!(warning.text.contains("3 parts"), "{warning:?}");
+        assert_eq!(warning.placement, Placement::Leading);
     }
 
     #[test]

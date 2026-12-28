@@ -249,9 +249,13 @@ impl LocalAdapter {
         })
         .await
         .map_err(|_| SummarizeError::Transport("local generation deadline exceeded".into()))?;
-        // A clean reply or a preflight overflow leaves no generation running.
-        // Other failures stop the child before the runtime can be used again.
-        if result.is_ok() || matches!(result, Err(SummarizeError::ContextOverflow { .. })) {
+        // A clean reply, one that stopped at its length limit, or a preflight
+        // overflow leaves no generation running. Other failures stop the child
+        // before the runtime can be used again.
+        if matches!(
+            result,
+            Ok(_) | Err(SummarizeError::ContextOverflow { .. } | SummarizeError::OutputLimit(_))
+        ) {
             active.finished = true;
         }
         result
@@ -418,7 +422,7 @@ fn decode(
     match response["stop_type"].as_str() {
         Some("eos" | "word") => {}
         Some("limit") => {
-            return Err(SummarizeError::Truncated(
+            return Err(SummarizeError::OutputLimit(
                 "local output token limit reached".into(),
             ));
         }
@@ -540,6 +544,29 @@ mod tests {
                 .contains(&EXTRACTION_SCHEMA.to_string()),
             "the model must see field definitions, not just a sampling constraint"
         );
+    }
+
+    /// The pipeline asks about less of the meeting next, so the model has to
+    /// still be there.
+    #[tokio::test]
+    async fn an_answer_at_its_length_limit_is_refused_and_the_model_keeps_running() {
+        let (adapter, received) = protocol_adapter("A whole answer.").await;
+        let whole = std::fs::read(received.with_file_name("answer.json")).unwrap();
+        let mut cut: Value = serde_json::from_slice(&whole).unwrap();
+        cut["content"] = json!("Half an ans");
+        cut["stop_type"] = json!("limit");
+        std::fs::write(received.with_file_name("answer-0.json"), cut.to_string()).unwrap();
+        let mut request = extraction_request();
+        request.output_format = None;
+
+        let first = adapter.complete(&request).await;
+        let second = adapter.complete(&request).await;
+        let _ = adapter.shutdown().await;
+        assert!(
+            matches!(first, Err(SummarizeError::OutputLimit(_))),
+            "{first:?}"
+        );
+        assert_eq!(second.unwrap().text(), "A whole answer.");
     }
 
     #[tokio::test]

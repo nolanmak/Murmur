@@ -41,6 +41,12 @@ seconds and 30 minutes. A summary that reaches its limit after finishing some
 parts continues from them in a later pass. One that finished none is marked as
 failed, because running it again would stop at the same place.
 
+An answer also has a length limit. One that reaches it is thrown away, and the
+model is asked about each half of that part instead, at most four times over. If
+the parts are too long to merge into one text, the summary keeps them one after
+another and says so at the top. If an answer still does not fit, the summary
+fails; a cut-off answer is never shown.
+
 The setup screen works out whether a model fits from its size and from the
 memory that is free now. That is an estimate and is labelled as one. No bundled
 model has passed the quality checks in #236, so none is recommended.

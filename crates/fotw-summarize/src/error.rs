@@ -80,6 +80,12 @@ pub enum SummarizeError {
     #[error("generation stopped early: {0}")]
     Truncated(String),
 
+    /// The answer reached the output length limit, and the engine is ready for
+    /// another call. Apart from [`Self::Truncated`] because asking about less
+    /// of the meeting can succeed. The cut answer itself is never used.
+    #[error("generation stopped early: {0}")]
+    OutputLimit(String),
+
     /// The model finished normally but wrote no prose — the reply was empty or
     /// whitespace (#334).
     ///
@@ -119,7 +125,8 @@ impl SummarizeError {
             | Self::UnsupportedCapability { .. }
             | Self::ContextOverflow { .. }
             | Self::Decode(_)
-            | Self::Truncated(_) => false,
+            | Self::Truncated(_)
+            | Self::OutputLimit(_) => false,
         }
     }
 }
