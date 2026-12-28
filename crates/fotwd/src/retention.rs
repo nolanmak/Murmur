@@ -383,9 +383,37 @@ pub fn promote_session(
 /// hourly pass tries again.
 fn seal_waiting(db: &mut Db, data_root: &Path, meeting_id: &str) {
     if let Err(error) = crate::speech_recovery::seal_waiting(db, data_root, meeting_id) {
-        crate::journal::record(&format!(
-            "archive  : could not encrypt the session files kept for {meeting_id}: {error}"
-        ));
+        report_unsealed(meeting_id, &error);
+    }
+}
+
+fn report_unsealed(meeting_id: &str, error: &str) {
+    crate::journal::record(&format!(
+        "archive  : could not encrypt the session files kept for {meeting_id}: {error}"
+    ));
+}
+
+/// Recordings that were cut off have no end and are never archived, so nothing
+/// above reaches them. Encrypt those the library knows. Also finish with any
+/// encrypted session whose plain files a stopped run had no time to remove.
+fn seal_unfinished(db: &mut Db, data_root: &Path) {
+    let Ok(entries) = std::fs::read_dir(sessions_dir(data_root)) else {
+        return;
+    };
+    for dir in entries.flatten().map(|entry| entry.path()) {
+        let wanted = fotw_pipeline::seal::is_sealed(&dir)
+            || fotw_pipeline::wal::read_manifest(&dir)
+                .is_ok_and(|manifest| manifest.seal && manifest.ended_at_ms.is_none());
+        if !wanted || promote::is_retired(&dir) {
+            continue;
+        }
+        let meeting = dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|session| db.session_note_meeting(session).ok().flatten());
+        if let Some(meeting) = meeting {
+            seal_waiting(db, data_root, &meeting);
+        }
     }
 }
 
@@ -418,8 +446,8 @@ fn publish_claimed(
     session_dir: &Path,
     meeting_id: &str,
 ) -> Result<Promotion, String> {
-    crate::persist::refresh_speech_projection(db, session_dir, meeting_id)
-        .map_err(|e| e.to_string())?;
+    // Speech that cannot be read does not keep the audio out of the archive.
+    let projected = crate::persist::refresh_speech_projection(db, session_dir, meeting_id);
     let promoted = promote::publish_stamped(db.media_key(), session_dir, data_root, meeting_id)
         .map_err(|e| e.to_string())?;
     if db
@@ -436,6 +464,14 @@ fn publish_claimed(
             .map_err(|e| e.to_string())?;
     record(db, &promoted)?;
     drop(capture_owner);
+    if let Err(error) = projected {
+        if let Err(error) = crate::speech_recovery::seal_damaged(db, data_root, meeting_id) {
+            report_unsealed(meeting_id, &error);
+        }
+        return Err(format!(
+            "the audio is archived, but its saved speech could not be read: {error}"
+        ));
+    }
     promote::retire_finished(db.media_key(), session_dir, data_root, &promoted)
         .map_err(|e| e.to_string())?;
     Ok(promoted)
@@ -492,6 +528,7 @@ pub fn resume_promotions(db: &mut Db, data_root: &Path) -> Vec<Result<Promotion,
             Err(error) => outcomes.push(Err(error)),
         }
     }
+    seal_unfinished(db, data_root);
     outcomes
 }
 
@@ -788,12 +825,23 @@ impl Schedule {
 /// [`LIVE_SESSION_WINDOW_MS`].
 #[must_use]
 pub fn recording_in_flight(sessions_root: &Path, now_ms: u64) -> bool {
+    in_flight(sessions_root, now_ms, None)
+}
+
+/// [`recording_in_flight`] for a caller about to take `own` itself, which it
+/// may have written to a moment ago.
+pub(crate) fn other_recording_in_flight(sessions_root: &Path, now_ms: u64, own: &Path) -> bool {
+    in_flight(sessions_root, now_ms, Some(own))
+}
+
+fn in_flight(sessions_root: &Path, now_ms: u64, own: Option<&Path>) -> bool {
     let Ok(entries) = std::fs::read_dir(sessions_root) else {
         return false;
     };
     for entry in entries.flatten() {
         let dir = entry.path();
-        if !dir.is_dir() {
+        // A sealed session was given up by its recorder before it was sealed.
+        if !dir.is_dir() || own == Some(&dir) || fotw_pipeline::seal::is_sealed(&dir) {
             continue;
         }
         // Cheap and dependency-free: `manifest.json` holding no `ended_at_ms`

@@ -276,11 +276,8 @@ pub struct System {
 }
 impl Default for System {
     fn default() -> Self {
-        let voice = speech::Voicebox::system();
         Self {
-            queue: queue::Queue::new(Box::new(move |text, speed, playback| {
-                voice.speak_with(text, speed, playback).map(|_| ())
-            })),
+            queue: queue::Queue::system(),
             books: Default::default(),
         }
     }

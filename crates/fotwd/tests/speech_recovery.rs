@@ -370,6 +370,72 @@ fn encrypting_waits_while_something_records() {
     assert!(fotw_pipeline::seal::is_sealed(&f.dir));
 }
 
+/// A run can stop after the encrypted copy counts and before the plain files
+/// are gone.
+#[test]
+fn plain_files_left_beside_an_encrypted_session_are_removed_by_the_next_pass() {
+    let f = fixture();
+    let plain = std::fs::read(f.dir.join("system.stt16")).unwrap();
+    archive(&f);
+    std::fs::write(f.dir.join("system.stt16"), &plain).unwrap();
+    let mut db = Db::open(&f.database, &f.key).unwrap();
+    assert!(fotwd::retention::resume_promotions(&mut db, f.root.path()).is_empty());
+    assert!(!holds_plain_audio(&f));
+    fotw_pipeline::seal::unseal(db.media_key(), &f.dir).unwrap();
+    assert_eq!(std::fs::read(f.dir.join("system.stt16")).unwrap(), plain);
+}
+
+/// Its audio is whole, so it is archived, and what cannot be read is not left
+/// in the clear while someone decides what to do about it.
+#[test]
+fn a_session_whose_saved_speech_is_damaged_is_archived_and_encrypted() {
+    let f = fixture();
+    let journal = f.dir.join("system.stt-coverage.jsonl");
+    std::fs::write(&journal, "not a journal\n").unwrap();
+    let audio = std::fs::read(f.dir.join("system.stt16")).unwrap();
+    let mut db = Db::open(&f.database, &f.key).unwrap();
+    let error = fotwd::retention::promote_session(&mut db, f.root.path(), &f.dir, &f.meeting, 1000)
+        .unwrap_err();
+    assert!(error.contains("audio is archived"), "{error}");
+    let recordings = db.export_meeting(&f.meeting).unwrap().recordings;
+    assert!(!recordings.is_empty());
+    for recording in &recordings {
+        assert!(f.root.path().join(&recording.rel_path).is_file());
+    }
+    assert!(fotw_pipeline::seal::is_sealed(&f.dir));
+    assert!(!holds_plain_audio(&f));
+    // Reported once, not every hour.
+    assert!(fotwd::retention::resume_promotions(&mut db, f.root.path()).is_empty());
+
+    // It can be tried again, by a build that can read it for example, and is
+    // encrypted again when that fails.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c = controller(&f, calls.clone());
+    let status = c.read(&f.meeting).unwrap();
+    assert_eq!(status.phase, RecoveryPhase::Failed);
+    assert!(status.can_retry);
+    assert!(status.message.unwrap().contains("damaged"));
+    c.retry(&f.meeting).unwrap();
+    assert_eq!(finished(&c, &f.meeting).phase, RecoveryPhase::Failed);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(fotw_pipeline::seal::is_sealed(&f.dir));
+    // Starting up does not decrypt it just to fail again.
+    let sealed = || {
+        std::fs::metadata(f.dir.join("sealed.json"))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    let before = sealed();
+    let pass = controller(&f, calls).start_pending().unwrap().unwrap();
+    startup_finished(&pass);
+    assert_eq!(sealed(), before);
+
+    fotw_pipeline::seal::unseal(db.media_key(), &f.dir).unwrap();
+    assert_eq!(std::fs::read(&journal).unwrap(), b"not a journal\n");
+    assert_eq!(std::fs::read(f.dir.join("system.stt16")).unwrap(), audio);
+}
+
 #[test]
 fn deleting_a_meeting_deletes_its_encrypted_session() {
     let f = fixture();
