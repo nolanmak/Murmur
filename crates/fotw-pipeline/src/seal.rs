@@ -66,15 +66,36 @@ pub fn note(dir: &Path) -> io::Result<Vec<u8>> {
 /// session is then still whole.
 pub fn seal(key: &MediaKey, dir: &Path, note: &[u8]) -> io::Result<bool> {
     let manifest = crate::wal::read_manifest(dir)?;
-    let to_archive = manifest.ended_at_ms.is_some() && manifest.promoted.is_none();
-    if !manifest.seal || to_archive {
+    if manifest.ended_at_ms.is_some() && manifest.promoted.is_none() {
+        return Ok(false);
+    }
+    encrypt_session(key, dir, note, &manifest)
+}
+
+/// [`seal`], for a session its library will never archive although it has an
+/// end: one that was only listed as interrupted.
+///
+/// # Errors
+///
+/// As [`seal`].
+pub fn seal_unarchived(key: &MediaKey, dir: &Path, note: &[u8]) -> io::Result<bool> {
+    encrypt_session(key, dir, note, &crate::wal::read_manifest(dir)?)
+}
+
+fn encrypt_session(
+    key: &MediaKey,
+    dir: &Path,
+    note: &[u8],
+    manifest: &crate::wal::Manifest,
+) -> io::Result<bool> {
+    if !manifest.seal {
         return Ok(false);
     }
     let Some(owned) = Owned::acquire(dir)? else {
         return Ok(false);
     };
-    // Without an end, only the recorder's released lease shows that it is gone.
-    if manifest.ended_at_ms.is_none() && owned.capture.is_none() {
+    // Not archived, so only the recorder's released lease shows that it is gone.
+    if manifest.promoted.is_none() && owned.capture.is_none() {
         return Ok(false);
     }
     clear_parts(dir)?;

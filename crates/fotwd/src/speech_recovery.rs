@@ -283,6 +283,29 @@ impl SavedIdentity {
                 })?,
             )
         };
+        // Its speech files are the ones that could not be used, so they say
+        // nothing here and there is nothing to retry.
+        if !clock_is_final
+            && let Some(owner) = &capture_owner
+            && crate::interrupted_capture::is_audio_only(owner)
+                .map_err(|_| RecoveryError::Invalid)?
+        {
+            return Ok(SavedCapture {
+                dir,
+                session,
+                model_path,
+                sources: Vec::new(),
+                status: RecoveryStatus {
+                    can_retry: false,
+                    message: Some(crate::interrupted_capture::AUDIO_KEPT.into()),
+                    ..initial(RecoveryPhase::Retained)
+                },
+                capture_owner,
+                prefix_only: true,
+                started: started as u64,
+                observed_elapsed: elapsed as u64,
+            });
+        }
         let mut sources = Vec::new();
         let mut status = initial(if clock_is_final {
             RecoveryPhase::Complete
@@ -437,6 +460,11 @@ fn seal_capture(
     which: Seal,
 ) -> Result<bool, String> {
     let sessions = crate::retention::sessions_dir(data_root);
+    let seal = if saved.clock_is_final {
+        fotw_pipeline::seal::seal
+    } else {
+        fotw_pipeline::seal::seal_unarchived
+    };
     let Ok(dir) = saved.dir(data_root) else {
         return Ok(false);
     };
@@ -451,13 +479,14 @@ fn seal_capture(
     }
     if fotw_pipeline::seal::is_sealed(&dir) {
         // Only removes plain files that a run cut short had left.
-        return fotw_pipeline::seal::seal(key, &dir, &[]).map_err(|e| e.to_string());
+        return seal(key, &dir, &[]).map_err(|e| e.to_string());
     }
     let now = u64::try_from(fotw_store::now_ms()).unwrap_or(0);
     if crate::retention::other_recording_in_flight(&sessions, now, &dir) {
         return Ok(false);
     }
-    let unfinished = manifest.ended_at_ms.is_none();
+    // Neither is ever archived: one has no end, the other no saved clock.
+    let unfinished = manifest.ended_at_ms.is_none() || !saved.clock_is_final;
     if unfinished && which == Seal::Finished {
         return Ok(false);
     }
@@ -485,7 +514,7 @@ fn seal_capture(
     }
     let note = serde_json::to_vec(&status).map_err(|e| e.to_string())?;
     check_room(&dir)?;
-    fotw_pipeline::seal::seal(key, &dir, &note).map_err(|e| e.to_string())
+    seal(key, &dir, &note).map_err(|e| e.to_string())
 }
 
 /// What an encrypted capture that could not be read says about itself. Trying
@@ -733,7 +762,13 @@ impl SavedSpeechRecovery {
                 needs_reconciliation = true;
                 continue;
             }
-            match crate::interrupted_capture::prepare(&entry.path(), stop) {
+            let prepared = match crate::interrupted_capture::prepare(&dir, stop) {
+                Err(error) if crate::interrupted_capture::speech_is_unusable(&error) => {
+                    crate::interrupted_capture::kept_audio(&dir)
+                }
+                prepared => prepared,
+            };
+            match prepared {
                 Ok(Some(capture)) => {
                     if stop.load(Ordering::Acquire) {
                         break;
@@ -758,7 +793,21 @@ impl SavedSpeechRecovery {
                         .db()
                         .session_note_meeting(&capture.session)
                         .is_ok_and(|id| id.is_none());
-                    let projected = if capture.ended.is_some() {
+                    let projected = if capture.audio_only {
+                        match crate::persist::persist_audio_only(
+                            &mut self.db(),
+                            &capture.dir,
+                            capture.started,
+                            capture.observed_elapsed,
+                        ) {
+                            Ok(Some(id)) => Ok(id),
+                            Ok(None) => {
+                                needs_reconciliation = true;
+                                continue;
+                            }
+                            Err(error) => Err(error),
+                        }
+                    } else if capture.ended.is_some() {
                         crate::persist::persist_session(
                             &mut self.db(),
                             &outcome,

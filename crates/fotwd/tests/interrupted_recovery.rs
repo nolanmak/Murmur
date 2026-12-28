@@ -1302,21 +1302,26 @@ fn retained_indexing_waits_for_all_source_owners_and_never_repairs_torn_input() 
     assert_eq!(f.calls.load(Ordering::SeqCst), 0);
 }
 #[test]
-fn a_missing_canonical_tail_is_retained_without_blind_raw_reconstruction() {
+fn a_missing_canonical_tail_is_listed_without_blind_raw_reconstruction() {
     let mut f = fixture(true, 16000);
     drop(f.wal.take());
     let before = std::fs::read(f.dir.join("system.stt16")).unwrap();
     startup(&owner(&f));
-    assert!(
-        Db::open(&f.database, &f.key)
-            .unwrap()
-            .session_note_meeting(&f.session)
-            .unwrap()
-            .is_none()
-    );
+    assert_listed_without_words(&f);
     assert_eq!(std::fs::read(f.dir.join("system.stt16")).unwrap(), before);
     assert_eq!(f.calls.load(Ordering::SeqCst), 0);
     assert!(!f.dir.join("system.stt-sealed.json").exists());
+}
+
+/// Listed so it can be found, with no claim about what was said.
+fn assert_listed_without_words(f: &Fixture) {
+    let mut db = Db::open(&f.database, &f.key).unwrap();
+    let id = db
+        .session_note_meeting(&f.session)
+        .unwrap()
+        .expect("visible interrupted recording");
+    assert_eq!(db.meetings().get(&id).unwrap().state, "interrupted");
+    assert!(db.export_meeting(&id).unwrap().segments.is_empty());
 }
 
 #[test]
@@ -1355,13 +1360,7 @@ fn corrupt_second_source_is_validated_before_the_first_source_is_frozen() {
     .unwrap();
     startup(&owner(&f));
     assert!(!f.dir.join("system.stt-sealed.json").exists());
-    assert!(
-        Db::open(&f.database, &f.key)
-            .unwrap()
-            .session_note_meeting(&f.session)
-            .unwrap()
-            .is_none()
-    );
+    assert_listed_without_words(&f);
     assert_eq!(f.calls.load(Ordering::SeqCst), 0);
 }
 #[test]
@@ -1642,13 +1641,7 @@ fn a_dangling_source_journal_is_corruption_not_an_unconfigured_leg() {
     )
     .unwrap();
     startup(&owner(&f));
-    assert!(
-        Db::open(&f.database, &f.key)
-            .unwrap()
-            .session_note_meeting(&f.session)
-            .unwrap()
-            .is_none()
-    );
+    assert_listed_without_words(&f);
     assert!(!f.dir.join("system.stt-sealed.json").exists());
     assert_eq!(f.calls.load(Ordering::SeqCst), 0);
 }
