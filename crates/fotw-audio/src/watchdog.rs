@@ -371,11 +371,15 @@ impl WatchdogConfig {
 #[derive(Debug)]
 pub struct Watchdog {
     config: WatchdogConfig,
-    /// Counters as of the previous poll. `None` immediately after an arm, when
-    /// there is nothing to difference against yet.
+    /// Counters as of the previous poll. `None` immediately after a rebuild's
+    /// arm, when there is nothing to difference against yet.
     baseline: Option<TapActivity>,
     /// When the current watch began — a start, or a rebuild.
     armed_at_ns: u64,
+    /// Whether capture has started at least once.
+    started: bool,
+    /// Whether it has been polled since the last arm.
+    polled: bool,
     /// Host time of the previous poll. Buffers counted this poll were
     /// delivered somewhere in `(last_poll_ns, now_ns]`, so this is the
     /// earliest defensible start for a run of silence — which matters,
@@ -405,6 +409,8 @@ impl Watchdog {
             config,
             baseline: None,
             armed_at_ns: 0,
+            started: false,
+            polled: false,
             last_poll_ns: 0,
             last_frames_ns: 0,
             output_without_frames_since_ns: None,
@@ -419,8 +425,20 @@ impl Watchdog {
     /// Called on every successful start and every successful rebuild. It has
     /// to clear every clock, or a freshly built tap inherits the dead one's
     /// fault and is torn down again before it has delivered a single buffer.
+    ///
+    /// The first start's counters begin at zero, so anything the first poll
+    /// finds was delivered by this tap. Polling can begin long after capture
+    /// (the transcription sockets open in between), and calling those frames
+    /// no progress tore down a tap that had been working all along. A rebuild
+    /// keeps the old counters, so there the first poll only sets the baseline.
     pub const fn arm(&mut self, now_ns: u64) {
-        self.baseline = None;
+        self.baseline = if self.started {
+            None
+        } else {
+            Some(TapActivity::new(0, 0, 0))
+        };
+        self.started = true;
+        self.polled = false;
         self.armed_at_ns = now_ns;
         self.last_poll_ns = now_ns;
         self.last_frames_ns = now_ns;
@@ -459,6 +477,7 @@ impl Watchdog {
     ) -> Verdict {
         let previous = self.baseline.replace(activity);
         let prev_poll_ns = self.last_poll_ns;
+        let first_poll = !std::mem::replace(&mut self.polled, true);
         self.last_poll_ns = now_ns;
 
         // A caller that hands a rebuilt tap fresh counters makes these go
@@ -489,6 +508,11 @@ impl Watchdog {
 
         if new_buffers > 0 {
             if new_silent == new_buffers {
+                // Not on the first poll: nobody had asked yet whether anything
+                // was playing, so silence before it is evidence of nothing.
+                if first_poll {
+                    return Verdict::Healthy;
+                }
                 // Every buffer since the last poll was bit-exact zero. The run
                 // opens at the *previous* poll, not at this one: those buffers
                 // were delivered across that interval, and the gap marker has

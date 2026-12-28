@@ -175,6 +175,53 @@ fn a_tap_that_never_delivers_anything_faults_from_the_moment_it_was_armed() {
 /// System taps may stop delivering callbacks while output is idle. Only
 /// sustained output without callbacks should trigger a rebuild.
 #[test]
+fn audio_delivered_before_a_late_first_poll_is_not_a_stall() {
+    // Polling starts after the recorder has opened its transcription sockets.
+    // When that took longer than the timeout, a tap that had been delivering
+    // the whole time was torn down for having delivered nothing.
+    let config = continuous_config();
+    let mut watchdog = Watchdog::new(config);
+    let probe = CountingProbe::new(OutputActivity::Unknown);
+    let timeout = config.no_buffer_timeout.as_nanos() as u64;
+    let first = 2 * timeout;
+    watchdog.arm(0);
+    let delivered = TapActivity::new(1_000, 0, 480_000);
+    assert_eq!(watchdog.poll(first, delivered, &probe), Verdict::Healthy);
+
+    // It still faults if nothing more arrives from there.
+    assert_eq!(
+        watchdog.poll(first + timeout - 1, delivered, &probe),
+        Verdict::Healthy
+    );
+    assert_eq!(
+        watchdog.poll(first + timeout, delivered, &probe),
+        Verdict::Faulted(Fault::NoBuffers {
+            since_ns: first,
+            for_ns: timeout
+        })
+    );
+}
+
+#[test]
+fn silence_before_a_late_first_poll_was_never_corroborated() {
+    // The probe is asked at a poll, so it says nothing about the time before
+    // the first one.
+    let mut watchdog = Watchdog::new(silent_when_idle_config());
+    let probe = CountingProbe::new(OutputActivity::Active);
+    let second = 1_000_000_000;
+    watchdog.arm(0);
+    let mut faulted_at = None;
+    for at in 10..60 {
+        let silent = TapActivity::new(at * 100, at * 100, at * 48_000);
+        if let Verdict::Faulted(_) = watchdog.poll(at * second, silent, &probe) {
+            faulted_at = Some(at);
+            break;
+        }
+    }
+    assert_eq!(faulted_at, Some(40), "thirty seconds from the first poll");
+}
+
+#[test]
 fn where_the_platform_goes_quiet_when_idle_zero_buffers_needs_corroboration() {
     let cfg = silent_when_idle_config();
     let timeout = cfg.no_buffer_timeout.as_nanos() as u64;

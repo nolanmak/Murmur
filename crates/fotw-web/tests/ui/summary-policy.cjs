@@ -10,7 +10,7 @@ function harness() {
     if (!nodes.has(id)) nodes.set(id, {value:'',checked:false,hidden:false,disabled:false,textContent:''});
     return nodes.get(id);
   };
-  const ctx = vm.createContext({document:{getElementById:node},window:{location:{search:'',hash:''}},URLSearchParams,localStorage:{getItem:()=>null}});
+  const ctx = vm.createContext({document:{getElementById:node},window:{location:{search:'',hash:''}},URLSearchParams,localStorage:{getItem:()=>null},setTimeout(){},clearTimeout(){}});
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../../ui/app.js'),'utf8').replace(/\nmain\(\);\s*$/, '\n'),ctx);
   return {ctx,node};
 }

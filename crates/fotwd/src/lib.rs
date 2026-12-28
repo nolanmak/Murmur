@@ -45,6 +45,7 @@ pub mod serve;
 pub mod session;
 pub mod share;
 pub mod speechd;
+pub(crate) mod spend;
 pub mod stt;
 pub mod summarize;
 mod summary_checkpoint;
@@ -272,4 +273,5 @@ pub mod quiescence;
 
 /// App-owned, network-isolated local summary inference.
 #[cfg(unix)]
+mod local_run;
 pub mod local_summary;

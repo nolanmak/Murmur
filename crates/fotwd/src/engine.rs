@@ -319,6 +319,25 @@ impl std::fmt::Debug for Engine {
 }
 
 impl Engine {
+    /// Whether every token costs the user money. A CLI run is part of a
+    /// subscription and a local one is free.
+    #[must_use]
+    pub(crate) fn billed_by_token(&self) -> bool {
+        matches!(self, Self::Anthropic { .. })
+    }
+
+    /// How long a whole on-device summary may take, from its configuration.
+    /// `None` for an engine that has no such limit.
+    pub(crate) fn job_deadline(&self) -> Option<std::time::Duration> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Local(local) => Some(std::time::Duration::from_secs(
+                local.config().job_timeout_seconds,
+            )),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_local(&self) -> bool {
         #[cfg(target_os = "macos")]
         {

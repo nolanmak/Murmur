@@ -107,6 +107,7 @@ const el = {
   sumSave: document.getElementById("sum-save"),
   sumStatus: document.getElementById("sum-status"),
   sumSpend: document.getElementById("sum-spend"),
+  sumLocalWork: document.getElementById("sum-local-work"),
 };
 
 // --------------------------------------------------------------- ING-10
@@ -255,7 +256,8 @@ const ADMONITIONS = new Map([
   ["[!NOTE]", { className: "callout callout-note", label: "Note" }],
 ]);
 
-// `onLine(node, line)` gets each list item and paragraph with its line index.
+// `onLine(node, line)` gets each heading, list item and paragraph with its line
+// index.
 function renderMarkdown(md, into, headingBase = 3, onLine = null) {
   let list = null;
   let quote = null;
@@ -295,7 +297,10 @@ function renderMarkdown(md, into, headingBase = 3, onLine = null) {
       }
       // A bare `>` continues the quote without contributing an empty
       // paragraph to it.
-      if (body.trim()) quote.appendChild(text("p", body));
+      if (body.trim()) {
+        const paragraph = quote.appendChild(text("p", body));
+        if (onLine) onLine(paragraph, index);
+      }
       continue;
     }
     quote = null;
@@ -308,7 +313,8 @@ function renderMarkdown(md, into, headingBase = 3, onLine = null) {
       // passes 1: a paste is its own document under an h1 of the title, and
       // Slack, Notion and Docs map h2/h3 to real heading blocks.
       const level = Math.min(6, heading[1].length + headingBase);
-      into.appendChild(text("h" + level, heading[2]));
+      const title = into.appendChild(text("h" + level, heading[2]));
+      if (onLine) onLine(title, index);
     } else {
       const paragraph = into.appendChild(text("p", line));
       if (onLine) onLine(paragraph, index);
@@ -332,15 +338,27 @@ function sourceRuns(cited, segments) {
 // Brings one line of the open meeting's transcript into view, by segment index.
 let revealSegment = () => {};
 
-// Mark what each summary line rests on. An uncited claim stays: it can be a
-// fair observation no single line supports, so it is marked for the reader to
-// judge and not called wrong.
+// Set the user's own words, the first `count` of a line, apart from the rest.
+function markOwnWords(node, count) {
+  const line = node.textContent;
+  const own = new RegExp("^\\s*(?:\\S+\\s+){" + (count - 1) + "}\\S+").exec(line);
+  if (!own) return;
+  clear(node);
+  node.appendChild(text("strong", own[0], "own-words"));
+  node.appendChild(document.createTextNode(line.slice(own[0].length)));
+}
+
+// Mark whose words each summary line holds and what it rests on. An uncited
+// claim stays: it can be a fair observation no single line supports, so it is
+// marked for the reader to judge and not called wrong.
 function summarySourceMarker(detail) {
   const sources = new Map((detail.summary_sources || []).map(source => [source.line, source]));
   const origin = speechOrigin(detail.segments) ?? 0;
   return (node, line) => {
     const source = sources.get(line);
     if (!source) return;
+    if (source.user_words) markOwnWords(node, source.user_words);
+    if (!source.claim) return;
     const runs = sourceRuns(source.segments, detail.segments);
     if (runs.length === 0) {
       node.className = "ungrounded";
@@ -351,9 +369,11 @@ function summarySourceMarker(detail) {
     }
     for (const segment of runs) {
       const at = hms(segment.start_ms - origin);
-      const button = text("button", at, "source");
+      const mic = segment.channel === "mic";
+      const button = text("button", at + (mic ? " Mic" : " System"), "source");
       button.type = "button";
-      button.setAttribute("aria-label", "Show source at " + at + " in the transcript");
+      button.setAttribute("aria-label", "Show source at " + at + " on the " +
+        (mic ? "microphone" : "system audio") + " track in the transcript");
       button.addEventListener("click", () => revealSegment(segment.idx));
       node.appendChild(button);
     }
@@ -575,6 +595,9 @@ function renderDetail(detail) {
     el.detail.appendChild(notes);
   }
 
+  const cost = summaryCostLine(detail);
+  if (cost) el.detail.appendChild(text("p", cost, "meta"));
+
   if (detail.summary_md) {
     const summary = document.createElement("section");
     summary.className = "summary";
@@ -582,10 +605,14 @@ function renderDetail(detail) {
     if (detail.summary_template_id) {
       summary.appendChild(text("p", `Template: ${detail.summary_template_id}`, "meta"));
     }
-    const cost = summaryCostLine(detail);
-    if (cost) summary.appendChild(text("p", cost, "meta"));
     const body = document.createElement("div");
     body.className = "summary-body";
+    // Only when some of it is the user's: a summary that is all the model's
+    // has nothing to set apart.
+    if ((detail.summary_sources || []).some(source => source.user_words)) {
+      body.className += " has-own-words";
+      summary.appendChild(text("p", "Your own words are in bold; the rest was written by the model.", "meta origin-key"));
+    }
     renderMarkdown(detail.summary_md, body, 3, summarySourceMarker(detail));
     summary.appendChild(body);
     el.detail.appendChild(summary);
@@ -594,15 +621,22 @@ function renderDetail(detail) {
     // broken" and "engine fine" all rendered as the same blank space, and 33
     // meetings sat in that state without a word anywhere the user could see.
     const why = noSummaryReason(detail);
-    if (why) {
+    if (why || localWork?.enabled) {
       const section = document.createElement("section");
+      section.id = "missing-summary";
       section.className = "summary summary-missing";
       section.appendChild(text("h3", "Summary"));
-      // Through `text()`, which sets textContent: `enrich_detail` carries an
-      // engine subprocess's stderr, and that subprocess was just fed an
-      // untrusted transcript. Nothing here builds markup from it (ING-11).
-      section.appendChild(text("p", why, "empty"));
+      if (why) {
+        // Through `text()`, which sets textContent: `enrich_detail` carries an
+        // engine subprocess's stderr, and that subprocess was just fed an
+        // untrusted transcript. Nothing here builds markup from it (ING-11).
+        const reason = text("p", why, "empty");
+        reason.id = "no-summary-reason";
+        section.appendChild(reason);
+      }
+      if (localWork?.enabled) section.appendChild(localWorkHost());
       el.detail.appendChild(section);
+      if (localWork?.enabled) paintLocalWork();
     }
   }
 
@@ -833,23 +867,23 @@ function dollars(micros) {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(micros / 1e6);
 }
 
-// What this meeting's summary cost, or null when nothing was billed by the
+// What this meeting's model calls cost, or null when nothing was billed by the
 // token: a subscription, a model on this Mac, or a summary from before costs
 // were kept.
 function summaryCostLine(detail) {
-  if (!detail.summary_cost_micros) return null;
-  return "Cost: about " + dollars(detail.summary_cost_micros) +
-    " at Anthropic list prices, every version of this summary included.";
+  if (!detail.cost_micros) return null;
+  return "Cost: about " + dollars(detail.cost_micros) +
+    " at Anthropic list prices, for this meeting’s title, document and every version of its summary.";
 }
 
-// This month's total for the settings pane. It counts only what is recorded, so
-// it says what is not.
+// This month's total for the settings pane, beside what a flat-rate app costs
+// ($14 a month at granola.ai/pricing on 2026-12-27).
 function monthlySpendLine(status) {
   const spent = status.month_cost_micros || 0;
   if (!spent && status.engine !== "anthropic") return null;
-  const left = " Titles and meeting documents are not included. Your Anthropic bill is the exact figure.";
-  if (!spent) return "Nothing spent on summaries this month (UTC)." + left;
-  return "About " + dollars(spent) + " on summaries this month (UTC), at Anthropic list prices." + left;
+  const beside = " A flat-rate meeting app is about $14 a month. Your Anthropic bill is the exact figure.";
+  if (!spent) return "Nothing spent this month (UTC)." + beside;
+  return "About " + dollars(spent) + " this month (UTC), at Anthropic list prices." + beside;
 }
 
 // Why this meeting has no summary, in words, or null to stay silent.
@@ -867,12 +901,106 @@ function noSummaryReason(detail) {
         (detail.enrich_detail || "unknown binary")
       );
     case "deferred":
-      return "Summary paused — it is made on this Mac, so it waits while a recording is in progress. It continues within an hour of the recording ending.";
+      if (detail.enrich_detail) return "Summary not finished yet. " + detail.enrich_detail;
+      return "Summary paused — it is made on this Mac, so it waits while a recording is in progress. It continues when the recording ends.";
     case "failed":
       return "Summary failed: " + (detail.enrich_detail || "no reason was recorded");
     default:
       return null;
   }
+}
+
+// ------------------------------- on-device summaries: what runs, what waits
+
+const LOCAL_WORK_BUSY_MS = 2000;
+const LOCAL_WORK_IDLE_MS = 30000;
+let localWork = null;
+let localWorkTimer = null;
+
+// What to say about one meeting's on-device summary, or null for nothing.
+function localWorkFor(work, id) {
+  if (!work || !work.enabled) return null;
+  const line = (words, completed = 0, total = 0) => ({ text: words, completed, total });
+  const run = work.runs.find(run => run.meeting_id === id);
+  if (run) {
+    switch (run.phase) {
+      case "queued": return line("Waiting for the model on this Mac. One summary is made at a time.");
+      case "loading": return line("Loading the model on this Mac.");
+      case "releasing": return line("Finished. Giving the model’s memory back.");
+      default: return run.total
+        ? line("Summarizing on this Mac.", run.completed, run.total)
+        : line("Working on this Mac.");
+    }
+  }
+  const at = work.waiting.indexOf(id);
+  if (at < 0) return null;
+  const ahead = at + work.runs.length;
+  return line("Summary queued on this Mac: " + (ahead ? ahead + " ahead of it." : "next in line.") +
+    (work.paused ? " It waits until the recording ends." : ""));
+}
+
+// The same for the settings pane, which names no meeting.
+function localWorkSummary(work) {
+  if (!work || !work.enabled) return "";
+  const count = work.waiting.length;
+  const waiting = count ? " " + count + (count === 1 ? " meeting waiting." : " meetings waiting.") : "";
+  const run = work.runs[0];
+  if (!run && !count) return "No on-device summary is running or waiting.";
+  if (!run) return (work.paused ? "Paused while a recording runs." : "Nothing is running.") + waiting;
+  const now = localWorkFor(work, run.meeting_id);
+  return (now.total ? "Summarizing on this Mac: " + now.completed + " of " + now.total + " steps." : now.text) + waiting;
+}
+
+// Drawn into the open meeting when it has no summary. The words change only
+// with the stage, so a screen reader is not read a number every two seconds.
+function paintLocalWork() {
+  const summary = localWorkSummary(localWork);
+  el.sumLocalWork.textContent = summary;
+  el.sumLocalWork.hidden = !summary;
+  const host = document.getElementById("local-work");
+  if (!host) return;
+  const line = localWorkFor(localWork, currentDetail?.meeting.id);
+  host.hidden = !line;
+  const reason = document.getElementById("no-summary-reason");
+  if (reason) reason.hidden = Boolean(line);
+  document.getElementById("missing-summary").hidden = !line && !reason;
+  if (!line) return;
+  const [words, bar, steps] = host.children;
+  if (words.textContent !== line.text) words.textContent = line.text;
+  bar.hidden = steps.hidden = !line.total;
+  if (line.total) {
+    bar.max = line.total;
+    bar.value = line.completed;
+    steps.textContent = line.completed + " of " + line.total + " steps";
+  }
+}
+
+function localWorkHost() {
+  const host = document.createElement("div");
+  host.id = "local-work";
+  host.hidden = true;
+  const words = text("p", "", "local-work-stage");
+  words.setAttribute("role", "status");
+  const bar = document.createElement("progress");
+  bar.setAttribute("aria-label", "Summary progress");
+  host.appendChild(words);
+  host.appendChild(bar);
+  host.appendChild(text("span", "", "meta"));
+  return host;
+}
+
+// Asks often only while something is running or about to.
+async function pollLocalWork() {
+  clearTimeout(localWorkTimer);
+  try {
+    localWork = await api("/api/summaries/local");
+  } catch (e) {
+    if (e.status === 404) return;
+  }
+  paintLocalWork();
+  if (!localWork || !localWork.enabled) return;
+  const busy = localWork.runs.length > 0 || (localWork.waiting.length > 0 && !localWork.paused);
+  localWorkTimer = setTimeout(pollLocalWork, busy ? LOCAL_WORK_BUSY_MS : LOCAL_WORK_IDLE_MS);
 }
 
 function renderHits(hits) {
@@ -2501,6 +2629,7 @@ async function loadSummarize() {
   if (!summarizePresent) return;
   try {
     renderSummarizeForm(await api("/api/settings/summarize"));
+    pollLocalWork();
   } catch (e) {
     // Not "the request failed" — this build has no engine control at all.
     summarizePresent = false;
@@ -2539,6 +2668,7 @@ async function onSummarizeSave() {
       return;
     }
     renderSummarizeForm(body);
+    pollLocalWork();
     // The open meeting's "no summary" line depends on the engine, so redraw.
     if (currentDetail) renderDetail(currentDetail);
     if (body.settings.policy === "off" || body.settings.policy === "local_only") {

@@ -193,6 +193,28 @@ pub struct Pipeline<'a> {
     pub extraction: &'a dyn LlmAdapter,
     /// Settings.
     pub config: PipelineConfig,
+    /// Told `(finished, total)` model calls, once the total is known and after
+    /// every call.
+    progress: Option<&'a ProgressFn<'a>>,
+}
+
+/// Told how many model calls have finished, out of how many.
+pub type ProgressFn<'a> = dyn Fn(usize, usize) + Send + Sync + 'a;
+
+/// The calls of one run, counted for whoever is watching.
+struct Steps<'a> {
+    done: std::sync::atomic::AtomicUsize,
+    total: usize,
+    report: Option<&'a ProgressFn<'a>>,
+}
+
+impl Steps<'_> {
+    fn finished_one(&self) {
+        let done = 1 + self.done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Some(report) = self.report {
+            report(done, self.total);
+        }
+    }
 }
 
 impl<'a> Pipeline<'a> {
@@ -203,7 +225,15 @@ impl<'a> Pipeline<'a> {
             prose,
             extraction,
             config: PipelineConfig::default(),
+            progress: None,
         }
+    }
+
+    /// Report how many of the run's model calls have finished.
+    #[must_use]
+    pub fn with_progress(mut self, progress: &'a ProgressFn<'a>) -> Self {
+        self.progress = Some(progress);
+        self
     }
 
     /// Replace the settings.
@@ -352,11 +382,32 @@ impl<'a> Pipeline<'a> {
                 };
             }
         }
+        let merges = match chunks.len() {
+            0 | 1 => 0,
+            // Two at a time, or all at once.
+            parts if self.uses_segment_markers() => parts - 1,
+            _ => 1,
+        };
+        let steps = Steps {
+            done: std::sync::atomic::AtomicUsize::new(0),
+            // Each part is read twice: for the text and for the items.
+            total: 2 * chunks.len() + merges,
+            report: self.progress,
+        };
+        if let Some(report) = self.progress {
+            report(0, steps.total);
+        }
         let (blocks, usage_a) = self
-            .run_call_a(document, user_notes, anchors, duration_ms, &system, &chunks)
+            .run_call_a(
+                document,
+                (user_notes, anchors, duration_ms),
+                &system,
+                &chunks,
+                &steps,
+            )
             .await?;
         let (validation, usage_b, extraction_failures) =
-            self.run_call_b(document, &system, &chunks).await?;
+            self.run_call_b(document, &system, &chunks, &steps).await?;
 
         let mut coverage_config = self.config.coverage.clone();
         if self.uses_segment_markers() {
@@ -517,11 +568,10 @@ impl<'a> Pipeline<'a> {
     async fn run_call_a(
         &self,
         document: &TranscriptDocument,
-        user_notes: &str,
-        anchors: &[crate::note_context::Anchor],
-        duration_ms: u64,
+        notes: (&str, &[crate::note_context::Anchor], u64),
         system: &SystemPrompt,
         chunks: &[Chunk],
+        steps: &Steps<'_>,
     ) -> Result<(Vec<AnnotatedBlock>, Usage), SummarizeError> {
         let mut usage = Usage::default();
         let mut mapped: Vec<Vec<AnnotatedBlock>> = Vec::new();
@@ -531,13 +581,9 @@ impl<'a> Pipeline<'a> {
         let markers = self.uses_segment_markers();
 
         for chunk in chunks {
-            let request = self.prose_request(
-                document,
-                system,
-                &chunk.segments,
-                (user_notes, anchors, duration_ms),
-            );
+            let request = self.prose_request(document, system, &chunk.segments, notes);
             let response = self.prose.complete(&request).await?;
+            steps.finished_one();
             response.ensure_complete()?;
             // Per chunk, not only overall (#334): under map-reduce a blank
             // chunk would otherwise vanish into the merge, and the summary
@@ -561,8 +607,9 @@ impl<'a> Pipeline<'a> {
                 let mut current = blocks;
                 let mut level = 0;
                 while let Some(previous) = levels.get_mut(level).and_then(Option::take) {
-                    let (blocks, spent) =
-                        self.reduce(system, &[previous, current], document).await?;
+                    let (blocks, spent) = self
+                        .reduce(system, &[previous, current], document, steps)
+                        .await?;
                     current = blocks;
                     usage = add(usage, spent);
                     level += 1;
@@ -581,7 +628,9 @@ impl<'a> Pipeline<'a> {
             let mut remaining = levels.into_iter().flatten();
             let mut current = remaining.next().unwrap_or_default();
             for previous in remaining {
-                let (blocks, spent) = self.reduce(system, &[previous, current], document).await?;
+                let (blocks, spent) = self
+                    .reduce(system, &[previous, current], document, steps)
+                    .await?;
                 current = blocks;
                 usage = add(usage, spent);
             }
@@ -592,7 +641,7 @@ impl<'a> Pipeline<'a> {
             return Ok((mapped.into_iter().next().unwrap_or_default(), usage));
         }
 
-        let (reduced, reduce_usage) = self.reduce(system, &mapped, document).await?;
+        let (reduced, reduce_usage) = self.reduce(system, &mapped, document, steps).await?;
         Ok((reduced, add(usage, reduce_usage)))
     }
 
@@ -608,6 +657,7 @@ impl<'a> Pipeline<'a> {
         system: &SystemPrompt,
         mapped: &[Vec<AnnotatedBlock>],
         document: &TranscriptDocument,
+        steps: &Steps<'_>,
     ) -> Result<(Vec<AnnotatedBlock>, Usage), SummarizeError> {
         let sections: Vec<String> = mapped
             .iter()
@@ -671,6 +721,7 @@ impl<'a> Pipeline<'a> {
             }
         }
         let response = self.prose.complete(&request).await?;
+        steps.finished_one();
         response.ensure_complete()?;
         // Checked after the markers are stripped: an answer that is nothing
         // but `[[seg:N]]` is provenance with no prose attached to it.
@@ -757,6 +808,7 @@ impl<'a> Pipeline<'a> {
         document: &TranscriptDocument,
         system: &SystemPrompt,
         chunks: &[Chunk],
+        steps: &Steps<'_>,
     ) -> Result<(ValidationReport, Usage, Vec<String>), SummarizeError> {
         let mut merged = Extraction::default();
         let mut dropped = Vec::new();
@@ -767,6 +819,7 @@ impl<'a> Pipeline<'a> {
         for chunk in chunks {
             let request = self.extraction_request(document, system, &chunk.segments);
             let response = self.extraction.complete(&request).await?;
+            steps.finished_one();
             response.ensure_complete()?;
             // Added before the parse, so a chunk whose answer we could not use
             // is still paid for in the running total (SUM-11). Those tokens
@@ -2587,7 +2640,16 @@ mod tests {
             "{} [[seg:0]]",
             "mapped ".repeat(12000)
         ))];
-        let result = block_on(pipeline.reduce(&prompt::assemble(""), &mapped, &document()));
+        let result = block_on(pipeline.reduce(
+            &prompt::assemble(""),
+            &mapped,
+            &document(),
+            &Steps {
+                done: 0.into(),
+                total: 1,
+                report: None,
+            },
+        ));
         assert!(
             matches!(result, Err(SummarizeError::ContextOverflow { .. })),
             "{result:?}"

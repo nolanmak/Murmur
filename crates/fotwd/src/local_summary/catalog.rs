@@ -38,6 +38,9 @@ pub struct CatalogModel {
     pub license: String,
     /// First GGUF followed by all remaining shards.
     pub files: Vec<CatalogFile>,
+    /// How long this model may take, set before it is benchmarked.
+    #[serde(default)]
+    pub deadlines: Deadlines,
     /// Curated passing configurations. An artifact can ship without evidence.
     #[serde(default)]
     pub(super) qualification: Vec<Qualification>,
@@ -68,6 +71,41 @@ impl CatalogModel {
             "https://huggingface.co/{}/resolve/{}/{}",
             self.repository, self.revision, file.source_path
         )
+    }
+}
+
+/// Upper limits for one configuration. The defaults are for the smallest
+/// supported Mac and model; a larger model states its own. Reaching one stops
+/// the model's process, and a later run resumes from the answers it kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Deadlines {
+    /// Verifying and loading the weights.
+    pub load_seconds: u64,
+    /// One call: one part of a meeting.
+    pub call_seconds: u64,
+    /// A whole summary.
+    pub job_seconds: u64,
+}
+
+impl Default for Deadlines {
+    fn default() -> Self {
+        Self {
+            load_seconds: 60,
+            call_seconds: 120,
+            job_seconds: 30 * 60,
+        }
+    }
+}
+
+impl Deadlines {
+    /// Never unlimited, however large the model.
+    fn valid(self) -> bool {
+        const LONGEST_CALL: u64 = 30 * 60;
+        const LONGEST_JOB: u64 = 6 * 60 * 60;
+        (1..=LONGEST_CALL).contains(&self.load_seconds)
+            && (1..=LONGEST_CALL).contains(&self.call_seconds)
+            && (self.call_seconds..=LONGEST_JOB).contains(&self.job_seconds)
     }
 }
 
@@ -358,6 +396,7 @@ fn parse(bytes: &str) -> Result<Catalog, String> {
             || !model.repository.split('/').all(filename)
             || model.files.is_empty()
             || model.download_bytes().is_none()
+            || !model.deadlines.valid()
         {
             return Err("Invalid pinned local model".into());
         }
@@ -467,6 +506,39 @@ mod tests {
                 "e".repeat(40)
             )
         );
+    }
+    #[test]
+    fn every_model_has_finite_deadlines_and_larger_ones_state_longer_ones() {
+        let mut f = fixture();
+        let default = load(&f).unwrap().models()[0].deadlines;
+        assert_eq!(
+            (
+                default.load_seconds,
+                default.call_seconds,
+                default.job_seconds
+            ),
+            (60, 120, 1800)
+        );
+        for (load_s, call, job, ok) in [
+            (900, 900, 10_800, true),
+            (0, 120, 1800, false),
+            (60, 0, 1800, false),
+            (60, 120, 119, false),
+            (60, 1801, 21_600, false),
+            (60, 120, 21_601, false),
+        ] {
+            f["models"][0]["deadlines"] =
+                json!({"load_seconds": load_s, "call_seconds": call, "job_seconds": job});
+            assert_eq!(load(&f).is_ok(), ok, "{load_s} {call} {job}");
+        }
+        let bundled = Catalog::bundled().unwrap();
+        let mut models: Vec<_> = bundled.models().iter().collect();
+        models.sort_by_key(|model| model.download_bytes());
+        assert_eq!(models[0].deadlines, Deadlines::default());
+        for pair in models.windows(2) {
+            assert!(pair[0].deadlines.call_seconds < pair[1].deadlines.call_seconds);
+            assert!(pair[0].deadlines.job_seconds < pair[1].deadlines.job_seconds);
+        }
     }
     #[test]
     fn rejects_mutable_revisions_missing_licenses_and_unknown_protocols() {

@@ -122,6 +122,28 @@ impl<T: HttpTransport> AnthropicAdapter<T> {
 
         Ok(body)
     }
+
+    /// POST `body` and return a successful response's bytes.
+    async fn send(&self, url: String, body: &Value) -> Result<Vec<u8>, SummarizeError> {
+        let http = HttpRequest {
+            url,
+            headers: vec![
+                ("content-type".to_string(), "application/json".to_string()),
+                ("anthropic-version".to_string(), API_VERSION.to_string()),
+                ("x-api-key".to_string(), self.api_key.clone()),
+            ],
+            body: serde_json::to_vec(body)
+                .map_err(|error| SummarizeError::Decode(error.to_string()))?,
+        };
+        let response = self.transport.post(http).await?;
+        if !(200..300).contains(&response.status) {
+            return Err(SummarizeError::Http {
+                status: response.status,
+                body: response.body_text(),
+            });
+        }
+        Ok(response.body)
+    }
 }
 
 /// The transcript as a custom-content document block (spec 8.4).
@@ -160,25 +182,30 @@ impl<T: HttpTransport> LlmAdapter for AnthropicAdapter<T> {
     ) -> BoxFuture<'a, Result<LlmResponse, SummarizeError>> {
         Box::pin(async move {
             let body = self.build_body(request)?;
-            let http = HttpRequest {
-                url: self.endpoint.clone(),
-                headers: vec![
-                    ("content-type".to_string(), "application/json".to_string()),
-                    ("anthropic-version".to_string(), API_VERSION.to_string()),
-                    ("x-api-key".to_string(), self.api_key.clone()),
-                ],
-                body: serde_json::to_vec(&body)
-                    .map_err(|error| SummarizeError::Decode(error.to_string()))?,
-            };
+            parse_response(&self.send(self.endpoint.clone(), &body).await?)
+        })
+    }
 
-            let response = self.transport.post(http).await?;
-            if !(200..300).contains(&response.status) {
-                return Err(SummarizeError::Http {
-                    status: response.status,
-                    body: response.body_text(),
-                });
+    /// The free `count_tokens` endpoint. It takes the same body, less the
+    /// fields that do not change the prompt.
+    fn count_tokens<'a>(
+        &'a self,
+        request: &'a LlmRequest,
+    ) -> BoxFuture<'a, Result<Option<usize>, SummarizeError>> {
+        Box::pin(async move {
+            let mut body = self.build_body(request)?;
+            if let Some(fields) = body.as_object_mut() {
+                fields.remove("max_tokens");
             }
-            parse_response(&response.body)
+            let reply = self
+                .send(format!("{}/count_tokens", self.endpoint), &body)
+                .await?;
+            serde_json::from_slice::<Value>(&reply)
+                .ok()
+                .and_then(|value| value.get("input_tokens")?.as_u64())
+                .and_then(|tokens| usize::try_from(tokens).ok())
+                .map(Some)
+                .ok_or_else(|| SummarizeError::Decode("no `input_tokens` count".to_string()))
         })
     }
 }

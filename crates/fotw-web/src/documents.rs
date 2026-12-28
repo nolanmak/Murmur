@@ -107,6 +107,8 @@ pub enum DocumentAction {
     Load,
     /// Generate a new draft through the configured engine.
     Generate,
+    /// Price the draft that `Generate` would create, without creating it.
+    Estimate,
     /// Save edited prose, preserving the source selection.
     Save,
     /// Change automatic generation for future meetings.
@@ -177,6 +179,18 @@ impl DocumentRequest {
     }
 }
 
+/// What a run on an engine billed by the token should cost, at list prices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CostEstimate {
+    /// Input tokens, counted by the provider on the exact requests.
+    pub input_tokens: usize,
+    /// Millionths of a USD for that input and an answer of the usual length.
+    pub cost_micros: i64,
+    /// The same with every answer as long as it may be. Absent when the number
+    /// of calls cannot be known in advance.
+    pub max_cost_micros: Option<i64>,
+}
+
 /// Current saved state. Errors leave the last good revision intact.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DocumentState {
@@ -191,6 +205,13 @@ pub struct DocumentState {
     /// The UI waits for that draft instead of starting a second engine call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preparing_since_ms: Option<i64>,
+    /// Whether creating a draft now may be billed by the token, so the UI asks
+    /// for an estimate first. No estimate in the answer means it is not.
+    #[serde(default)]
+    pub billed: bool,
+    /// The answer to [`DocumentAction::Estimate`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<CostEstimate>,
 }
 
 /// Daemon-owned generation and persistence; the web crate owns no engine or key.

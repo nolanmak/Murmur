@@ -150,8 +150,12 @@ or make network requests beyond answering the prompt.
 These are documented gaps or deliberate boundaries of the threat model. There is
 no need to report them. A pull request that closes the first one is welcome.
 
-- **Session files and older audio can be plaintext.** Live or retained
-  `sessions/` directories can contain raw PCM, Opus and transcript files.
+- **Session files and older audio can be plaintext.** A recording in progress,
+  and a finished one until it is archived, is raw PCM, Opus and transcript
+  files in `sessions/`. What stays there after archiving, because some speech is
+  still to be transcribed, is encrypted under the same key as `media/`, and is
+  decrypted on disk while that transcription is retried. Sessions recorded by a
+  build from before this stay as they were.
   New archived recordings in `media/` use age with an HKDF-SHA256 key derived
   from the recoverable library master. Existing plaintext archives are converted
   only when you run `fotwd encrypt-recordings --apply`, which checks each

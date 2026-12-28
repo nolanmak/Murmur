@@ -252,6 +252,133 @@ fn app_retry_recovers_pending_speech_once_and_preserves_edits_clock_and_original
     );
 }
 
+/// Archive the fixture's meeting, as Stop does. It stays, because its speech is
+/// not all transcribed.
+fn archive(f: &Fixture) {
+    let mut db = Db::open(&f.database, &f.key).unwrap();
+    fotwd::retention::promote_session(&mut db, f.root.path(), &f.dir, &f.meeting, 1000).unwrap();
+    assert!(f.dir.exists());
+}
+
+fn holds_plain_audio(f: &Fixture) -> bool {
+    ["system.pcm", "system.opus", "system.stt16", "stt.jsonl"]
+        .iter()
+        .any(|name| f.dir.join(name).exists())
+}
+
+#[test]
+fn a_session_kept_after_archiving_is_encrypted_until_its_speech_is_recovered() {
+    let f = fixture();
+    archive(&f);
+    assert!(fotw_pipeline::seal::is_sealed(&f.dir));
+    assert!(!holds_plain_audio(&f));
+
+    // Asking about it says what is waiting, and decrypts nothing.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c = controller(&f, calls.clone());
+    let waiting = c.read(&f.meeting).unwrap();
+    assert_eq!(waiting.phase, RecoveryPhase::Incomplete);
+    assert!(waiting.can_retry);
+    assert_eq!(waiting.sources[0].pending_audio_ms, 2_500);
+    assert!(!holds_plain_audio(&f));
+    // Nor does the hourly pass, which has nothing left to archive here.
+    let mut db = Db::open(&f.database, &f.key).unwrap();
+    assert!(fotwd::retention::resume_promotions(&mut db, f.root.path()).is_empty());
+    assert!(!holds_plain_audio(&f));
+
+    c.retry(&f.meeting).unwrap();
+    assert_eq!(finished(&c, &f.meeting).phase, RecoveryPhase::Complete);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let recovered: i64 = db
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM segments WHERE text='recovered pending speech'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(recovered > 0);
+    // Nothing is left to wait for, so the next pass removes it.
+    assert!(!fotw_pipeline::seal::is_sealed(&f.dir));
+    for outcome in fotwd::retention::resume_promotions(&mut db, f.root.path()) {
+        outcome.unwrap();
+    }
+    assert!(!f.dir.exists());
+}
+
+#[test]
+fn a_failed_retry_encrypts_the_session_again_and_can_be_repeated() {
+    let f = fixture();
+    let original = std::fs::read(f.dir.join("system.stt16")).unwrap();
+    archive(&f);
+    let missing = SavedSpeechRecovery::with_parts(
+        Db::open(&f.database, &f.key).unwrap(),
+        f.root.path().to_owned(),
+        Arc::new(|_, _| Err("the model is not installed".into())),
+        Duration::from_secs(2),
+        Duration::from_secs(5),
+    );
+    for _ in 0..2 {
+        missing.retry(&f.meeting).unwrap();
+        let status = finished(&missing, &f.meeting);
+        assert_eq!(status.phase, RecoveryPhase::Failed);
+        assert_eq!(
+            status.message.as_deref(),
+            Some("the model is not installed")
+        );
+        assert!(fotw_pipeline::seal::is_sealed(&f.dir));
+        assert!(!holds_plain_audio(&f));
+    }
+    fotw_pipeline::seal::unseal(Db::open(&f.database, &f.key).unwrap().media_key(), &f.dir)
+        .unwrap();
+    assert_eq!(std::fs::read(f.dir.join("system.stt16")).unwrap(), original);
+}
+
+/// Converting what an older build left is the owner's choice.
+#[test]
+fn a_session_recorded_by_an_older_build_stays_as_it_was() {
+    let f = fixture();
+    let path = f.dir.join("manifest.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest.as_object_mut().unwrap().remove("seal").unwrap();
+    std::fs::write(&path, manifest.to_string()).unwrap();
+    archive(&f);
+    assert!(!fotw_pipeline::seal::is_sealed(&f.dir));
+    assert!(holds_plain_audio(&f));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c = controller(&f, calls);
+    c.retry(&f.meeting).unwrap();
+    assert_eq!(finished(&c, &f.meeting).phase, RecoveryPhase::Complete);
+}
+
+#[test]
+fn encrypting_waits_while_something_records() {
+    let f = fixture();
+    let mut live =
+        fotw_pipeline::wal::SessionWal::create(f.root.path().join("sessions"), 16_000, 1).unwrap();
+    live.write_system(&[0.25; 160]).unwrap();
+    live.flush().unwrap();
+    archive(&f);
+    assert!(!fotw_pipeline::seal::is_sealed(&f.dir));
+    live.finalize().unwrap();
+    // The hourly pass takes it from there.
+    let mut db = Db::open(&f.database, &f.key).unwrap();
+    for outcome in fotwd::retention::resume_promotions(&mut db, f.root.path()) {
+        outcome.unwrap();
+    }
+    assert!(fotw_pipeline::seal::is_sealed(&f.dir));
+}
+
+#[test]
+fn deleting_a_meeting_deletes_its_encrypted_session() {
+    let f = fixture();
+    archive(&f);
+    let mut db = Db::open(&f.database, &f.key).unwrap();
+    db.delete_meeting(&f.meeting).unwrap();
+    assert!(!f.dir.exists());
+}
+
 #[test]
 fn invalid_saved_clock_and_deleted_meeting_never_initialize_a_model() {
     for deleted in [false, true] {

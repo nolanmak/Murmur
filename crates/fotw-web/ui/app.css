@@ -314,6 +314,15 @@ button, summary { min-height: 36px; }
   margin-bottom: 0;
 }
 
+/* The user's own notes in the text colour, what the model added muted. Weight
+   and the line above the summary say it too, for anyone who cannot tell the
+   colours apart. */
+.summary-body.has-own-words { color: var(--muted); }
+.summary-body .own-words {
+  color: var(--fg);
+  font-weight: 650;
+}
+
 /* What a summary line rests on: a time that opens the transcript there, or a
    dashed edge where nothing was cited. The words say it too, since a border
    alone reaches nobody who cannot see it. */
@@ -909,6 +918,8 @@ button, summary { min-height: 36px; }
 .model-metadata { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; color: var(--muted); }
 .model-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
 .model-setup progress { display: block; width: min(100%, 36rem); margin-top: 12px; }
+.model-setup select { max-width: 100%; }
+#local-work progress { display: block; width: min(100%, 36rem); margin: 4px 0; }
 .model-setup a { color: var(--accent); }
 
 /* ------------------------------------------------- compact chrome (#232)

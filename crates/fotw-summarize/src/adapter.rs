@@ -212,6 +212,15 @@ pub trait LlmAdapter: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 
+    /// How many input tokens the provider says `request` is, without running
+    /// it. `None` when the provider has no counter: a guess is not a count.
+    fn count_tokens<'a>(
+        &'a self,
+        _request: &'a LlmRequest,
+    ) -> BoxFuture<'a, Result<Option<usize>, SummarizeError>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Run one call.
     fn complete<'a>(
         &'a self,
@@ -233,6 +242,13 @@ impl<T: LlmAdapter + ?Sized> LlmAdapter for std::sync::Arc<T> {
         request: &'a LlmRequest,
     ) -> BoxFuture<'a, Result<(), SummarizeError>> {
         (**self).check_context(request)
+    }
+
+    fn count_tokens<'a>(
+        &'a self,
+        request: &'a LlmRequest,
+    ) -> BoxFuture<'a, Result<Option<usize>, SummarizeError>> {
+        (**self).count_tokens(request)
     }
 
     fn complete<'a>(

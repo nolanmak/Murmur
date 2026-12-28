@@ -369,7 +369,7 @@ async fn offline_choices_block_hosted_dispatch_across_meeting_entry_points() {
         let id = ready_meeting(&mut db);
 
         assert!(
-            summarize::summarize_meeting_manually(&mut db, store, &id, template)
+            summarize::summarize_meeting_manually(&mut db, store, &id, template, |_| {})
                 .await
                 .is_err()
         );

@@ -39,6 +39,7 @@ pub(crate) struct Checkpointed<'a, 'db> {
     meeting: &'a str,
     /// The last answer handed to the pipeline, saved or new.
     last: Mutex<Option<String>>,
+    kept_any: std::sync::atomic::AtomicBool,
 }
 
 impl<'a, 'db> Checkpointed<'a, 'db> {
@@ -52,7 +53,13 @@ impl<'a, 'db> Checkpointed<'a, 'db> {
             db,
             meeting,
             last: Mutex::new(None),
+            kept_any: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Whether this run saved an answer that was not there before.
+    pub(crate) fn kept_any(&self) -> bool {
+        self.kept_any.load(std::sync::atomic::Ordering::Acquire)
     }
 
     fn key(&self, request: &LlmRequest) -> String {
@@ -104,8 +111,10 @@ impl<'a, 'db> Checkpointed<'a, 'db> {
         };
         if let Ok(json) = serde_json::to_string(&saved)
             && let Ok(mut db) = self.db.lock()
+            && db.put_summary_checkpoint(self.meeting, key, &json).is_ok()
         {
-            let _ = db.put_summary_checkpoint(self.meeting, key, &json);
+            self.kept_any
+                .store(true, std::sync::atomic::Ordering::Release);
         }
     }
 
@@ -271,12 +280,23 @@ mod tests {
         model: &Model,
         document: &TranscriptDocument,
     ) -> Result<String, SummarizeError> {
+        run_reporting(db, id, model, document, &|_, _| {})
+    }
+
+    fn run_reporting(
+        db: &mut Db,
+        id: &str,
+        model: &Model,
+        document: &TranscriptDocument,
+        progress: &fotw_summarize::pipeline::ProgressFn<'_>,
+    ) -> Result<String, SummarizeError> {
         let db = Mutex::new(db);
         let kept = Checkpointed::new(model, &db, id);
         let pipeline = Pipeline::new(&kept, &kept).with_config(PipelineConfig {
             max_output_tokens: 128,
             ..PipelineConfig::default()
         });
+        let pipeline = pipeline.with_progress(progress);
         let outcome = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -306,6 +326,69 @@ mod tests {
             whole.calls() - 5,
             "only what was missing is asked for"
         );
+    }
+
+    #[test]
+    fn progress_counts_every_call_and_a_resumed_run_does_not_start_from_nothing() {
+        let steps = |model: &Model, db: &mut Db, id: &str| {
+            let seen = Mutex::new(Vec::new());
+            let _ = run_reporting(db, id, model, &meeting(None), &|done, total| {
+                seen.lock().unwrap().push((done, total, model.calls()));
+            });
+            seen.into_inner().unwrap()
+        };
+        let (mut db, id) = library();
+        let whole = Model::new(usize::MAX);
+        let seen = steps(&whole, &mut db, &id);
+        let total = whole.calls();
+        // The total is right from the start and is what the run then does.
+        let expected: Vec<_> = (0..=total).map(|n| (n, total, n)).collect();
+        assert_eq!(seen, expected);
+
+        let (mut db, id) = library();
+        assert_eq!(
+            steps(&Model::new(5), &mut db, &id).last(),
+            Some(&(5, total, 5))
+        );
+        let rest = Model::new(usize::MAX);
+        let seen = steps(&rest, &mut db, &id);
+        // The five saved answers count without asking the model again.
+        assert_eq!(seen[5], (5, total, 0));
+        assert_eq!(seen.last(), Some(&(total, total, total - 5)));
+
+        // A short meeting is one call for the text and one for the items.
+        let short = Model {
+            reply: None,
+            ..Model::new(usize::MAX)
+        };
+        let segments: Vec<_> = meeting(None)
+            .segments()
+            .iter()
+            .take(3)
+            .map(|s| {
+                let mut segment = fotw_stt::TranscriptSegment::new(
+                    "session",
+                    fotw_stt::Source::System,
+                    "fixture",
+                    "fixture",
+                );
+                segment.text.clone_from(&s.text);
+                segment.start_ms = s.start_ms;
+                segment.end_ms = s.end_ms;
+                segment.is_final = true;
+                segment
+            })
+            .collect();
+        let last = Mutex::new((0, 0));
+        run_reporting(
+            &mut db,
+            &id,
+            &short,
+            &TranscriptDocument::from_segments(&segments),
+            &|done, total| *last.lock().unwrap() = (done, total),
+        )
+        .unwrap();
+        assert_eq!(*last.lock().unwrap(), (2, 2));
     }
 
     /// An edit can move every chunk boundary after it, so it is the parts

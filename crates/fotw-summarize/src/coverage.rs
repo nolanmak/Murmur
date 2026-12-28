@@ -293,9 +293,118 @@ pub fn line_sources(
         .collect()
 }
 
+/// How many leading words of `line` are the user's own, given the notes they
+/// typed.
+///
+/// Compared, not asked: a model that reports which text is the user's can be
+/// wrong about it, and then its own words would be shown as theirs. A line is
+/// the user's when it is one of their note lines, or opens with one that is set
+/// off by a colon or a dash ("Pricing: moved to Friday"). Case, punctuation and
+/// markdown do not count. Anything reworded counts as the model's.
+#[must_use]
+pub fn user_words(line: &str, notes: &str) -> usize {
+    let words: Vec<&str> = content(line).split_whitespace().collect();
+    // What is left of each word to compare; nothing, for a dash or "**".
+    let bare: Vec<String> = words.iter().map(|word| bare(word)).collect();
+    let spoken = |from: usize| bare[from..].iter().any(|word| !word.is_empty());
+
+    let mut best = 0;
+    for note in notes.lines() {
+        let mut wanted = content(note)
+            .split_whitespace()
+            .map(self::bare)
+            .filter(|word| !word.is_empty())
+            .peekable();
+        if wanted.peek().is_none() {
+            continue;
+        }
+        let mut end = 0;
+        while let Some(want) = wanted.peek() {
+            match bare.get(end) {
+                Some(word) if word.is_empty() => {}
+                Some(word) if word == want => {
+                    wanted.next();
+                }
+                _ => break,
+            }
+            end += 1;
+        }
+        if wanted.peek().is_some() {
+            continue;
+        }
+        if !spoken(end) {
+            return words.len();
+        }
+        let ended = words[end - 1].trim_end_matches(['*', '_']).ends_with(':');
+        if ended || bare[end].is_empty() {
+            best = best.max(end);
+        }
+    }
+    best
+}
+
+/// A line without the one marker the reader does not see: a bullet, a quote or
+/// a heading, whichever it is. The number of an ordered item stays, because it
+/// is shown. This has to follow `renderMarkdown` in the dashboard's `app.js`,
+/// which counts the same words.
+fn content(line: &str) -> &str {
+    let line = line.trim_end();
+    let bullet = line.trim_start();
+    if let Some(rest) = bullet.strip_prefix(['-', '*', '+'])
+        && rest.starts_with(char::is_whitespace)
+    {
+        return rest;
+    }
+    if let Some(rest) = line.strip_prefix('>') {
+        return rest;
+    }
+    let rest = line.trim_start_matches('#');
+    let level = line.len() - rest.len();
+    if (1..=6).contains(&level) && rest.starts_with(char::is_whitespace) {
+        return rest;
+    }
+    line
+}
+
+fn bare(word: &str) -> String {
+    word.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_is_the_users_only_where_their_own_words_were_kept() {
+        let notes = "# Launch\n- pricing??\n- Ship it on Friday\n\n---\nbudget - who owns it";
+        for (line, words) in [
+            ("## Launch", 1),
+            ("- **Pricing**", 1),
+            ("* ship it on Friday.", 4),
+            // The note opens the line and the model goes on after it.
+            ("- Pricing: moved to $20 a seat", 1),
+            ("- **Ship it on Friday** — unless the tests fail", 4),
+            ("Budget - who owns it: Dana, from March", 5),
+            // Counted as the words are shown: one marker comes off, not two.
+            ("## - Pricing: moved", 2),
+            ("-\tPricing: moved to Friday", 1),
+            ("> Pricing: moved to Friday", 1),
+            // Only starts with the same word.
+            ("- Pricing moved to $20 a seat", 0),
+            ("- Ship it on Friday if the tests pass", 0),
+            // Reworded, unrelated, or nothing to compare.
+            ("- We ship on Friday", 0),
+            ("Dana will ask legal.", 0),
+            ("---", 0),
+            ("", 0),
+        ] {
+            assert_eq!(user_words(line, notes), words, "{line:?}");
+        }
+        assert_eq!(user_words("Pricing", ""), 0);
+    }
 
     fn spoken(ids: &[&str]) -> TranscriptDocument {
         let segments: Vec<_> = ids

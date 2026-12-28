@@ -63,6 +63,10 @@ fn read(db: &mut Db, id: &str) -> Result<DocumentState, String> {
         revision,
         automatic,
         preparing_since_ms,
+        // Whether a key is really stored is only known once it is asked for,
+        // and reading a document must not read the keychain.
+        billed: crate::engine::SummarizeSettings::read(db).allows_api_key(),
+        estimate: None,
     })
 }
 
@@ -457,24 +461,79 @@ fn effective_title(meeting_title: &str, model_title: &str) -> String {
     }
 }
 
-async fn generate(
+async fn generate<T: fotw_summarize::transport::HttpTransport + 'static>(
     engine: &crate::engine::Engine,
+    id: &str,
     input: &Input,
     prefs: &DocumentRequest,
+    transport: Arc<T>,
     check: &(dyn Fn() -> Result<(), fotw_summarize::SummarizeError> + Send + Sync),
-) -> Result<SharingDocument, String> {
+) -> (Result<SharingDocument, String>, Arc<crate::spend::Meter>) {
+    let turn = crate::local_run::Turn::wait(engine, id).await;
+    let (adapters, model) = match adapters(engine, transport, check).await {
+        Ok(built) => built,
+        Err(error) => return (Err(error), Arc::default()),
+    };
+    turn.step(0, 0);
+    let guarded = GuardedAdapter::new(adapters.prose.as_ref(), check);
+    let result = generate_with(&guarded, input, prefs, &model).await;
+    turn.releasing();
+    adapters.finish().await;
+    (result, adapters.meter)
+}
+
+async fn adapters<T: fotw_summarize::transport::HttpTransport + 'static>(
+    engine: &crate::engine::Engine,
+    transport: Arc<T>,
+    check: &(dyn Fn() -> Result<(), fotw_summarize::SummarizeError> + Send + Sync),
+) -> Result<(crate::summarize::EngineAdapters, String), String> {
     let model = Preset::Balanced
         .prose_model()
         .ok_or_else(|| FAILED.to_owned())?;
-    let transport = Arc::new(crate::transport::AllowlistedTransport::new());
     check().map_err(|error| error.to_string())?;
-    let adapters = crate::summarize::engine_adapters(engine, &transport, model, model, DEADLINE)
+    let built = crate::summarize::engine_adapters(engine, &transport, model, model, DEADLINE)
         .await
         .map_err(|error| error.to_string())?;
+    let model = built.model.clone();
+    Ok((built, model))
+}
+
+/// Price the draft [`generate`] would create. `None` when the engine is not
+/// billed by the token.
+async fn estimate<T: fotw_summarize::transport::HttpTransport + 'static>(
+    engine: &crate::engine::Engine,
+    input: &Input,
+    prefs: &DocumentRequest,
+    transport: Arc<T>,
+    check: &(dyn Fn() -> Result<(), fotw_summarize::SummarizeError> + Send + Sync),
+) -> Result<Option<fotw_web::documents::CostEstimate>, String> {
+    const UNKNOWN: &str = "The cost could not be estimated.";
+    if !engine.billed_by_token() {
+        return Ok(None);
+    }
+    let (adapters, model) = adapters(engine, transport, check).await?;
     let guarded = GuardedAdapter::new(adapters.prose.as_ref(), check);
-    let result = generate_with(&guarded, input, prefs, &adapters.model).await;
-    adapters.finish().await;
-    result
+    let count = crate::spend::Count::default();
+    let counting = count.through(&guarded);
+    let request = capped(&counting, request(input, prefs, &model));
+    fotw_summarize::LlmAdapter::complete(&counting, &request)
+        .await
+        .map_err(|_| UNKNOWN.to_owned())?;
+    // A brief of 500 to 1200 words, as JSON.
+    count
+        .estimate((2_000, 0), true)
+        .map(Some)
+        .ok_or_else(|| UNKNOWN.to_owned())
+}
+
+/// `req` within what the adapter accepts.
+fn capped(adapter: &dyn fotw_summarize::LlmAdapter, mut req: LlmRequest) -> LlmRequest {
+    let caps = adapter.capabilities();
+    req.max_output_tokens = req.max_output_tokens.min(caps.max_output_tokens);
+    if let Some(document) = &mut req.document {
+        document.cache_ttl = caps.clamp_ttl(document.cache_ttl);
+    }
+    req
 }
 
 async fn generate_with(
@@ -484,12 +543,7 @@ async fn generate_with(
     model: &str,
 ) -> Result<SharingDocument, String> {
     tokio::time::timeout(DEADLINE, async {
-        let mut req = request(input, prefs, model);
-        let caps = adapter.capabilities();
-        req.max_output_tokens = req.max_output_tokens.min(caps.max_output_tokens);
-        if let Some(document) = &mut req.document {
-            document.cache_ttl = caps.clamp_ttl(document.cache_ttl);
-        }
+        let mut req = capped(adapter, request(input, prefs, model));
         let first = complete_document(adapter, &req).await?;
         match decode(&first, input) {
             Ok(doc) => Ok(doc),
@@ -543,15 +597,33 @@ pub async fn prepare_automatic(
     }
     let stamp = PolicyStamp::capture(db, engine, id).map_err(|_| FAILED.to_owned())?;
     let input = prepare(db, id)?;
-    let doc = {
+    // Made in the background, so on this Mac it gives way to a recording.
+    let gate = crate::summarize::RecordingGate::new(db.path().filter(|_| engine.is_local()));
+    let (doc, meter) = {
         let borrowed = Mutex::new(&mut *db);
         let check = || {
+            if gate.recording() {
+                return Err(fotw_summarize::SummarizeError::Transport(
+                    crate::summarize::SummarizeRunError::Deferred.to_string(),
+                ));
+            }
             let db = borrowed.lock().map_err(|_| changed())?;
             crate::invitees::check_egress(&db, input.sharing_names).map_err(|_| changed())?;
             stamp.check(&db)
         };
-        generate(engine, &input, &DocumentRequest::default(), &check).await?
+        let transport = Arc::new(crate::transport::AllowlistedTransport::new());
+        generate(
+            engine,
+            id,
+            &input,
+            &DocumentRequest::default(),
+            transport,
+            &check,
+        )
+        .await
     };
+    meter.record(db, id);
+    let doc = doc?;
     // Another window may have saved one while the engine ran.
     if db
         .sharing_document(id)
@@ -689,7 +761,7 @@ impl DocumentControl for Documents {
                             .map_err(|_| "Could not rename this meeting.".to_owned())?;
                         Ok((read(&mut db, &id_load)?, None))
                     }
-                    DocumentAction::Generate => {
+                    DocumentAction::Generate | DocumentAction::Estimate => {
                         if state.revision != prefs_load.revision {
                             return Err(STALE.to_owned());
                         }
@@ -713,18 +785,22 @@ impl DocumentControl for Documents {
             let Some((input, engine, stamp)) = work else {
                 return Ok(state);
             };
-            let doc = {
-                let check = || {
-                    let db = self.db.lock().map_err(|_| changed())?;
-                    crate::invitees::check_egress(&db, input.sharing_names)
-                        .map_err(|_| changed())?;
-                    stamp.check(&db)
-                };
-                generate(&engine, &input, &prefs, &check).await?
+            let check = || {
+                let db = self.db.lock().map_err(|_| changed())?;
+                crate::invitees::check_egress(&db, input.sharing_names).map_err(|_| changed())?;
+                stamp.check(&db)
             };
+            let transport = Arc::new(crate::transport::AllowlistedTransport::new());
+            if matches!(prefs.action, DocumentAction::Estimate) {
+                let estimate = estimate(&engine, &input, &prefs, transport, &check).await?;
+                return Ok(DocumentState { estimate, ..state });
+            }
+            let (doc, meter) = generate(&engine, &id, &input, &prefs, transport, &check).await;
             let db = self.db.clone();
             tokio::task::spawn_blocking(move || {
                 let mut db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                meter.record(&mut db, &id);
+                let doc = doc?;
                 save_checked(&mut db, &id, prefs.revision, &doc, Some(stamp.version()))
             })
             .await
@@ -736,9 +812,75 @@ impl DocumentControl for Documents {
 #[cfg(test)]
 mod tests {
 
+    fn paid() -> crate::engine::Engine {
+        crate::engine::Engine::Anthropic {
+            key: fotw_secrets::SecretString::new("test-key"),
+            settings_version: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_draft_is_priced_without_being_created_and_metered_when_it_is() {
+        use fotw_summarize::testing::MockTransport;
+        let allow = || Ok(());
+        let prefs = DocumentRequest::default();
+        let counter =
+            Arc::new(MockTransport::new().with_json(serde_json::json!({"input_tokens": 10_000})));
+        let price = estimate(&paid(), &input(), &prefs, Arc::clone(&counter), &allow)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            counter
+                .request(0)
+                .url
+                .ends_with("/v1/messages/count_tokens")
+        );
+        assert_eq!(counter.call_count(), 1);
+        // Opus 5: 10000 written to the cache at 1.25 x $5, 2000 out at $25.
+        assert_eq!(price.cost_micros, 62_500 + 50_000);
+        // Both answers at their 6000 limit, and the refused one sent back.
+        assert_eq!(price.max_cost_micros, Some(2 * (62_500 + 150_000) + 30_000));
+
+        // Both answers are refused, so there is no draft, and both were billed.
+        let bad = serde_json::json!({
+            "content": [{"type": "text", "text": "not a document"}], "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1_000, "output_tokens": 100},
+        });
+        let run = Arc::new(MockTransport::new().with_json(bad.clone()).with_json(bad));
+        let (draft, meter) = generate(&paid(), "id", &input(), &prefs, run, &allow).await;
+        assert!(draft.is_err());
+        assert_eq!(meter.micros(), Some(2 * 7_500));
+    }
+
     /// #372 follow-up: while enrichment is writing a meeting's summary and
     /// automatic draft, the document state says so, so the UI can wait for
     /// that draft instead of starting a second engine call.
+    /// A library from before the explicit choice still uses a stored key.
+    #[test]
+    fn a_draft_may_be_billed_under_a_legacy_library_and_not_on_a_subscription() {
+        let mut db =
+            fotw_store::Db::open_in_memory(&fotw_store::DbKey::from_bytes([21; 32])).unwrap();
+        let id = db
+            .meetings()
+            .create(fotw_store::NewMeeting::new("dev", "UTC"))
+            .unwrap();
+        for (settings, billed) in [
+            (r#"{"policy":"anthropic","acknowledged_egress":true}"#, true),
+            (r#"{"cli_enabled":false}"#, true),
+            (
+                r#"{"policy":"claude_cli","acknowledged_egress":true}"#,
+                false,
+            ),
+            (r#"{"policy":"local_only"}"#, false),
+            (r#"{"policy":"off"}"#, false),
+        ] {
+            db.put_setting(crate::engine::SETTINGS_KEY, settings)
+                .unwrap();
+            assert_eq!(read(&mut db, &id).unwrap().billed, billed, "{settings}");
+        }
+    }
+
     #[test]
     fn the_state_reports_an_automatic_draft_in_progress() {
         let mut db =

@@ -17,6 +17,8 @@ impl DocumentControl for Fake {
         self.0.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {
             Ok(DocumentState {
+                billed: false,
+                estimate: None,
                 document: None,
                 revision: 0,
                 automatic: true,

@@ -103,6 +103,59 @@ pub struct SummaryPackage {
     pub required_free_bytes: u64,
     /// Final verified package path.
     pub destination: std::path::PathBuf,
+    /// Whether the package is on this Mac. Installed is not loaded: a model is
+    /// loaded for a summary and released after it.
+    #[serde(default)]
+    pub installed: bool,
+    /// Whether this Mac could run it now.
+    #[serde(default)]
+    pub fit: Fit,
+    /// Memory it needs at least: the weights and room to work.
+    #[serde(default)]
+    pub required_memory_bytes: u64,
+    /// The most text it reads at once, in tokens, with its answer.
+    #[serde(default)]
+    pub context_tokens: usize,
+    /// The longest answer, in tokens.
+    #[serde(default)]
+    pub output_tokens: usize,
+}
+
+/// Whether a model fits this Mac. Worked out from its size, never from having
+/// run it here, so there is no "verified" to report.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fit {
+    /// Not known: this Mac's memory could not be read, or is short right now.
+    #[default]
+    Unknown,
+    /// The estimate is within what is free now.
+    Estimated,
+    /// It would fit this Mac, but not beside what is running now.
+    NotNow,
+    /// More than this Mac may give a model, whatever else is running.
+    TooLarge,
+    /// The memory fits and the free disk space does not.
+    NoDiskSpace,
+}
+
+/// What this Mac has for an on-device summary.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SummaryHost {
+    /// Installed memory.
+    pub physical_bytes: Option<u64>,
+    /// Memory free now, as macOS reports it.
+    pub available_bytes: Option<u64>,
+    /// What a model may use now, after the reserve for everything else.
+    pub budget_bytes: Option<u64>,
+    /// Free space where models are kept.
+    pub disk_bytes: Option<u64>,
+    /// macOS version.
+    pub macos_version: Option<String>,
+    /// Why no model can run now, when none can.
+    pub refusal: Option<String>,
+    /// The model that has passed the quality checks and suits this Mac best.
+    pub recommended: Option<String>,
 }
 
 /// Catalog plus the current or most recent job.
@@ -113,6 +166,9 @@ pub struct Status {
     /// Public local-summary package plans supported on this platform.
     #[serde(default)]
     pub summary_models: Vec<SummaryPackage>,
+    /// This Mac, for choosing among them. Absent where none can run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_host: Option<SummaryHost>,
     /// Current daemon-owned job, including terminal outcomes.
     pub job: Job,
 }

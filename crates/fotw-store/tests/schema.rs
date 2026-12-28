@@ -39,6 +39,7 @@ const EXPECTED_TABLES: &[&str] = &[
     "folders",
     "meeting_disclosures",
     "meeting_documents",
+    "meeting_model_spend",
     "meeting_participants",
     "meeting_releases",
     "meeting_shares",

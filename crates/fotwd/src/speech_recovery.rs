@@ -110,6 +110,336 @@ struct SavedCapture {
     started: u64,
     observed_elapsed: u64,
 }
+/// What the library knows about a meeting's capture.
+struct SavedIdentity {
+    session: String,
+    started: i64,
+    elapsed: i64,
+    clock_is_final: bool,
+    model_path: PathBuf,
+}
+impl SavedIdentity {
+    fn read(db: &mut Db, data_root: &Path, meeting: &str) -> Result<Self, RecoveryError> {
+        db.meetings()
+            .get(meeting)
+            .map_err(|_| RecoveryError::NotFound)?;
+        let mut query = db.conn().prepare("SELECT session_id,started_at_ms,elapsed_ms,clock_is_final FROM session_note_links WHERE meeting_id=?1 LIMIT 2").map_err(|_| RecoveryError::Invalid)?;
+        let rows = query
+            .query_map([meeting], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, bool>(3)?,
+                ))
+            })
+            .map_err(|_| RecoveryError::Invalid)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| RecoveryError::Invalid)?;
+        if rows.len() != 1 {
+            return Err(RecoveryError::NotFound);
+        }
+        let (session, started, elapsed, clock_is_final) = rows.into_iter().next().unwrap();
+        let model_path = crate::stt::SttSettings::read(db)
+            .ok()
+            .map(|s| s.model_path(data_root))
+            .unwrap_or_default();
+        Ok(Self {
+            session,
+            started,
+            elapsed,
+            clock_is_final,
+            model_path,
+        })
+    }
+
+    /// Read the capture itself. A sealed one answers with the state it was
+    /// sealed in, and has no sources to work on until it is unsealed.
+    fn inspect(
+        self,
+        data_root: &Path,
+        held_capture: Option<&fotw_pipeline::capture_clock::CaptureOwner>,
+    ) -> Result<SavedCapture, RecoveryError> {
+        let Self {
+            session,
+            started,
+            elapsed,
+            clock_is_final,
+            model_path,
+        } = self;
+        if started < 0
+            || elapsed < 0
+            || started.checked_add(elapsed).is_none()
+            || session.is_empty()
+            || session.len() > 128
+            || !session
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(RecoveryError::Invalid);
+        }
+        let sessions = crate::retention::sessions_dir(data_root);
+        let dir = sessions.join(&session);
+        for path in [&sessions, &dir] {
+            if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+                return Err(RecoveryError::NotFound);
+            }
+        }
+        if !regular(&dir.join("manifest.json")) {
+            return Err(RecoveryError::Invalid);
+        }
+        // The manifest only: the session's speech log is unbounded and says
+        // nothing about what is left to recover.
+        let manifest =
+            fotw_pipeline::wal::read_manifest(&dir).map_err(|_| RecoveryError::Invalid)?;
+        if manifest.id != session || manifest.started_at_ms != started as u64 {
+            return Err(RecoveryError::Invalid);
+        }
+        if fotw_pipeline::seal::is_sealed(&dir) {
+            let status = fotw_pipeline::seal::note(&dir)
+                .ok()
+                .and_then(|note| serde_json::from_slice(&note).ok())
+                .ok_or(RecoveryError::Invalid)?;
+            return Ok(SavedCapture {
+                dir,
+                session,
+                model_path,
+                sources: Vec::new(),
+                status,
+                capture_owner: None,
+                prefix_only: false,
+                started: started as u64,
+                observed_elapsed: elapsed as u64,
+            });
+        }
+        // An unfinished WAL must prove the original Stop. Saved finalized clocks
+        // remain authoritative, with modern capture ownership retained through
+        // native cleanup too. Legacy indexed captures still use source leases.
+        let capture_owner = if !clock_is_final {
+            if let Some(owner) = held_capture {
+                crate::interrupted_capture::verify_retained(&dir, owner, started as u64)
+                    .map_err(|_| RecoveryError::Invalid)?;
+                None
+            } else {
+                Some(
+                    crate::interrupted_capture::own_retained(&dir, started as u64).map_err(
+                        |e| {
+                            if e.kind() == std::io::ErrorKind::WouldBlock {
+                                RecoveryError::Busy
+                            } else {
+                                RecoveryError::Invalid
+                            }
+                        },
+                    )?,
+                )
+            }
+        } else if manifest.ended_at_ms.is_some() {
+            if held_capture.is_some() {
+                None
+            } else {
+                match std::fs::symlink_metadata(dir.join("capture-owner.lock")) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Ok(m) if m.file_type().is_file() => Some(
+                        fotw_pipeline::capture_clock::CaptureOwner::recover(&dir).map_err(|e| {
+                            if e.kind() == std::io::ErrorKind::WouldBlock {
+                                RecoveryError::Busy
+                            } else {
+                                RecoveryError::Invalid
+                            }
+                        })?,
+                    ),
+                    _ => return Err(RecoveryError::Invalid),
+                }
+            }
+        } else if let Some(owner) = held_capture {
+            crate::interrupted_capture::verify_stopped(
+                &dir,
+                owner,
+                started as u64,
+                (started + elapsed) as u64,
+            )
+            .map_err(|_| RecoveryError::Invalid)?;
+            None
+        } else {
+            Some(
+                crate::interrupted_capture::own_stopped(
+                    &dir,
+                    started as u64,
+                    (started + elapsed) as u64,
+                )
+                .map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::WouldBlock {
+                        RecoveryError::Busy
+                    } else {
+                        RecoveryError::Invalid
+                    }
+                })?,
+            )
+        };
+        let mut sources = Vec::new();
+        let mut status = initial(if clock_is_final {
+            RecoveryPhase::Complete
+        } else {
+            RecoveryPhase::Retained
+        });
+        if !clock_is_final {
+            status.can_retry = false;
+            status.message=Some("Recording interrupted. The final recording time is unknown. Your audio, notes and any saved transcript are retained.".into());
+        }
+        for (source, replay, name) in [
+            (Source::System, ReplaySource::System, "system"),
+            (Source::Mic, ReplaySource::Mic, "mic"),
+        ] {
+            let journal = dir.join(format!("{name}.stt-coverage.jsonl"));
+            if !journal.try_exists().map_err(|_| RecoveryError::Invalid)? {
+                continue;
+            }
+            if !regular(&journal) || !regular(&dir.join(format!("{name}.stt16"))) {
+                return Err(RecoveryError::Invalid);
+            }
+            let snapshot = CoverageJournal::snapshot(&dir, &session, source)
+                .map_err(|_| RecoveryError::Invalid)?;
+            let plan = snapshot.fallback;
+            let reader =
+                ReplayReader::open(&dir, &session, replay).map_err(|_| RecoveryError::Invalid)?;
+            reader.sealed_end().map_err(|_| RecoveryError::Invalid)?;
+            let end = if clock_is_final {
+                reader.saved_end()
+            } else {
+                reader.complete_prefix_end()
+            }
+            .map_err(|_| RecoveryError::Invalid)?;
+            let through = snapshot
+                .commits
+                .last()
+                .map_or(reader.first_sample(), |c| c.through_sample);
+            if through > end {
+                return Err(RecoveryError::Invalid);
+            }
+            let complete =
+                reader.is_complete().map_err(|_| RecoveryError::Invalid)? && through == end;
+            if clock_is_final && through < end && plan.is_none() {
+                return Err(RecoveryError::Invalid);
+            }
+            let engine = plan
+                .as_ref()
+                .map(|plan| &plan.engine)
+                .or_else(|| snapshot.epochs.last().map(|epoch| &epoch.engine))
+                .ok_or(RecoveryError::Invalid)?;
+            if clock_is_final
+                && (!complete || !reader.is_projected().map_err(|_| RecoveryError::Invalid)?)
+            {
+                status.phase = RecoveryPhase::Incomplete;
+                status.can_retry = true;
+            } else if !clock_is_final
+                && ((through < end && plan.is_some())
+                    || !reader
+                        .is_prefix_projected(through, snapshot.valid_bytes)
+                        .map_err(|_| RecoveryError::Invalid)?)
+            {
+                status.can_retry = true;
+            }
+            status.sources.push(RecoverySource {
+                source: name.into(),
+                model: engine.model.clone(),
+                revision: engine.revision.clone(),
+                pending_audio_ms: (end - through) / 16,
+            });
+            sources.push(SavedSource {
+                source,
+                plan,
+                pending: through < end,
+                complete,
+                end,
+            });
+        }
+        if sources.is_empty() && clock_is_final {
+            return Err(RecoveryError::NotFound);
+        }
+        if !clock_is_final
+            && status.can_retry
+            && let Some(message) = status.message.as_mut()
+        {
+            message.push_str(
+                " Available saved speech can be recovered locally; other audio remains pending.",
+            );
+        }
+        if !clock_is_final
+            && !status.can_retry
+            && !sources.is_empty()
+            && sources.iter().all(|s| !s.pending)
+        {
+            status.phase = RecoveryPhase::Partial;
+            status.message=Some("Available saved speech is accounted for. The final recording time is unknown and additional original audio is retained.".into());
+        }
+        Ok(SavedCapture {
+            dir,
+            session,
+            model_path,
+            sources,
+            status,
+            capture_owner,
+            prefix_only: !clock_is_final,
+            started: started as u64,
+            observed_elapsed: elapsed as u64,
+        })
+    }
+}
+
+/// Encrypt what stays of an archived capture until its speech is recovered.
+///
+/// Quiet about a capture there is nothing to seal in: one that is complete and
+/// about to go, one still in use, or one recorded before sealing existed. Waits
+/// for a later pass while something records, which needs the disk more.
+///
+/// # Errors
+///
+/// The capture could not be read or encrypted. It is then still whole.
+pub fn seal_waiting(db: &mut Db, data_root: &Path, meeting: &str) -> Result<bool, String> {
+    let Ok(saved) = SavedIdentity::read(db, data_root, meeting) else {
+        return Ok(false);
+    };
+    seal_capture(saved, db.media_key(), data_root)
+}
+
+/// [`seal_waiting`] without the library, which can take as long as it takes.
+fn seal_capture(
+    saved: SavedIdentity,
+    key: &fotw_media::MediaKey,
+    data_root: &Path,
+) -> Result<bool, String> {
+    let sessions = crate::retention::sessions_dir(data_root);
+    let now = u64::try_from(fotw_store::now_ms()).unwrap_or(0);
+    if crate::retention::recording_in_flight(&sessions, now) {
+        return Ok(false);
+    }
+    let Ok(capture) = saved.inspect(data_root, None) else {
+        return Ok(false);
+    };
+    if capture.status.phase != RecoveryPhase::Incomplete {
+        return Ok(false);
+    }
+    let note = serde_json::to_vec(&capture.status).map_err(|e| e.to_string())?;
+    let dir = capture.dir.clone();
+    // Sealing takes the capture's ownership itself.
+    drop(capture);
+    if !fotw_pipeline::seal::is_sealed(&dir) {
+        check_room(&dir)?;
+    }
+    fotw_pipeline::seal::seal(key, &dir, &note).map_err(|e| e.to_string())
+}
+
+/// Refuse to write a second copy of a session onto a nearly full disk: the next
+/// recording needs that space.
+fn check_room(dir: &Path) -> Result<(), String> {
+    const RESERVE: u64 = 2 << 30;
+    let needed = crate::retention::directory_bytes(dir);
+    if crate::model_setup::free_space(dir)? < needed.saturating_add(RESERVE) {
+        return Err("not enough free disk space".into());
+    }
+    Ok(())
+}
+
 fn initial(phase: RecoveryPhase) -> RecoveryStatus {
     RecoveryStatus {
         phase,
@@ -306,6 +636,10 @@ impl SavedSpeechRecovery {
                         .map(|meeting| (deleted, meeting.is_some()))
                 })
             };
+            // Archived and saved already; it waits for its speech.
+            if fotw_pipeline::seal::is_sealed(&dir) && matches!(lookup, Ok((_, true))) {
+                continue;
+            }
             let Ok((deleted, indexed)) = lookup else {
                 needs_reconciliation = true;
                 continue;
@@ -317,6 +651,12 @@ impl SavedSpeechRecovery {
                 if crate::interrupted_capture::reconstruct_saved(&entry.path(), stop).is_err() {
                     needs_reconciliation = true;
                 }
+                continue;
+            }
+            // A library restored from before this meeting was saved.
+            let key = self.db().media_key().clone();
+            if fotw_pipeline::seal::unseal(&key, &dir).is_err() {
+                needs_reconciliation = true;
                 continue;
             }
             match crate::interrupted_capture::prepare(&entry.path(), stop) {
@@ -468,233 +808,8 @@ impl SavedSpeechRecovery {
         held_capture: Option<&fotw_pipeline::capture_clock::CaptureOwner>,
     ) -> Result<SavedCapture, RecoveryError> {
         // Release SQL ownership before any filesystem or native work.
-        let (session, started, elapsed, clock_is_final, model_path) = {
-            let mut db = self.db();
-            db.meetings()
-                .get(meeting)
-                .map_err(|_| RecoveryError::NotFound)?;
-            let mut query = db.conn().prepare("SELECT session_id,started_at_ms,elapsed_ms,clock_is_final FROM session_note_links WHERE meeting_id=?1 LIMIT 2").map_err(|_| RecoveryError::Invalid)?;
-            let rows = query
-                .query_map([meeting], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, i64>(2)?,
-                        r.get::<_, bool>(3)?,
-                    ))
-                })
-                .map_err(|_| RecoveryError::Invalid)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| RecoveryError::Invalid)?;
-            if rows.len() != 1 {
-                return Err(RecoveryError::NotFound);
-            }
-            let (session, start, elapsed, clock_is_final) = rows.into_iter().next().unwrap();
-            let candidate = crate::stt::SttSettings::read(&db)
-                .ok()
-                .map(|s| s.model_path(&self.data_root))
-                .unwrap_or_default();
-            (session, start, elapsed, clock_is_final, candidate)
-        };
-        if started < 0
-            || elapsed < 0
-            || started.checked_add(elapsed).is_none()
-            || session.is_empty()
-            || session.len() > 128
-            || !session
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
-            return Err(RecoveryError::Invalid);
-        }
-        let sessions = crate::retention::sessions_dir(&self.data_root);
-        let dir = sessions.join(&session);
-        for path in [&sessions, &dir] {
-            if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
-                return Err(RecoveryError::NotFound);
-            }
-        }
-        if !regular(&dir.join("manifest.json")) {
-            return Err(RecoveryError::Invalid);
-        }
-        // The manifest only: the session's speech log is unbounded and says
-        // nothing about what is left to recover.
-        let manifest =
-            fotw_pipeline::wal::read_manifest(&dir).map_err(|_| RecoveryError::Invalid)?;
-        if manifest.id != session || manifest.started_at_ms != started as u64 {
-            return Err(RecoveryError::Invalid);
-        }
-        // An unfinished WAL must prove the original Stop. Saved finalized clocks
-        // remain authoritative, with modern capture ownership retained through
-        // native cleanup too. Legacy indexed captures still use source leases.
-        let capture_owner = if !clock_is_final {
-            if let Some(owner) = held_capture {
-                crate::interrupted_capture::verify_retained(&dir, owner, started as u64)
-                    .map_err(|_| RecoveryError::Invalid)?;
-                None
-            } else {
-                Some(
-                    crate::interrupted_capture::own_retained(&dir, started as u64).map_err(
-                        |e| {
-                            if e.kind() == std::io::ErrorKind::WouldBlock {
-                                RecoveryError::Busy
-                            } else {
-                                RecoveryError::Invalid
-                            }
-                        },
-                    )?,
-                )
-            }
-        } else if manifest.ended_at_ms.is_some() {
-            if held_capture.is_some() {
-                None
-            } else {
-                match std::fs::symlink_metadata(dir.join("capture-owner.lock")) {
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                    Ok(m) if m.file_type().is_file() => Some(
-                        fotw_pipeline::capture_clock::CaptureOwner::recover(&dir).map_err(|e| {
-                            if e.kind() == std::io::ErrorKind::WouldBlock {
-                                RecoveryError::Busy
-                            } else {
-                                RecoveryError::Invalid
-                            }
-                        })?,
-                    ),
-                    _ => return Err(RecoveryError::Invalid),
-                }
-            }
-        } else if let Some(owner) = held_capture {
-            crate::interrupted_capture::verify_stopped(
-                &dir,
-                owner,
-                started as u64,
-                (started + elapsed) as u64,
-            )
-            .map_err(|_| RecoveryError::Invalid)?;
-            None
-        } else {
-            Some(
-                crate::interrupted_capture::own_stopped(
-                    &dir,
-                    started as u64,
-                    (started + elapsed) as u64,
-                )
-                .map_err(|e| {
-                    if e.kind() == std::io::ErrorKind::WouldBlock {
-                        RecoveryError::Busy
-                    } else {
-                        RecoveryError::Invalid
-                    }
-                })?,
-            )
-        };
-        let mut sources = Vec::new();
-        let mut status = initial(if clock_is_final {
-            RecoveryPhase::Complete
-        } else {
-            RecoveryPhase::Retained
-        });
-        if !clock_is_final {
-            status.can_retry = false;
-            status.message=Some("Recording interrupted. The final recording time is unknown. Your audio, notes and any saved transcript are retained.".into());
-        }
-        for (source, replay, name) in [
-            (Source::System, ReplaySource::System, "system"),
-            (Source::Mic, ReplaySource::Mic, "mic"),
-        ] {
-            let journal = dir.join(format!("{name}.stt-coverage.jsonl"));
-            if !journal.try_exists().map_err(|_| RecoveryError::Invalid)? {
-                continue;
-            }
-            if !regular(&journal) || !regular(&dir.join(format!("{name}.stt16"))) {
-                return Err(RecoveryError::Invalid);
-            }
-            let snapshot = CoverageJournal::snapshot(&dir, &session, source)
-                .map_err(|_| RecoveryError::Invalid)?;
-            let plan = snapshot.fallback;
-            let reader =
-                ReplayReader::open(&dir, &session, replay).map_err(|_| RecoveryError::Invalid)?;
-            reader.sealed_end().map_err(|_| RecoveryError::Invalid)?;
-            let end = if clock_is_final {
-                reader.saved_end()
-            } else {
-                reader.complete_prefix_end()
-            }
-            .map_err(|_| RecoveryError::Invalid)?;
-            let through = snapshot
-                .commits
-                .last()
-                .map_or(reader.first_sample(), |c| c.through_sample);
-            if through > end {
-                return Err(RecoveryError::Invalid);
-            }
-            let complete =
-                reader.is_complete().map_err(|_| RecoveryError::Invalid)? && through == end;
-            if clock_is_final && through < end && plan.is_none() {
-                return Err(RecoveryError::Invalid);
-            }
-            let engine = plan
-                .as_ref()
-                .map(|plan| &plan.engine)
-                .or_else(|| snapshot.epochs.last().map(|epoch| &epoch.engine))
-                .ok_or(RecoveryError::Invalid)?;
-            if clock_is_final
-                && (!complete || !reader.is_projected().map_err(|_| RecoveryError::Invalid)?)
-            {
-                status.phase = RecoveryPhase::Incomplete;
-                status.can_retry = true;
-            } else if !clock_is_final
-                && ((through < end && plan.is_some())
-                    || !reader
-                        .is_prefix_projected(through, snapshot.valid_bytes)
-                        .map_err(|_| RecoveryError::Invalid)?)
-            {
-                status.can_retry = true;
-            }
-            status.sources.push(RecoverySource {
-                source: name.into(),
-                model: engine.model.clone(),
-                revision: engine.revision.clone(),
-                pending_audio_ms: (end - through) / 16,
-            });
-            sources.push(SavedSource {
-                source,
-                plan,
-                pending: through < end,
-                complete,
-                end,
-            });
-        }
-        if sources.is_empty() && clock_is_final {
-            return Err(RecoveryError::NotFound);
-        }
-        if !clock_is_final
-            && status.can_retry
-            && let Some(message) = status.message.as_mut()
-        {
-            message.push_str(
-                " Available saved speech can be recovered locally; other audio remains pending.",
-            );
-        }
-        if !clock_is_final
-            && !status.can_retry
-            && !sources.is_empty()
-            && sources.iter().all(|s| !s.pending)
-        {
-            status.phase = RecoveryPhase::Partial;
-            status.message=Some("Available saved speech is accounted for. The final recording time is unknown and additional original audio is retained.".into());
-        }
-        Ok(SavedCapture {
-            dir,
-            session,
-            model_path,
-            sources,
-            status,
-            capture_owner,
-            prefix_only: !clock_is_final,
-            started: started as u64,
-            observed_elapsed: elapsed as u64,
-        })
+        let saved = SavedIdentity::read(&mut self.db(), &self.data_root, meeting)?;
+        saved.inspect(&self.data_root, held_capture)
     }
     fn start_job(&self, meeting: &str, automatic: bool) -> Result<RecoveryStatus, RecoveryError> {
         if meeting.is_empty() || meeting.len() > 128 {
@@ -742,6 +857,23 @@ impl SavedSpeechRecovery {
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut capture = owned.load(&id)?;
+                    if fotw_pipeline::seal::is_sealed(&capture.dir) {
+                        check_room(&capture.dir).map_err(|_| {
+                            if let Some(job) = owned.state().job.as_mut() {
+                                job.status.message = Some("Not enough free disk space to decrypt this recording. Free some space, then retry; audio retained.".into());
+                            }
+                            RecoveryError::Invalid
+                        })?;
+                        let key = owned.db().media_key().clone();
+                        fotw_pipeline::seal::unseal(&key, &capture.dir).map_err(|e| {
+                            if e.kind() == std::io::ErrorKind::WouldBlock {
+                                RecoveryError::Busy
+                            } else {
+                                RecoveryError::Invalid
+                            }
+                        })?;
+                        capture = owned.load(&id)?;
+                    }
                     if capture.status.phase == RecoveryPhase::Retained && !capture.status.can_retry
                     {
                         return Err(RecoveryError::Invalid);
@@ -762,6 +894,19 @@ impl SavedSpeechRecovery {
                     result
                 }))
                 .unwrap_or(Err(RecoveryError::Invalid));
+                // Still waiting, so not left in the clear until the next try.
+                let saved = {
+                    let mut db = owned.db();
+                    SavedIdentity::read(&mut db, &owned.data_root, &id)
+                        .map(|saved| (saved, db.media_key().clone()))
+                };
+                if let Ok((saved, key)) = saved
+                    && let Err(error) = seal_capture(saved, &key, &owned.data_root)
+                {
+                    crate::journal::record(&format!(
+                        "speech recovery: could not encrypt a waiting session: {error}"
+                    ));
+                }
                 owned.ended(result);
             });
         if worker.is_err() {

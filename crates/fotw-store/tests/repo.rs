@@ -907,10 +907,20 @@ fn a_correction_keeps_line_citations_while_the_lines_stay_put() {
         LineSource {
             line: 1,
             segments: vec!["seg-a".into(), "seg-b".into()],
+            claim: true,
+            user_words: 1,
+        },
+        LineSource {
+            line: 0,
+            segments: vec![],
+            claim: false,
+            user_words: 1,
         },
         LineSource {
             line: 2,
             segments: vec![],
+            claim: true,
+            user_words: 0,
         },
     ];
     let mut summary = NewSummary::new(
@@ -927,10 +937,41 @@ fn a_correction_keeps_line_citations_while_the_lines_stay_put() {
         .unwrap();
     let current = db.meetings().current_summary(&id).unwrap().unwrap();
     assert!(current.body_md.contains("John"));
-    assert_eq!(current.sources, Some(sources));
+    assert_eq!(current.sources, Some(sources.clone()));
+    // Another number of words, so the count of the user's own no longer fits.
+    db.meetings()
+        .correct_current_summary(&id, |body| body.replace("John", "John Paul"))
+        .unwrap();
+    let current = db.meetings().current_summary(&id).unwrap().unwrap().sources;
+    let words: Vec<_> = current.unwrap().iter().map(|s| s.user_words).collect();
+    assert_eq!(words, [0, 1, 0]);
     db.meetings()
         .correct_current_summary(&id, |body| body.replace("John", "John\nSmith"))
         .unwrap();
     let current = db.meetings().current_summary(&id).unwrap().unwrap();
     assert_eq!(current.sources, None, "wrong lines are worse than none");
+}
+
+#[test]
+fn spending_outside_a_summary_counts_for_the_meeting_and_the_month() {
+    let mut db = db();
+    let id = db.meetings().create(NewMeeting::new("dev", "UTC")).unwrap();
+    assert_eq!(db.meetings().cost_micros(&id).unwrap(), None);
+
+    // A title, then a document. Neither has a row of its own.
+    db.record_model_spend(&id, 1_500).unwrap();
+    db.record_model_spend(&id, 2_000).unwrap();
+    assert_eq!(db.meetings().cost_micros(&id).unwrap(), Some(3_500));
+
+    let mut summary = NewSummary::new("dev", "anthropic", "m", "p", "text");
+    summary.cost_micros = Some(10_000);
+    db.meetings().insert_summary(&id, summary).unwrap();
+    assert_eq!(db.meetings().cost_micros(&id).unwrap(), Some(13_500));
+    assert_eq!(db.model_spend_this_month().unwrap(), 13_500);
+
+    // Money spent on a meeting deleted while the call ran was still spent.
+    db.delete_meeting(&id).unwrap();
+    db.record_model_spend(&id, 500).unwrap();
+    assert_eq!(db.meetings().cost_micros(&id).unwrap(), None);
+    assert_eq!(db.model_spend_this_month().unwrap(), 14_000);
 }

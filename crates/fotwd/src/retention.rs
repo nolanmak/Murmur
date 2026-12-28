@@ -374,7 +374,19 @@ pub fn promote_session(
     }
     check_capture_alias(db, session_dir, meeting_id)?;
     promote::claim(session_dir, meeting_id, started_at_ms).map_err(|e| e.to_string())?;
-    publish_claimed(db, data_root, session_dir, meeting_id)
+    let promoted = publish_claimed(db, data_root, session_dir, meeting_id)?;
+    seal_waiting(db, data_root, meeting_id);
+    Ok(promoted)
+}
+
+/// The meeting is archived either way, so this only says when it fails. The
+/// hourly pass tries again.
+fn seal_waiting(db: &mut Db, data_root: &Path, meeting_id: &str) {
+    if let Err(error) = crate::speech_recovery::seal_waiting(db, data_root, meeting_id) {
+        crate::journal::record(&format!(
+            "archive  : could not encrypt the session files kept for {meeting_id}: {error}"
+        ));
+    }
 }
 
 fn meeting_exists(db: &mut Db, meeting_id: &str) -> Result<bool, String> {
@@ -471,6 +483,7 @@ pub fn resume_promotions(db: &mut Db, data_root: &Path) -> Vec<Result<Promotion,
                 return Err("capture has no saved meeting; source retained for recovery".into());
             }
             let promoted = publish_claimed(db, data_root, &directory, &claim.meeting_id)?;
+            seal_waiting(db, data_root, &claim.meeting_id);
             Ok(Some(promoted))
         })();
         match result {
@@ -702,6 +715,7 @@ pub enum Tick {
 pub struct Schedule {
     interval_ms: u64,
     last_run_ms: Option<u64>,
+    recorded: bool,
 }
 
 impl Schedule {
@@ -717,7 +731,23 @@ impl Schedule {
         Self {
             interval_ms: interval.as_millis() as u64,
             last_run_ms: None,
+            recorded: false,
         }
+    }
+
+    /// [`Self::poll`], but a recording that ends brings the next run forward
+    /// when `waiting` says something was put off for it.
+    pub fn poll_resuming(
+        &mut self,
+        now_ms: u64,
+        recording: bool,
+        waiting: impl FnOnce() -> bool,
+    ) -> Tick {
+        if !recording && std::mem::take(&mut self.recorded) && waiting() {
+            self.last_run_ms = None;
+        }
+        self.recorded |= recording;
+        self.poll(now_ms, recording)
     }
 
     /// Decide, and record the decision.
@@ -780,6 +810,21 @@ pub fn recording_in_flight(sessions_root: &Path, now_ms: u64) -> bool {
         }
     }
     false
+}
+
+/// The size of everything under `dir`.
+pub(crate) fn directory_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| match entry.metadata() {
+            Ok(meta) if meta.is_dir() => directory_bytes(&entry.path()),
+            Ok(meta) => meta.len(),
+            Err(_) => 0,
+        })
+        .sum()
 }
 
 fn newest_write_ms(dir: &Path) -> Option<u64> {

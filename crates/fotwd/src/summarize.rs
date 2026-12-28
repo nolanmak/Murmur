@@ -80,6 +80,14 @@ impl<'a> SelectedTemplate<'a> {
         }))
     }
 
+    /// The same selection for a second use.
+    fn again(&self) -> Self {
+        Self {
+            template: self.template,
+            title_inputs: self.title_inputs.clone(),
+        }
+    }
+
     /// The parsed template selected for this run.
     #[must_use]
     pub fn template(&self) -> &'a Template {
@@ -121,6 +129,13 @@ pub enum SummarizeRunError {
     /// to it. What it had finished is kept, and the hourly pass resumes it.
     #[error("paused while a recording is in progress; it continues afterwards")]
     Deferred,
+    /// An on-device summary reached its configuration's time limit. `resumes`
+    /// is whether it finished any part, which a later run then starts from.
+    #[error("the on-device summary reached its time limit{}", if *resumes { "; it continues from the parts it finished" } else { " before it finished any part. Try a smaller model" })]
+    OutOfTime {
+        /// Whether running it again gets further.
+        resumes: bool,
+    },
     /// The store failed.
     #[error("store: {0}")]
     Store(#[from] fotw_store::StoreError),
@@ -162,15 +177,7 @@ pub async fn summarize_meeting<'a>(
     meeting_id: &str,
     template: impl Into<SelectedTemplate<'a>>,
 ) -> Result<SummarizeOutcome, SummarizeRunError> {
-    let engine = crate::engine::resolve_engine(store, db).ok_or_else(|| {
-        if crate::engine::SummarizeSettings::read(db).policy
-            == Some(fotw_web::SummaryPolicy::LocalOnly)
-        {
-            SummarizeRunError::LocalSetupRequired
-        } else {
-            SummarizeRunError::NoKey
-        }
-    })?;
+    let engine = summary_engine(db, store)?;
     // Human-started, so it may supersede a summary steered in an agent
     // session (#372 D11). Enrichment goes through [`summarize_meeting_on`],
     // which yields to one instead.
@@ -186,6 +193,21 @@ pub async fn summarize_meeting<'a>(
     .await
 }
 
+fn summary_engine(
+    db: &Db,
+    store: &dyn KeyStore,
+) -> Result<crate::engine::Engine, SummarizeRunError> {
+    crate::engine::resolve_engine(store, db).ok_or_else(|| {
+        if crate::engine::SummarizeSettings::read(db).policy
+            == Some(fotw_web::SummaryPolicy::LocalOnly)
+        {
+            SummarizeRunError::LocalSetupRequired
+        } else {
+            SummarizeRunError::NoKey
+        }
+    })
+}
+
 /// Whether something is recording into this library's folder now.
 pub(crate) fn recording_now(db: &Db) -> bool {
     RecordingGate::new(db.path()).recording()
@@ -196,7 +218,7 @@ pub(crate) fn recording_now(db: &Db) -> bool {
 /// Looks at the sessions on disk, as the hourly pass does, so a recording from
 /// the command line counts too. At most once a second: the caller asks ten
 /// times that often, and each look reads the sessions folder.
-struct RecordingGate {
+pub(crate) struct RecordingGate {
     sessions: Option<std::path::PathBuf>,
     looked: Mutex<Option<std::time::Instant>>,
     stopped: std::sync::atomic::AtomicBool,
@@ -204,7 +226,7 @@ struct RecordingGate {
 
 impl RecordingGate {
     /// A gate over the library at `database`; one that never closes for `None`.
-    fn new(database: Option<&std::path::Path>) -> Self {
+    pub(crate) fn new(database: Option<&std::path::Path>) -> Self {
         Self {
             sessions: database
                 .and_then(std::path::Path::parent)
@@ -215,7 +237,7 @@ impl RecordingGate {
     }
 
     /// Once true, always true: this run is over.
-    fn recording(&self) -> bool {
+    pub(crate) fn recording(&self) -> bool {
         use std::sync::atomic::Ordering;
         let Some(sessions) = &self.sessions else {
             return false;
@@ -251,6 +273,9 @@ enum Origin {
     Explicit,
 }
 
+/// What a run will cost, or why that could not be counted.
+pub type Estimate = Result<fotw_web::documents::CostEstimate, SummarizeRunError>;
+
 /// What `fotwd summarize <id>` did, beyond the summary itself.
 #[derive(Debug)]
 pub struct ManualSummary {
@@ -279,9 +304,33 @@ pub async fn summarize_meeting_manually<'a>(
     store: &dyn KeyStore,
     meeting_id: &str,
     template: impl Into<SelectedTemplate<'a>>,
+    on_estimate: impl FnOnce(&Estimate),
 ) -> Result<ManualSummary, SummarizeRunError> {
     let pass = db.meetings().begin_enrich_pass(meeting_id);
-    let outcome = summarize_meeting(db, store, meeting_id, template).await?;
+    let template = template.into();
+    let engine = summary_engine(db, store)?;
+    let transport = Arc::new(AllowlistedTransport::new());
+    if let Some(estimate) = estimate_summary(
+        db,
+        &engine,
+        meeting_id,
+        template.again(),
+        Arc::clone(&transport),
+    )
+    .await
+    .transpose()
+    {
+        on_estimate(&estimate);
+    }
+    let outcome = summarize_meeting_inner(
+        db,
+        &engine,
+        meeting_id,
+        template,
+        transport,
+        Origin::Explicit,
+    )
+    .await?;
     let status_problem = match pass {
         Err(e) => Some(format!(
             "the summary was stored, but its status was not: {e}"
@@ -361,28 +410,32 @@ where
     .await
 }
 
-async fn summarize_meeting_inner<'a, T>(
-    db: &mut Db,
-    engine: &crate::engine::Engine,
-    meeting_id: &str,
-    template: impl Into<SelectedTemplate<'a>>,
-    transport: Arc<T>,
-    origin: Origin,
-) -> Result<SummarizeOutcome, SummarizeRunError>
-where
-    T: fotw_summarize::transport::HttpTransport + 'static,
-{
-    let SelectedTemplate {
-        template,
-        title_inputs,
-    } = template.into();
-    let stamp = PolicyStamp::capture(db, engine, meeting_id)?;
-    if title_inputs
-        .as_ref()
-        .is_some_and(|inputs| inputs != stamp.version())
-    {
-        return Err(changed().into());
+/// What a summary is written from, with the user's corrections applied.
+struct RunInputs {
+    transcript_id: String,
+    document: TranscriptDocument,
+    notes: String,
+    anchors: Vec<fotw_summarize::note_context::Anchor>,
+    duration_ms: u64,
+    invitees: Vec<String>,
+    invitee_warning: Option<String>,
+    epochs: Vec<fotw_summarize::speech_context::Epoch>,
+}
+
+impl RunInputs {
+    fn config(&self, template: &Template) -> PipelineConfig {
+        PipelineConfig {
+            speech_context: Some(fotw_summarize::speech_context::SpeechContext::new(
+                self.epochs.clone(),
+            )),
+            template_body: template.prompt_body(),
+            invitees: self.invitees.clone(),
+            ..PipelineConfig::default()
+        }
     }
+}
+
+fn run_inputs(db: &mut Db, meeting_id: &str) -> Result<RunInputs, SummarizeRunError> {
     let Some(transcript_id) = crate::persist::primary_transcript_id(db, meeting_id) else {
         return Err(SummarizeRunError::NoTranscript(meeting_id.to_owned()));
     };
@@ -431,28 +484,6 @@ where
         .and_then(|d| u64::try_from(d).ok())
         .unwrap_or_else(|| segments.iter().map(|s| s.end_ms).max().unwrap_or(0));
 
-    let document = TranscriptDocument::from_segments(&segments);
-    // Two adapters. On the API they are two models — extraction is a
-    // low-difficulty task, so it runs on the cheap tier while the prose call
-    // gets the better model (spec 8.4's split). On the CLI both use the
-    // subscription's own configured default: the plan's model choice belongs
-    // to the user, and hardcoding a tier here would fight their settings.
-    let prose_model = Preset::Balanced.prose_model().unwrap_or("claude-opus-5");
-    let extraction_model = Preset::Cheap.prose_model().unwrap_or("claude-haiku-4-5");
-    let built = engine_adapters(
-        engine,
-        &transport,
-        prose_model,
-        extraction_model,
-        CLI_DEADLINE,
-    )
-    .await?;
-    let (provider_name, recorded_model) = (built.provider, built.model.clone());
-
-    // The template arrives as a parsed file (SUM-08), and what crosses this
-    // seam is still just its rendered body -- untrusted text that
-    // `prompt::assemble` quarantines. Parsing it earlier bought a located
-    // error message, not trust.
     let history = db.speech_provenance(meeting_id)?;
     let epochs = history
         .into_iter()
@@ -487,12 +518,180 @@ where
             })
         })
         .collect::<Result<Vec<_>, fotw_store::StoreError>>()?;
+    Ok(RunInputs {
+        transcript_id,
+        document: TranscriptDocument::from_segments(&segments),
+        notes: notes.body_md,
+        anchors,
+        duration_ms,
+        invitees,
+        invitee_warning,
+        epochs,
+    })
+}
+
+/// The template of a run, refused if the title it was matched on has changed.
+fn admitted<'a>(
+    template: impl Into<SelectedTemplate<'a>>,
+    stamp: &PolicyStamp,
+) -> Result<&'a Template, SummarizeRunError> {
+    let SelectedTemplate {
+        template,
+        title_inputs,
+    } = template.into();
+    if title_inputs
+        .as_ref()
+        .is_some_and(|inputs| inputs != stamp.version())
+    {
+        return Err(changed().into());
+    }
+    Ok(template)
+}
+
+/// The prose and extraction models. Extraction is a low-difficulty task, so it
+/// runs on the cheap tier while the prose call gets the better model (spec
+/// 8.4's split).
+fn api_models() -> (&'static str, &'static str) {
+    (
+        Preset::Balanced.prose_model().unwrap_or("claude-opus-5"),
+        Preset::Cheap.prose_model().unwrap_or("claude-haiku-4-5"),
+    )
+}
+
+/// Price the run that [`summarize_meeting_with`] would make, without making
+/// it. The provider counts the exact requests; `None` when the engine is not
+/// billed by the token.
+///
+/// # Errors
+///
+/// As [`summarize_meeting_on`], and whatever the counting endpoint answered.
+pub async fn estimate_summary<'a, T>(
+    db: &mut Db,
+    engine: &crate::engine::Engine,
+    meeting_id: &str,
+    template: impl Into<SelectedTemplate<'a>>,
+    transport: Arc<T>,
+) -> Result<Option<fotw_web::documents::CostEstimate>, SummarizeRunError>
+where
+    T: fotw_summarize::transport::HttpTransport + 'static,
+{
+    let stamp = PolicyStamp::capture(db, engine, meeting_id)?;
+    let template = admitted(template, &stamp)?;
+    if !engine.billed_by_token() {
+        return Ok(None);
+    }
+    let inputs = run_inputs(db, meeting_id)?;
+    let (prose_model, extraction_model) = api_models();
+    let built = engine_adapters(
+        engine,
+        &transport,
+        prose_model,
+        extraction_model,
+        CLI_DEADLINE,
+    )
+    .await?;
+    // What this library's own summaries came to, split as the calls usually
+    // are; until there are some, a round guess.
+    let typical = db
+        .typical_summary_output(prose_model)?
+        .map_or((2_000, 500), |tokens| (tokens * 4 / 5, tokens / 5));
+    let sharing_names = !inputs.invitees.is_empty();
+    let borrowed = Mutex::new(db);
+    let check = || {
+        let db = borrowed.lock().map_err(|_| changed())?;
+        crate::invitees::check_egress(&db, sharing_names).map_err(|_| changed())?;
+        stamp.check(&db)
+    };
+    let prose = GuardedAdapter::new(built.prose.as_ref(), &check);
+    let extraction = GuardedAdapter::new(built.extraction.as_ref(), &check);
+    let count = crate::spend::Count::default();
+    let (prose, extraction) = (count.through(&prose), count.through(&extraction));
+    let run = Pipeline::new(&prose, &extraction)
+        .with_config(inputs.config(template))
+        .run_with_anchors(
+            &inputs.document,
+            &inputs.notes,
+            &inputs.anchors,
+            inputs.duration_ms,
+        )
+        .await?;
+    let mut estimate = count.estimate(typical, false);
+    if run.map_reduced
+        && let Some(estimate) = &mut estimate
+    {
+        // The merge call carries the parts' answers, which do not exist yet.
+        estimate.max_cost_micros = None;
+    }
+    Ok(estimate)
+}
+
+async fn summarize_meeting_inner<'a, T>(
+    db: &mut Db,
+    engine: &crate::engine::Engine,
+    meeting_id: &str,
+    template: impl Into<SelectedTemplate<'a>>,
+    transport: Arc<T>,
+    origin: Origin,
+) -> Result<SummarizeOutcome, SummarizeRunError>
+where
+    T: fotw_summarize::transport::HttpTransport + 'static,
+{
+    let mut meter = None;
+    let outcome = summarize_metered(
+        db, engine, meeting_id, template, transport, origin, &mut meter,
+    )
+    .await;
+    if outcome.is_err()
+        && let Some(meter) = meter
+    {
+        // Billed, and no summary row to say so.
+        meter.record(db, meeting_id);
+    }
+    outcome
+}
+
+async fn summarize_metered<'a, T>(
+    db: &mut Db,
+    engine: &crate::engine::Engine,
+    meeting_id: &str,
+    template: impl Into<SelectedTemplate<'a>>,
+    transport: Arc<T>,
+    origin: Origin,
+    meter: &mut Option<Arc<crate::spend::Meter>>,
+) -> Result<SummarizeOutcome, SummarizeRunError>
+where
+    T: fotw_summarize::transport::HttpTransport + 'static,
+{
+    let stamp = PolicyStamp::capture(db, engine, meeting_id)?;
+    let template = admitted(template, &stamp)?;
+    let inputs = run_inputs(db, meeting_id)?;
     // Someone who asked for this summary by hand has chosen to run it now.
     let gate = RecordingGate::new(
         db.path()
             .filter(|_| engine.is_local() && origin == Origin::Generated),
     );
-    let sharing_names = !invitees.is_empty();
+    let turn = crate::local_run::Turn::wait(engine, meeting_id).await;
+    // A recording may have started while it waited.
+    if gate.recording() {
+        return Err(SummarizeRunError::Deferred);
+    }
+    // Two adapters. On the API they are two models. On the CLI both use the
+    // subscription's own configured default: the plan's model choice belongs
+    // to the user, and hardcoding a tier here would fight their settings.
+    let (prose_model, extraction_model) = api_models();
+    let built = engine_adapters(
+        engine,
+        &transport,
+        prose_model,
+        extraction_model,
+        // A local call has its configuration's own limit.
+        engine.job_deadline().unwrap_or(CLI_DEADLINE),
+    )
+    .await?;
+    *meter = Some(Arc::clone(&built.meter));
+    let (provider_name, recorded_model) = (built.provider, built.model.clone());
+
+    let sharing_names = !inputs.invitees.is_empty();
     let outcome = {
         let borrowed = Mutex::new(&mut *db);
         let check = || {
@@ -516,28 +715,31 @@ where
         };
         let prose = GuardedAdapter::new(prose, &check);
         let extraction = GuardedAdapter::new(extraction, &check);
-        let pipeline = Pipeline::new(&prose, &extraction).with_config(PipelineConfig {
-            speech_context: Some(fotw_summarize::speech_context::SpeechContext::new(epochs)),
-            template_body: template.prompt_body(),
-            invitees,
-            ..PipelineConfig::default()
-        });
+        // What crosses this seam is the template's rendered body: untrusted
+        // text that `prompt::assemble` quarantines. Parsing it earlier (SUM-08)
+        // bought a located error message, not trust.
+        let progress = |completed, total| turn.step(completed, total);
+        let pipeline = Pipeline::new(&prose, &extraction)
+            .with_config(inputs.config(template))
+            .with_progress(&progress);
 
-        let run = pipeline.run_with_anchors(&document, &notes.body_md, &anchors, duration_ms);
-        let outcome = if engine.is_local() {
-            const LOCAL_JOB_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
-            tokio::time::timeout(LOCAL_JOB_DEADLINE, run)
-                .await
-                .map_err(|_| {
-                    fotw_summarize::SummarizeError::Truncated(
-                        "local summary exceeded its job deadline; retry from Summaries".into(),
-                    )
-                })
-                .and_then(|outcome| outcome)
-        } else {
-            run.await
+        let run = pipeline.run_with_anchors(
+            &inputs.document,
+            &inputs.notes,
+            &inputs.anchors,
+            inputs.duration_ms,
+        );
+        let outcome = match engine.job_deadline() {
+            Some(deadline) => tokio::time::timeout(deadline, run).await.ok(),
+            None => Some(run.await),
         };
+        turn.releasing();
         built.finish().await;
+        let Some(outcome) = outcome else {
+            return Err(SummarizeRunError::OutOfTime {
+                resumes: kept_prose.kept_any() || kept_extraction.kept_any(),
+            });
+        };
         if let Err(error) = &outcome {
             kept_prose.failed(error);
             kept_extraction.failed(error);
@@ -596,15 +798,23 @@ where
     let first_line = markdown.matches('\n').count();
     let mut sources: Vec<fotw_store::LineSource> = fotw_summarize::coverage::line_sources(
         &outcome.blocks,
-        &document,
+        &inputs.document,
         &fotw_summarize::coverage::CoverageConfig::default(),
     )
     .into_iter()
     .map(|source| fotw_store::LineSource {
         line: source.line + first_line,
         segments: source.segment_ids,
+        claim: true,
+        user_words: 0,
     })
     .collect();
+    // An engine that cites nothing at all has not shown that its claims are
+    // ungrounded, so nothing is marked.
+    if sources.iter().all(|source| source.segments.is_empty()) {
+        sources.clear();
+    }
+    let lines_written = outcome.markdown().matches('\n').count() + 1;
     markdown.push_str(&outcome.markdown());
     if engine.is_local() {
         append_local_extraction(&mut markdown, &outcome.validation.extraction);
@@ -626,7 +836,7 @@ where
     let warnings: Vec<String> = warnings
         .into_iter()
         .map(|w| w.text)
-        .chain(invitee_warning)
+        .chain(inputs.invitee_warning)
         .collect();
 
     let coverage = if outcome.coverage.total_claims == 0 {
@@ -636,39 +846,25 @@ where
     };
 
     let lines = markdown.matches('\n').count();
-    markdown = fotw_web::documents::corrected_names(
-        &markdown,
-        &crate::documents::name_corrections(db, meeting_id),
-    );
-    if markdown.matches('\n').count() != lines {
+    let corrections = crate::documents::name_corrections(db, meeting_id);
+    markdown = fotw_web::documents::corrected_names(&markdown, &corrections);
+    if markdown.matches('\n').count() == lines {
+        let notes = fotw_web::documents::corrected_names(&inputs.notes, &corrections);
+        let written = markdown.split('\n').enumerate();
+        mark_user_words(
+            &mut sources,
+            written.skip(first_line).take(lines_written),
+            &notes,
+        );
+    } else {
         sources.clear();
     }
-
-    // Only a run billed by the token has a cost. A CLI run is part of the
-    // user's subscription and a local one is free; a list price beside either
-    // would report money nobody spent.
-    let cost_micros = if matches!(engine, crate::engine::Engine::Anthropic { .. }) {
-        let today: String = db
-            .conn()
-            .query_row("SELECT date('now')", [], |r| r.get(0))
-            .map_err(fotw_store::StoreError::from)?;
-        fotw_summarize::pricing::run_cost_micros(
-            &[
-                (prose_model, &outcome.usage_a),
-                (extraction_model, &outcome.usage_b),
-            ],
-            PipelineConfig::default().cache_ttl(),
-            &today,
-        )
-    } else {
-        None
-    };
 
     // Versioned, never overwritten. A user regenerating with a different
     // template must be able to compare, and losing the previous version to do
     // that would make the feature actively worse than not having it.
     let summary = NewSummary {
-        transcript_id: Some(transcript_id),
+        transcript_id: Some(inputs.transcript_id),
         provider: provider_name.to_owned(),
         model: recorded_model.clone(),
         prompt_hash: outcome.prompt_hash.clone(),
@@ -677,13 +873,8 @@ where
         coverage: Some(coverage),
         input_tokens: Some((outcome.usage_a.input_tokens + outcome.usage_b.input_tokens) as i64),
         output_tokens: Some((outcome.usage_a.output_tokens + outcome.usage_b.output_tokens) as i64),
-        cost_micros,
-        // An engine that cites nothing at all has not shown that its claims
-        // are ungrounded, so nothing is marked.
-        sources: sources
-            .iter()
-            .any(|source| !source.segments.is_empty())
-            .then_some(sources),
+        cost_micros: built.meter.micros(),
+        sources: (!sources.is_empty()).then_some(sources),
         template_id: Some(template.slug.clone()),
         origin_device_id: "local".to_owned(),
     };
@@ -710,6 +901,32 @@ where
         dropped_items: outcome.validation.dropped.len(),
         warnings,
     })
+}
+
+/// Note on each line how much of it the user typed, keeping line order.
+fn mark_user_words<'a>(
+    sources: &mut Vec<fotw_store::LineSource>,
+    lines: impl Iterator<Item = (usize, &'a str)>,
+    notes: &str,
+) {
+    for (line, text) in lines {
+        let user_words = fotw_summarize::coverage::user_words(text, notes);
+        if user_words == 0 {
+            continue;
+        }
+        match sources.binary_search_by_key(&line, |source| source.line) {
+            Ok(at) => sources[at].user_words = user_words,
+            Err(at) => sources.insert(
+                at,
+                fotw_store::LineSource {
+                    line,
+                    segments: Vec::new(),
+                    claim: false,
+                    user_words,
+                },
+            ),
+        }
+    }
 }
 
 fn append_local_extraction(markdown: &mut String, extraction: &fotw_summarize::schema::Extraction) {
@@ -764,6 +981,9 @@ pub(crate) struct EngineAdapters {
     provider: &'static str,
     /// What the summary row records as its model.
     pub(crate) model: String,
+    /// What the calls through these adapters cost. Empty unless the engine is
+    /// billed by the token.
+    pub(crate) meter: Arc<crate::spend::Meter>,
     #[cfg(target_os = "macos")]
     local: Option<Arc<crate::local_summary::LocalAdapter>>,
 }
@@ -796,6 +1016,7 @@ pub(crate) async fn engine_adapters<T>(
 where
     T: fotw_summarize::transport::HttpTransport + 'static,
 {
+    let meter = Arc::new(crate::spend::Meter::default());
     Ok(match engine {
         #[cfg(target_os = "macos")]
         crate::engine::Engine::Local(local) => {
@@ -807,6 +1028,7 @@ where
                     local: None,
                     provider: "local",
                     model: adapter.binding_id(),
+                    meter,
                 });
             }
             let mut config = local.config().clone();
@@ -824,23 +1046,23 @@ where
                 local: Some(adapter),
                 provider: "local",
                 model,
+                meter,
             }
         }
         crate::engine::Engine::Anthropic { key, .. } => EngineAdapters {
-            prose: Box::new(AnthropicAdapter::new(
-                Arc::clone(transport),
-                prose_model,
-                key.expose(),
-            )),
-            extraction: Box::new(AnthropicAdapter::new(
-                Arc::clone(transport),
-                extraction_model,
-                key.expose(),
-            )),
+            prose: Box::new(crate::spend::Metered {
+                inner: AnthropicAdapter::new(Arc::clone(transport), prose_model, key.expose()),
+                meter: Arc::clone(&meter),
+            }),
+            extraction: Box::new(crate::spend::Metered {
+                inner: AnthropicAdapter::new(Arc::clone(transport), extraction_model, key.expose()),
+                meter: Arc::clone(&meter),
+            }),
             #[cfg(target_os = "macos")]
             local: None,
             provider: "anthropic",
             model: prose_model.to_owned(),
+            meter,
         },
         crate::engine::Engine::ClaudeCli { binary, .. } => {
             // No read shield: the adapter runs claude with no built-in tools
@@ -859,6 +1081,7 @@ where
                 local: None,
                 provider: "claude-cli",
                 model: "claude-cli".to_owned(),
+                meter,
             }
         }
         crate::engine::Engine::Codex { binary, .. } => {
@@ -881,6 +1104,7 @@ where
                 local: None,
                 provider: "codex-cli",
                 model: "codex-cli".to_owned(),
+                meter,
             }
         }
     })
@@ -940,9 +1164,20 @@ where
     let model = Preset::Cheap
         .extraction_model()
         .unwrap_or("claude-haiku-4-5");
+    let gate = RecordingGate::new(db.path().filter(|_| engine.is_local()));
+    let turn = crate::local_run::Turn::wait(engine, meeting_id).await;
+    if gate.recording() {
+        return Err(SummarizeRunError::Deferred);
+    }
     let built = engine_adapters(engine, &transport, model, model, TITLE_DEADLINE).await?;
+    turn.step(0, 0);
     let borrowed = Mutex::new(db);
     let check = || {
+        if gate.recording() {
+            return Err(fotw_summarize::SummarizeError::Transport(
+                SummarizeRunError::Deferred.to_string(),
+            ));
+        }
         let db = borrowed.lock().map_err(|_| changed())?;
         stamp.check(&db)
     };
@@ -973,7 +1208,14 @@ where
         }
     }
     let response = adapter.complete(&request).await;
+    turn.releasing();
     built.finish().await;
+    if gate.stopped() {
+        return Err(SummarizeRunError::Deferred);
+    }
+    if let Ok(mut db) = borrowed.lock() {
+        built.meter.record(&mut db, meeting_id);
+    }
     check()?;
     let response = response?;
     // SUM-10, and it means something specific here: the cap is 64 output
