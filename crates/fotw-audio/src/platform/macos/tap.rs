@@ -196,8 +196,15 @@ impl SystemTap {
         desc.set_mute_behavior(ca::TapMuteBehavior::Unmuted);
 
         // --- 2. Create the tap -------------------------------------------
+        // A refused system-audio permission normally delivers silence. If the
+        // HAL does name it, it is not a fault that retrying can fix.
         let tap = desc.create_process_tap().map_err(|e| {
-            TapError::platform(format!("AudioHardwareCreateProcessTap failed: {e:?}"))
+            let message = format!("AudioHardwareCreateProcessTap failed: {e:?}");
+            if e == ca::hardware_err::PERMISSIONS {
+                TapError::PermissionDenied(message)
+            } else {
+                TapError::platform(message)
+            }
         })?;
 
         let (prepared, format) = CaptureOwner::prepare(NativeAssets::system(tap), |assets| {

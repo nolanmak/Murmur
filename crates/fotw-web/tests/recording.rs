@@ -603,6 +603,7 @@ async fn retry_forwards_source_and_session_and_returns_independent_health() {
                 .with_capture_health(Some(CaptureHealth {
                     system: status(CaptureDelivery::Healthy),
                     mic: status(CaptureDelivery::Recovering),
+                    microphone_only: false,
                 }))
         }
     }

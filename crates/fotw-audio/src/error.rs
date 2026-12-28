@@ -171,6 +171,20 @@ impl TapError {
         matches!(self, Self::PermissionDenied(_))
     }
 
+    /// True when the same request may work later without anyone changing it, so
+    /// a recording can begin on its other source and keep trying this one.
+    ///
+    /// False for a refused permission, a request this machine cannot serve and
+    /// a teardown that keeps the device: waiting fixes none of them.
+    #[must_use]
+    pub fn may_pass(&self) -> bool {
+        match self {
+            Self::Platform(_) | Self::Io { .. } => true,
+            Self::Cleanup { state, .. } => state.resources_released(),
+            other => other.is_transient_device_fault(),
+        }
+    }
+
     /// True when the device went away underneath us and a rebuild is the
     /// correct response (CAP-06).
     #[must_use]

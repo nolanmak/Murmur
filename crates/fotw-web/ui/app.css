@@ -745,6 +745,7 @@ button, summary { min-height: 36px; }
 /* The automatic stop is always visible while recording; the last five
    minutes are emphasized without relying on browser notifications. */
 #recording-failure,
+.microphone-only,
 .recording-limit {
   margin: 0;
   padding: 0.6rem 1rem;
@@ -758,6 +759,7 @@ button, summary { min-height: 36px; }
   color: #3a1a6b;
   font-weight: 600;
 }
+.microphone-only,
 .recording-limit.ending-soon {
   background: #ffdf8c;
   color: #493100;
@@ -974,6 +976,7 @@ button, summary { min-height: 36px; }
   overflow-y: auto;
 }
 .settings-panel .gh-settings { padding-left: 0; padding-right: 0; }
+.microphone-only,
 .recording-limit { flex: none; padding: 0.4rem 1rem; }
 
 /* ---------------------------------------------------------- calendars */

@@ -915,11 +915,19 @@ impl CaptureSupervisor {
     /// startup outage, and still requires sustained delivery to confirm health.
     /// Native open/start calls remain synchronous.
     pub fn start_recovering(&mut self) -> Result<StreamFormat, TapError> {
+        self.start_recovering_cancellable(&|| false)
+    }
+
+    /// [`Self::start_recovering`] with a cancellation predicate for native setup.
+    pub fn start_recovering_cancellable(
+        &mut self,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<StreamFormat, TapError> {
         if !matches!(self.state, State::Idle) || self.open.is_none() {
             return Err(TapError::AlreadyRunning);
         }
         let started_at = self.clock.now_ns();
-        match self.start() {
+        match self.start_cancellable(cancelled) {
             Ok(format) => Ok(format),
             Err(error) => {
                 self.retire_callbacks();
@@ -1099,6 +1107,13 @@ impl CaptureSupervisor {
                 reason: recovery.reason,
             }),
         ]
+    }
+
+    /// Whether an outage is open: no tap is delivering, and one is not simply
+    /// quiet or being confirmed.
+    #[must_use]
+    pub fn is_down(&self) -> bool {
+        matches!(self.state, State::Recovering(_) | State::Abandoned(_))
     }
 
     /// Queue an explicit user retry after exhaustion. No device work happens

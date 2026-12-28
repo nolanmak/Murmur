@@ -39,6 +39,9 @@ Windows, but neither captures anything.
 
 - System audio through Core Audio process taps, and the microphone, captured as
   two separate streams anchored to one host clock.
+- When system audio cannot start for a passing reason, the microphone records
+  alone under a warning that stays until system audio starts. Murmur keeps
+  trying, and the saved meeting says which part is missing.
 - A watchdog that rebuilds taps that stop delivering audio, and recovery when
   the audio device changes.
 - A speaker-echo gate on the microphone feed (CAP-11), and cross-leg transcript

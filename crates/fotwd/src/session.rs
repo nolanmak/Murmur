@@ -327,6 +327,14 @@ fn capture_buffer_warnings(
 }
 
 impl LegBuffers {
+    /// These counts less those of a failed start whose samples were discarded.
+    const fn without(self, discarded: Self) -> Self {
+        Self {
+            silent: self.silent.saturating_sub(discarded.silent),
+            total: self.total.saturating_sub(discarded.total),
+        }
+    }
+
     /// What these counts say about the leg.
     #[must_use]
     pub const fn audio(&self) -> LegAudio {
@@ -576,6 +584,13 @@ impl LegChannel {
 }
 
 fn system_start_error(error: TapError) -> String {
+    if error.is_permission() {
+        return format!(
+            "Could not start the system tap: macOS has not allowed Murmur to record system \
+             audio. Allow it in System Settings → Privacy & Security → Screen & System Audio \
+             Recording, then start again ({error})."
+        );
+    }
     let message = format!("Could not start the system tap: {error}");
     if error
         .cleanup_state()
@@ -610,6 +625,9 @@ struct ChannelMeta {
     archive_warnings: Vec<String>,
     /// Initial outage already padded through this host-clock boundary.
     startup_padded_until: Option<u64>,
+    /// System audio was not there at the start and the microphone records on
+    /// its own: keep trying for as long as that lasts.
+    keep_trying: bool,
     monitor: crate::capture_health::CaptureMonitor,
     label: &'static str,
     channel: LegChannel,
@@ -685,14 +703,36 @@ fn supervise_channel_observed(
     // evidence about the *system* mixdown and says nothing about an input
     // device, so `Unknown` disables the silence rule for it and leaves
     // starvation — the real mic failure — armed. See `fotw::record::supervise`.
-    let _ = match meta.channel {
-        LegChannel::System => meta.supervisor.poll(activity, &PlatformProbe(plat)),
-        LegChannel::Mic => meta.supervisor.poll(activity, &OutputActivity::Unknown),
+    let poll = |supervisor: &mut CaptureSupervisor| match source {
+        fotw_web::recorder::CaptureSource::System => {
+            supervisor.poll(activity, &PlatformProbe(plat))
+        }
+        fotw_web::recorder::CaptureSource::Mic => {
+            supervisor.poll(activity, &OutputActivity::Unknown)
+        }
     };
+    poll(&mut meta.supervisor);
+    let mut trying_again = false;
+    if meta.keep_trying && !meta.supervisor.has_pending_recovery() {
+        meta.keep_trying = meta.supervisor.is_down();
+        // The supervisor pauses after a few attempts. Half a meeting is
+        // missing, so begin the next round; the spacing between attempts
+        // still holds. It refuses if the old tap was never released.
+        trying_again = meta.keep_trying && meta.supervisor.request_retry();
+        if trying_again {
+            poll(&mut meta.supervisor);
+        }
+    }
 
     meta.monitor
         .publish(source, meta.supervisor.recovery_status());
+    if meta.channel == LegChannel::System {
+        meta.monitor.publish_microphone_only(meta.keep_trying);
+    }
     for event in meta.supervisor.drain_events() {
+        if trying_again && matches!(event, HealthEvent::GaveUp { .. }) {
+            continue;
+        }
         if event.is_user_visible() {
             crate::diag!("  ! [{}] {}", meta.label, event.user_message());
         }
@@ -827,6 +867,23 @@ fn apply_leg_gap(
         remaining -= n;
     }
     Ok(())
+}
+
+/// Say in the saved meeting which part has only the microphone, because system
+/// audio could not start. That gap is one marker however long it lasted.
+fn microphone_only_warning(gaps: &[fotw_pipeline::wal::Gap]) -> Option<String> {
+    let reason = format!(
+        "system: {}",
+        fotw_audio::supervisor::GapReason::InitiallyUnavailable
+    );
+    let gap = gaps.iter().find(|gap| gap.reason == reason)?;
+    let clock = |ms: u64| fotw_shell::format_elapsed(Duration::from_millis(ms));
+    Some(format!(
+        "Only your microphone was recorded from {} to {}, because system audio could not start. \
+         Other people may be missing from that part.",
+        clock(gap.start_ms),
+        clock(gap.end_ms)
+    ))
 }
 
 /// The pump's live-recovery state: the two supervisors it drives between
@@ -2380,7 +2437,7 @@ pub async fn run_supervised(
 
     // Allocate initial rings and counters here. Replacement rings are allocated
     // on the control thread before starting each replacement tap.
-    let (sys_prod, sys_cons) = AudioRing::with_capacity_frames(RING_SAMPLES);
+    let (sys_prod, mut sys_cons) = AudioRing::with_capacity_frames(RING_SAMPLES);
     let (mic_prod, mut mic_cons) = AudioRing::with_capacity_frames(RING_SAMPLES);
     let sys_slot = ProducerSlot::holding(sys_prod);
     let mic_slot = ProducerSlot::holding(mic_prod);
@@ -2426,13 +2483,18 @@ pub async fn run_supervised(
     let setup_platform = Arc::clone(&plat);
     let setup_mic_slot = mic_slot.clone();
     let setup_mic_counters = mic_counters.clone();
+    let setup_sys_slot = sys_slot.clone();
+    let setup_sys_counters = sys_counters.clone();
     let (
         sys_supervisor,
         mic_supervisor,
         sys_format,
         mic_format,
+        sys_cons,
+        discarded_sys_buffers,
         mic_cons,
         discarded_mic_buffers,
+        sys_archive,
         mic_archive,
         mic_converter,
         sys_converter,
@@ -2454,9 +2516,28 @@ pub async fn run_supervised(
         };
         mic_supervisor.enable_background_recovery();
         let mic_watch = setup_platform.watch_devices(mic_supervisor.signal()).ok();
-        let sys_format = sys_supervisor
-            .start_cancellable(&|| setup_stop.is_stopped())
-            .map_err(system_start_error)?;
+        // For a passing fault the microphone records alone and system audio is
+        // retried. A fault that waiting cannot fix is still refused, and so is
+        // a recording that would have neither source.
+        let sys_format = match sys_supervisor
+            .start_recovering_cancellable(&|| setup_stop.is_stopped())
+        {
+            Ok(format) => Some(format),
+            Err(error) if mic_format.is_some() && error.may_pass() && !setup_stop.is_stopped() => {
+                crate::diag!(
+                    "  ! system audio could not start ({error}). Only the microphone is being \
+                     recorded while Murmur keeps trying."
+                );
+                None
+            }
+            Err(error) => return Err(system_start_error(error)),
+        };
+        let discarded_sys_buffers = if sys_format.is_none() {
+            sys_cons = setup_sys_slot.0.discard_initial_attempt();
+            setup_sys_counters.snapshot()
+        } else {
+            LegBuffers::default()
+        };
         sys_supervisor.enable_background_recovery();
         // CAP-06: keep the listener alive through recording for device changes.
         let system_watch = setup_platform.watch_devices(sys_supervisor.signal()).ok();
@@ -2465,19 +2546,25 @@ pub async fn run_supervised(
         // conversion once its actual format is known.
         let mic_archive =
             mic_format.unwrap_or(StreamFormat::new(16_000, 1, fotw_audio::SampleFormat::F32));
-        let sys_track = TrackFormat::new(sys_format.sample_rate_hz, sys_format.channels);
+        // What a system tap ordinarily delivers.
+        let sys_archive =
+            sys_format.unwrap_or(StreamFormat::new(48_000, 2, fotw_audio::SampleFormat::F32));
+        let sys_track = TrackFormat::new(sys_archive.sample_rate_hz, sys_archive.channels);
         let mic_track = TrackFormat::new(mic_archive.sample_rate_hz, mic_archive.channels);
         let wal = SessionWal::create_with_formats(&setup_root, sys_track, Some(mic_track))
             .map_err(|e| format!("could not create the session: {e}"))?;
         let mic_converter = archive_converter(mic_archive, mic_track)?;
-        let sys_converter = archive_converter(sys_format, sys_track)?;
+        let sys_converter = archive_converter(sys_archive, sys_track)?;
         Ok::<_, String>((
             sys_supervisor,
             mic_supervisor,
             sys_format,
             mic_format,
+            sys_cons,
+            discarded_sys_buffers,
             mic_cons,
             discarded_mic_buffers,
+            sys_archive,
             mic_archive,
             mic_converter,
             sys_converter,
@@ -2504,7 +2591,8 @@ pub async fn run_supervised(
     // Both legs on one epoch, settled before either socket exists (#86), and
     // only when both are actually transcribed — a lone leg has nothing to line
     // up against.
-    let both_legs_transcribed = mic_format.is_some() && transcription.transcribes_mic();
+    let both_legs_transcribed =
+        sys_format.is_some() && mic_format.is_some() && transcription.transcribes_mic();
     let anchors = if both_legs_transcribed {
         anchor_legs(&sys_counters, &mic_counters, ANCHOR_DEADLINE).await
     } else {
@@ -2562,6 +2650,9 @@ pub async fn run_supervised(
         fotw_web::recorder::CaptureSource::Mic,
         mic_supervisor.recovery_status(),
     );
+    control
+        .capture_health
+        .publish_microphone_only(sys_format.is_none());
     let supervision = Supervision {
         plat: Arc::clone(&plat),
         epoch_ns,
@@ -2572,13 +2663,14 @@ pub async fn run_supervised(
             converter: sys_converter,
             retired_drops: 0,
             archive_warnings: Vec::new(),
-            startup_padded_until: None,
+            startup_padded_until: sys_format.is_none().then_some(epoch_ns),
+            keep_trying: sys_format.is_none(),
             monitor: control.capture_health.clone(),
             label: "system",
             channel: LegChannel::System,
             supervisor: sys_supervisor,
             activity: Arc::clone(&sys_activity),
-            wal_format: TrackFormat::new(sys_format.sample_rate_hz, sys_format.channels),
+            wal_format: TrackFormat::new(sys_archive.sample_rate_hz, sys_archive.channels),
         },
         mic: Some(ChannelMeta {
             generation: 1,
@@ -2588,6 +2680,7 @@ pub async fn run_supervised(
             retired_drops: 0,
             archive_warnings: Vec::new(),
             startup_padded_until: mic_format.is_none().then_some(epoch_ns),
+            keep_trying: false,
             monitor: control.capture_health.clone(),
             label: "mic",
             channel: LegChannel::Mic,
@@ -2609,7 +2702,7 @@ pub async fn run_supervised(
             wal,
             sys_cons,
             mic_cons,
-            sys_format,
+            sys_archive,
             Some(mic_archive),
             feeds,
             PumpStop {
@@ -2644,8 +2737,8 @@ pub async fn run_supervised(
         )
     });
 
-    // Capture is live: the required system source started, the optional mic
-    // is either started or recovering, and the pump owns both supervisors.
+    // Capture is live: one source started, the other did too or is being
+    // retried, and the pump owns both supervisors.
     control.ready.signal_capture(
         dir.file_name()
             .expect("session directory")
@@ -2688,16 +2781,8 @@ pub async fn run_supervised(
     )
     .await?;
 
-    let system_buffers = sys_counters.snapshot();
-    let mic_snapshot = mic_counters.snapshot();
-    let mic_buffers = Some(LegBuffers {
-        total: mic_snapshot
-            .total
-            .saturating_sub(discarded_mic_buffers.total),
-        silent: mic_snapshot
-            .silent
-            .saturating_sub(discarded_mic_buffers.silent),
-    });
+    let system_buffers = sys_counters.snapshot().without(discarded_sys_buffers);
+    let mic_buffers = Some(mic_counters.snapshot().without(discarded_mic_buffers));
 
     let mut capture_warnings = capture_buffer_warnings(
         system_buffers,
@@ -3982,6 +4067,7 @@ fn pump_drain(
             }
         }
     }
+    capture_warnings.extend(microphone_only_warning(&wal.manifest().gaps));
     transcription.finish()?;
     #[cfg(feature = "experimental-aec")]
     if let Some(aec) = transcription.aec.as_mut() {
@@ -5000,6 +5086,7 @@ mod pump_drain_tests {
             retired_drops: 0,
             archive_warnings: Vec::new(),
             startup_padded_until: None,
+            keep_trying: false,
             monitor: crate::capture_health::CaptureMonitor::default(),
             label,
             channel,
@@ -5588,6 +5675,7 @@ mod supervised_recovery_tests {
                 retired_drops: 0,
                 archive_warnings: Vec::new(),
                 startup_padded_until: None,
+                keep_trying: false,
                 monitor: crate::capture_health::CaptureMonitor::default(),
                 label,
                 channel,
