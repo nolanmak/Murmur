@@ -219,6 +219,7 @@ function transcriptTimestamp(elapsedMs, captureStart, sourceOffset) {
 // string -- so an identically-seeded library showed "ready" for one meeting
 // and "0 min" for the next.
 function listMeta(m) {
+  if (m.state === "interrupted") return "Interrupted";
   if (m.state && m.state !== "ready") return m.state;
   return duration(m.duration_ms) || m.state || "";
 }

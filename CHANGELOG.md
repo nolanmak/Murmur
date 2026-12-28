@@ -44,6 +44,8 @@ Windows, but neither captures anything.
 - A speaker-echo gate on the microphone feed (CAP-11), and cross-leg transcript
   dedupe (`fotwd dedupe`), so remote speech played through speakers is not
   transcribed twice.
+- A recording that was stopped but never saved, because the app died, is listed
+  as "Interrupted" with a note that its audio was kept.
 - A write-ahead session directory per recording, so a crash does not take the
   recording with it.
 - Recordings started from the dashboard stop automatically after two hours,

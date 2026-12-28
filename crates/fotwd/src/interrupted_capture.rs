@@ -4,7 +4,8 @@
 //! canonical suffixes. Older unmapped raw PCM remains validation evidence.
 //! Unknown clocks and extra raw tails can be indexed as interrupted with no
 //! final duration; their files remain unchanged for later reconciliation.
-//! Missing canonical identities and live ownership still refuse admission.
+//! Live ownership still refuses admission. A stopped capture whose speech files
+//! are missing or unusable is listed by [`kept_audio`] without a transcript.
 use crate::failover::coverage::CoverageJournal;
 use fotw_pipeline::{
     capture_clock::{CaptureOwner, CaptureSnapshot},
@@ -24,6 +25,8 @@ pub(crate) struct StoppedCapture {
     pub ended: Option<u64>,
     pub observed_elapsed: u64,
     pub has_recording: bool,
+    /// Listed only because its audio was kept; see [`AUDIO_KEPT`].
+    pub audio_only: bool,
     // Hold every lease until the database projection has returned.
     _audio: Vec<ReplayWriter>,
     _journals: Vec<CoverageJournal>,
@@ -323,6 +326,7 @@ pub(crate) fn prepare(dir: &Path, stop: &AtomicBool) -> io::Result<Option<Stoppe
             ended: clock.map(|(_, end)| end),
             observed_elapsed: proof.checkpoint.elapsed_ms,
             has_recording,
+            audio_only: false,
             _audio: vec![],
             _journals: vec![],
             _retained: retained,
@@ -366,11 +370,84 @@ pub(crate) fn prepare(dir: &Path, stop: &AtomicBool) -> io::Result<Option<Stoppe
         ended: Some(ended),
         observed_elapsed: proof.checkpoint.elapsed_ms,
         has_recording,
+        audio_only: false,
         _capture: owner,
         _audio: audio,
         _journals: journals,
         _retained: vec![],
     }))
+}
+
+/// What a listed recording without a usable transcript says about itself.
+pub(crate) const AUDIO_KEPT: &str = "This recording was cut off before it was saved. Its audio was kept, but there is no usable transcript. Nothing was transcribed or sent.";
+
+/// Whether [`prepare`] failed on what the speech files hold, and not because
+/// something is using them or the disk could not be read just now.
+pub(crate) fn speech_is_unusable(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::InvalidData | io::ErrorKind::NotFound | io::ErrorKind::UnexpectedEof
+    )
+}
+
+/// A stopped capture that [`prepare`] refused, if its audio is there and
+/// nothing owns it. Reads only: no speech file is trusted, repaired or sealed.
+///
+/// # Errors
+/// The audio or its clock cannot be verified, something still uses the
+/// capture, or a meeting already claimed it.
+pub(crate) fn kept_audio(dir: &Path) -> io::Result<Option<StoppedCapture>> {
+    let (owner, proof) = snapshot(dir)?;
+    let manifest = fotw_pipeline::wal::read_manifest(dir)?;
+    if manifest.claim.is_some() {
+        return Err(invalid("capture already belongs to a meeting"));
+    }
+    let Some((started, _)) = proof.frozen_capture_clock() else {
+        return Err(invalid("capture has no Stop proof"));
+    };
+    let has_audio = proof.checkpoint.system_bytes != 0 || proof.checkpoint.mic_bytes != 0;
+    if !has_audio
+        || present(&dir.join(crate::persist::NO_DELIVERED_AUDIO))?
+        || only_gap_padding(dir, &proof)?
+    {
+        return Ok(None);
+    }
+    let mut retained = Vec::new();
+    for source in ["system", "mic"] {
+        for suffix in ["stt16.lock", "stt-coverage.jsonl.lock"] {
+            let path = dir.join(format!("{source}.{suffix}"));
+            if !present(&path)? {
+                continue;
+            }
+            ordinary(&path)?;
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)?;
+            file.try_lock().map_err(io::Error::from)?;
+            retained.push(RetainedLease(file));
+        }
+    }
+    Ok(Some(StoppedCapture {
+        dir: dir.to_owned(),
+        session: proof.checkpoint.session_id,
+        started,
+        // The end is known, but a final clock would promise a transcript.
+        ended: None,
+        observed_elapsed: proof.checkpoint.elapsed_ms,
+        has_recording: true,
+        audio_only: true,
+        _audio: vec![],
+        _journals: vec![],
+        _retained: retained,
+        _capture: owner,
+    }))
+}
+
+/// Whether a capture saved without a final clock was listed by [`kept_audio`].
+/// Every other one has no exact Stop proof, and its files never change.
+pub(crate) fn is_audio_only(owner: &CaptureOwner) -> io::Result<bool> {
+    Ok(owner.snapshot()?.frozen_capture_clock().is_some())
 }
 
 /// Retain capture ownership throughout local inference for an imported unfinished WAL.

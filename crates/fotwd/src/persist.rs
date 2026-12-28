@@ -377,6 +377,48 @@ pub fn refresh_speech_projection(
     Ok(())
 }
 
+/// List a stopped recording whose audio was kept but whose transcript is
+/// missing or unusable. `None` if the lifetime chosen for it is already over:
+/// saving it would only have the next sweep delete the audio.
+pub(crate) fn persist_audio_only(
+    db: &mut Db,
+    dir: &std::path::Path,
+    started: u64,
+    elapsed: u64,
+) -> StoreResult<Option<String>> {
+    let (session, mut meeting) = interrupted_meeting(dir, started)?;
+    if meeting
+        .delete_after_ms
+        .is_some_and(|deadline| deadline <= fotw_store::now_ms())
+    {
+        return Ok(None);
+    }
+    meeting.capture_status = Some("degraded".into());
+    meeting.capture_detail = Some(crate::interrupted_capture::AUDIO_KEPT.into());
+    db.retain_interrupted_capture(session, meeting, clock_value(elapsed)?, &[])
+        .map(Some)
+}
+
+fn clock_value(value: u64) -> StoreResult<i64> {
+    i64::try_from(value).map_err(|_| {
+        fotw_store::StoreError::InvalidArgument("capture clock exceeds storage range".into())
+    })
+}
+
+fn interrupted_meeting(dir: &std::path::Path, started: u64) -> StoreResult<(&str, NewMeeting)> {
+    let session = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| fotw_store::StoreError::InvalidArgument("capture has no identity".into()))?;
+    let mut meeting = NewMeeting::new(device_id(), timezone());
+    meeting.title = "Interrupted recording".into();
+    meeting.started_at_ms = clock_value(started)?;
+    if let Some(preflight) = crate::disclosure::Preflight::read(dir)? {
+        preflight.apply(&mut meeting);
+    }
+    Ok((session, meeting))
+}
+
 /// Index retained audio without a final clock, input seal or completion ack.
 pub(crate) fn persist_interrupted(
     db: &mut Db,
@@ -389,25 +431,11 @@ pub(crate) fn persist_interrupted(
         ..Default::default()
     };
     let prepared = speech_sources(&outcome)?;
-    let session = dir
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| fotw_store::StoreError::InvalidArgument("capture has no identity".into()))?;
-    let integer = |n| {
-        i64::try_from(n).map_err(|_| {
-            fotw_store::StoreError::InvalidArgument("capture clock exceeds storage range".into())
-        })
-    };
-    let mut meeting = fotw_store::NewMeeting::new(device_id(), timezone());
-    meeting.title = "Interrupted recording".into();
-    meeting.started_at_ms = integer(started)?;
-    if let Some(preflight) = crate::disclosure::Preflight::read(dir)? {
-        preflight.apply(&mut meeting);
-    }
+    let (session, meeting) = interrupted_meeting(dir, started)?;
     let id = db.retain_interrupted_capture(
         session,
         meeting,
-        integer(observed_elapsed)?,
+        clock_value(observed_elapsed)?,
         prepared.as_ref().map_or(&[], |p| p.sources.as_slice()),
     )?;
     if let Some(prepared) = prepared {

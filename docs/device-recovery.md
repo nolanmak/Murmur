@@ -253,6 +253,16 @@ legacy evidence without ownership, and missing inference plans remain retained
 for further reconciliation. This increment does not close #12/#124. In
 particular, raw-only reconstruction needs a durable mapping of conversion state
 and route/gap boundaries; inferred byte-count equality cannot replace it.
+A stopped capture in that state is listed in the library as "Interrupted", with
+a note that its audio was kept. It has no transcript, not even lines that were
+saved with the audio, because they may cover only part of it or not say who
+spoke. Nothing is transcribed or sent, and no capture file is changed until the
+hourly pass encrypts the session like any other that was cut off. Deleting the
+meeting deletes the audio. Still only logged: a capture whose audio or clock
+does not check out, one from a build without capture ownership, one with a
+damaged speech journal that was killed before or during Stop, and one already
+past the lifetime chosen when it was recorded, which the next sweep would
+otherwise delete at once.
 Captures without a Stop proof also need an explicit incomplete-capture clock
 representation, not recovery time as an invented end. Native-device fault and
 crash acceptance and the remaining original matrix stay open.

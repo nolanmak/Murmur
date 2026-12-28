@@ -401,17 +401,23 @@ fn seal_unfinished(db: &mut Db, data_root: &Path) {
         return;
     };
     for dir in entries.flatten().map(|entry| entry.path()) {
-        let wanted = fotw_pipeline::seal::is_sealed(&dir)
-            || fotw_pipeline::wal::read_manifest(&dir)
-                .is_ok_and(|manifest| manifest.seal && manifest.ended_at_ms.is_none());
-        if !wanted || promote::is_retired(&dir) {
+        let Some(session) = dir.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if promote::is_retired(&dir) {
             continue;
         }
-        let meeting = dir
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|session| db.session_note_meeting(session).ok().flatten());
-        if let Some(meeting) = meeting {
+        let Ok(Some(meeting)) = db.session_note_meeting(session) else {
+            continue;
+        };
+        // One that was finished but only listed has no final clock either.
+        let wanted = fotw_pipeline::seal::is_sealed(&dir)
+            || fotw_pipeline::wal::read_manifest(&dir).is_ok_and(|manifest| {
+                manifest.seal
+                    && (manifest.ended_at_ms.is_none()
+                        || matches!(db.session_note_clock(session), Ok(None)))
+            });
+        if wanted {
             seal_waiting(db, data_root, &meeting);
         }
     }

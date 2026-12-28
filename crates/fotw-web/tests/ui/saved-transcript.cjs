@@ -211,3 +211,8 @@ test('what a meeting cost is shown without a summary', () => {
   h.ctx.renderDetail({meeting: {id: 'saved-A', title: 'Document only', started_at_ms: 1000}, segments: segments(3), cost_micros: 186000});
   assert.ok(h.all().some(n => /^Cost: about \$0\.19/.test(n.textContent) && n.tagName === 'p'));
 });
+test('a recording that was cut off is listed as Interrupted',()=>{
+ const h=harness();
+ assert.equal(h.ctx.listMeta({state:'interrupted',duration_ms:null}),'Interrupted');
+ assert.equal(h.ctx.listMeta({state:'recording',duration_ms:null}),'recording');
+});
