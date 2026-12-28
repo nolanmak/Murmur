@@ -203,6 +203,18 @@ impl LlmAdapter for GuardedAdapter<'_> {
             result
         })
     }
+    fn count_tokens<'a>(
+        &'a self,
+        request: &'a LlmRequest,
+    ) -> BoxFuture<'a, Result<Option<usize>, SummarizeError>> {
+        Box::pin(async move {
+            // Counting sends the meeting too, so it needs the same permission.
+            (self.check)()?;
+            let result = self.inner.count_tokens(request).await;
+            (self.check)()?;
+            result
+        })
+    }
     fn complete<'a>(
         &'a self,
         request: &'a LlmRequest,

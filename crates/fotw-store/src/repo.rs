@@ -863,11 +863,14 @@ impl MeetingRepo<'_> {
         read_current_summary(self.db.conn(), meeting_id)
     }
 
-    /// Millionths of a USD recorded for every version of a meeting's summary,
-    /// or `None` when none of them recorded a cost.
-    pub fn summary_cost_micros(&self, meeting_id: &str) -> Result<Option<i64>> {
+    /// Millionths of a USD recorded for a meeting: every version of its summary
+    /// and [`Db::record_model_spend`]. `None` when nothing recorded a cost.
+    pub fn cost_micros(&self, meeting_id: &str) -> Result<Option<i64>> {
         Ok(self.db.conn().query_row(
-            "SELECT SUM(cost_micros) FROM summaries WHERE meeting_id = ?1",
+            "SELECT SUM(cost_micros) FROM (
+                 SELECT cost_micros FROM summaries WHERE meeting_id = ?1
+                 UNION ALL
+                 SELECT cost_micros FROM meeting_model_spend WHERE meeting_id = ?1)",
             params![meeting_id],
             |r| r.get(0),
         )?)
@@ -979,14 +982,14 @@ fn append_summary(conn: &Transaction<'_>, meeting_id: &str, s: NewSummary) -> Re
     )?;
 
     if let Some(cost) = s.cost_micros {
-        add_summary_spend(conn, cost, now, &origin)?;
+        add_month_spend(conn, cost, now, &origin)?;
     }
 
     let sql = format!("SELECT {} FROM summaries WHERE id = ?1", Summary::COLUMNS);
     conn.query_row(&sql, params![id], |r| Ok(Summary::from_row(r)))?
 }
 
-/// The setting that totals a UTC month's summary spending. Only the month and
+/// The setting that totals a UTC month's model spending. Only the month and
 /// the amount are kept, so deleting a meeting neither lowers what was spent nor
 /// leaves a trace of when that meeting was summarized.
 fn spend_key(conn: &Connection, at_ms: i64) -> Result<String> {
@@ -997,7 +1000,7 @@ fn spend_key(conn: &Connection, at_ms: i64) -> Result<String> {
     )?)
 }
 
-fn add_summary_spend(conn: &Connection, cost_micros: i64, at_ms: i64, origin: &str) -> Result<()> {
+fn add_month_spend(conn: &Connection, cost_micros: i64, at_ms: i64, origin: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO settings (key, value, updated_at, lamport, origin_device_id)
          VALUES (?1, CAST(?2 AS TEXT), ?3, 0, ?4)
@@ -1011,9 +1014,39 @@ fn add_summary_spend(conn: &Connection, cost_micros: i64, at_ms: i64, origin: &s
 }
 
 impl Db {
-    /// Millionths of a USD recorded for summaries this UTC month, including
+    /// Count what a model call cost when no saved summary carries it: a title,
+    /// a document, or a summary run that was billed and then failed. A meeting
+    /// deleted while the call ran still counts toward the month.
+    pub fn record_model_spend(&mut self, meeting_id: &str, cost_micros: i64) -> Result<()> {
+        let tx = self.conn_mut().transaction()?;
+        tx.execute(
+            "INSERT INTO meeting_model_spend (meeting_id, cost_micros)
+             SELECT id, ?2 FROM meetings WHERE id = ?1
+             ON CONFLICT (meeting_id) DO UPDATE SET
+                 cost_micros = meeting_model_spend.cost_micros + excluded.cost_micros",
+            params![meeting_id, cost_micros],
+        )?;
+        add_month_spend(&tx, cost_micros, now_ms(), "local")?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Tokens the last few summaries by `model` wrote, on average.
+    pub fn typical_summary_output(&self, model: &str) -> Result<Option<usize>> {
+        let average: Option<f64> = self.conn().query_row(
+            "SELECT avg(output_tokens) FROM (
+                 SELECT output_tokens FROM summaries
+                  WHERE model = ?1 AND output_tokens > 0
+                  ORDER BY created_at DESC LIMIT 20)",
+            [model],
+            |r| r.get(0),
+        )?;
+        Ok(average.map(|tokens| tokens.round() as usize))
+    }
+
+    /// Millionths of a USD recorded for model calls this UTC month, including
     /// those of meetings deleted since.
-    pub fn summary_spend_this_month(&self) -> Result<i64> {
+    pub fn model_spend_this_month(&self) -> Result<i64> {
         let key = spend_key(self.conn(), now_ms())?;
         Ok(self
             .get_setting(&key)?

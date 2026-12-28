@@ -1596,9 +1596,14 @@ async fn a_manual_summary_is_not_marked_failed_by_an_older_daemon_pass() {
     let daemon = enrich_meeting_with(&mut db_a, &store, &meeting);
     let manual = async {
         cli.ready(1).await;
-        let run =
-            fotwd::summarize::summarize_meeting_manually(&mut db_b, &store, &meeting, &template)
-                .await;
+        let run = fotwd::summarize::summarize_meeting_manually(
+            &mut db_b,
+            &store,
+            &meeting,
+            &template,
+            |_| {},
+        )
+        .await;
         (run, cli.release(1))
     };
     let (daemon_report, (manual_run, _gate)) = tokio::join!(daemon, manual);

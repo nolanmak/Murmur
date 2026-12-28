@@ -80,6 +80,7 @@ function workflow(sourcePath = path.join(__dirname, '../../ui/documents.js')) {
   let failDownload = false;
   let respond = () => ({document: null, revision: 0, automatic: true});
   const ctx = vm.createContext({ Intl, Date, Set, Map, Blob,
+    dollars: micros => "$" + (micros / 1e6).toFixed(2),
     document: {body, createElement: tag => new Element(tag), createTextNode: v => {const e = new Element('#text'); e.textContent = v; return e;}},
     text: (tag, value, cls) => {const e = new Element(tag); e.textContent = value; e.className = cls; return e;},
     clear: el => { while (el.firstChild) el.removeChild(el.firstChild); },
@@ -320,3 +321,32 @@ test('creating a document shows a live elapsed timer', async () => {
   assert.equal(w.downloads.length, 1);
 });
 function all(w) { return w.ctx.document.body.textContent; }
+test('a paid engine shows the price and generates only after a second click', async () => {
+  const w=workflow(),doc={...editor().document,audience:'team',review_notes:[],markdown:'# Recap\n\nDone.'};
+  w.respond(async req=>req.action==='estimate'
+    ? {document:null,revision:0,automatic:true,billed:true,estimate:{input_tokens:21340,cost_micros:151000,max_cost_micros:402000}}
+    : req.action==='generate'?{document:doc,revision:1,automatic:true,billed:true}:{document:null,revision:0,automatic:true,billed:true});
+  const host=w.mount('a');await flush();
+  await w.button('Create & download .md').click();await flush();
+  assert.deepEqual(w.requests.map(r=>r.action),['load','estimate']);
+  assert.match(host.textContent,/about 21,340 tokens and cost about \$0\.15 \(at most \$0\.40\) on your Anthropic key/);
+  assert.equal(w.downloads.length,0);
+  // Changing your mind costs nothing.
+  w.button('Cancel').click();
+  assert.doesNotMatch(host.textContent,/21,340/);
+  await w.button('Create & download .md').click();await flush();
+  await w.button('Create for about $0.15').click();await flush();
+  assert.equal(w.requests.at(-1).action,'generate');
+  assert.equal(w.downloads.length,1);
+  assert.equal(w.button('Cancel'),undefined);
+});
+test('an estimate that fails says so and still leaves the choice', async () => {
+  const w=workflow(),doc={...editor().document,audience:'team',review_notes:[],markdown:'# Recap'};
+  w.respond(async req=>{ if(req.action==='estimate')return {error:'offline'};
+    return req.action==='generate'?{document:doc,revision:1,automatic:true,billed:true}:{document:null,revision:0,automatic:true,billed:true};});
+  const host=w.mount('a');await flush();
+  await w.button('Create & download .md').click();await flush();
+  assert.match(host.textContent,/could not be estimated/);
+  await w.button('Create anyway').click();await flush();
+  assert.equal(w.downloads.length,1);
+});

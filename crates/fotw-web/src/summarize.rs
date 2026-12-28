@@ -224,8 +224,8 @@ pub struct SummarizeStatus {
     /// Whether presence was checked. Local-only/Off never consult hosted keys;
     /// in those modes `api_key_present == false` does not assert key absence.
     pub api_key_checked: bool,
-    /// Millionths of a USD recorded for summaries this UTC month, at list
-    /// prices. Titles, name matching and meeting documents are not recorded.
+    /// Millionths of a USD recorded for model calls this UTC month, at list
+    /// prices.
     #[serde(default)]
     pub month_cost_micros: i64,
     /// KEY-04's disclosure for **every** engine, keyed by its wire spelling

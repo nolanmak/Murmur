@@ -129,19 +129,19 @@ test('saved notes render Markdown as text and refresh after an acknowledged edit
 function cited(h, sources, segs = segments(450)) {
   h.ctx.renderDetail({meeting: {id: 'saved-A', title: 'Cited', started_at_ms: 1000}, segments: segs, summary_sources: sources,
     summary_md: '## Decisions\n- Ship on Friday.\nA long claim that nobody can check because nothing was cited for it.\nPlain aside.\nCited once.'});
-  const body = h.all().find(n => n.className === 'summary-body');
+  const body = h.all().find(n => String(n.className).split(' ').includes('summary-body'));
   return {body, line: n => body.children[n]};
 }
 test('a cited summary line opens its transcript line, on whichever page holds it', () => {
   const h = harness();
-  const {body} = cited(h, [{line: 1, segments: [3, 4, 5, 420], missing: false}]);
+  const {body} = cited(h, [{line: 1, segments: [3, 4, 5, 420], missing: false, claim: true}]);
   const item = body.children[1].children[0];
   assert.match(item.textContent, /^Ship on Friday\./);
   const [near, far] = item.children.filter(n => n.tagName === 'button');
   // Neighbouring lines are one source. Times are the transcript's own.
-  assert.equal(near.textContent, '00:00:03');
-  assert.equal(near['aria-label'], 'Show source at 00:00:03 in the transcript');
-  assert.equal(far.textContent, '00:07:00');
+  assert.equal(near.textContent, '00:00:03 Mic');
+  assert.equal(near['aria-label'], 'Show source at 00:00:03 on the microphone track in the transcript');
+  assert.equal(far.textContent, '00:07:00 System');
   far.click();
   const rows = () => h.all().filter(n => String(n.className).startsWith('segment '));
   const shown = rows().find(n => n.textContent.includes('line 420 '));
@@ -155,7 +155,7 @@ test('a cited summary line opens its transcript line, on whichever page holds it
 });
 test('an uncited claim is marked, kept, and never called wrong', () => {
   const h = harness();
-  const {line} = cited(h, [{line: 2, segments: [], missing: false}, {line: 4, segments: [], missing: true}]);
+  const {line} = cited(h, [{line: 2, segments: [], missing: false, claim: true}, {line: 4, segments: [], missing: true, claim: true}]);
   assert.equal(line(2).className, 'ungrounded');
   assert.match(line(2).textContent, /nothing was cited for it\./);
   assert.match(line(2).textContent, /No transcript source/);
@@ -172,7 +172,31 @@ test('a summary without recorded sources is shown as before', () => {
 test('copying a summary leaves the source controls behind', () => {
   const h = harness();
   const {ctx} = h;
-  cited(h, [{line: 1, segments: [3], missing: false}, {line: 2, segments: [], missing: false}]);
-  const payload = JSON.stringify(ctx.summaryPayload({meeting: {title: 'Cited', started_at_ms: 1000}, segments: [], summary_md: 'One claim.', summary_sources: [{line: 0, segments: [], missing: false}]}));
+  cited(h, [{line: 1, segments: [3], missing: false, claim: true}, {line: 2, segments: [], missing: false, claim: true}]);
+  const payload = JSON.stringify(ctx.summaryPayload({meeting: {title: 'Cited', started_at_ms: 1000}, segments: [], summary_md: 'One claim.', summary_sources: [{line: 0, segments: [], missing: false, claim: true}]}));
   assert.doesNotMatch(payload, /No transcript source|00:00:03/);
+});
+test('the user\u2019s own words stand out from the model\u2019s, and a screen reader hears it', () => {
+  const h = harness();
+  const {body} = cited(h, [{line: 0, segments: [], user_words: 1, claim: false}, {line: 1, segments: [3], user_words: 2, claim: true}]);
+  const own = h.all(body).filter(n => n.className === 'own-words');
+  assert.deepEqual(own.map(n => n.textContent), ['Decisions', 'Ship on']);
+  assert.match(body.className, /has-own-words/);
+  assert.equal(h.all(body).filter(n => n.className === 'ungrounded').length, 0);
+  assert.match(body.children[1].children[0].textContent, /^Ship on Friday\./, 'no text is lost');
+  assert.match(h.all().find(n => n.className === 'meta origin-key').textContent, /Your own words are in bold; the rest was written by the model/);
+});
+test('without the user\u2019s words nothing is marked as theirs or as the model\u2019s', () => {
+  const h = harness();
+  const {body} = cited(h, [{line: 1, segments: [3], user_words: 0, claim: true}]);
+  assert.equal(body.className, 'summary-body');
+  assert.equal(h.all().some(n => n.className === 'meta origin-key'), false);
+});
+test('a source names the track it was heard on', () => {
+  const h = harness();
+  const segs = segments(10).map((s, i) => ({...s, channel: i === 3 ? 'mic' : 'system'}));
+  const {body} = cited(h, [{line: 1, segments: [3, 7], claim: true}], segs);
+  const buttons = h.all(body).filter(n => n.className === 'source');
+  assert.deepEqual(buttons.map(b => b.textContent), ['00:00:03 Mic', '00:00:07 System']);
+  assert.equal(buttons[0]['aria-label'], 'Show source at 00:00:03 on the microphone track in the transcript');
 });

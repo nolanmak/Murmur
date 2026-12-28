@@ -1412,15 +1412,15 @@ async fn a_paid_summary_records_what_its_tokens_cost_at_list_price() {
         // 2000 out at $25 = $0.18. Call B on Sonnet 5: 500 at $2, 10000 read
         // at 0.1x, 300 out at $10 = $0.006.
         assert_eq!(
-            db.meetings().summary_cost_micros(&id).unwrap(),
+            db.meetings().cost_micros(&id).unwrap(),
             Some(186_000 * runs),
             "every version was paid for"
         );
-        assert_eq!(db.summary_spend_this_month().unwrap(), 186_000 * runs);
+        assert_eq!(db.model_spend_this_month().unwrap(), 186_000 * runs);
     }
     // The money stays spent when the meeting goes.
     db.delete_meeting(&id).unwrap();
-    assert_eq!(db.summary_spend_this_month().unwrap(), 372_000);
+    assert_eq!(db.model_spend_this_month().unwrap(), 372_000);
 }
 
 #[tokio::test]
@@ -1473,4 +1473,150 @@ async fn a_summary_stores_which_segments_each_line_cites() {
     assert!(lines[sources[1].line].starts_with("This is the third week"));
     assert!(sources[1].segments.is_empty() && sources[2].segments.is_empty());
     assert_eq!(sources.len(), 3);
+}
+
+#[tokio::test]
+async fn a_title_and_a_failed_summary_are_counted_because_they_were_billed() {
+    let dir = tmpdir("cost-other");
+    let mut db = db_at(&dir);
+    let id = seeded_meeting(&mut db, &dir);
+    db.put_setting(
+        "summarize",
+        r#"{"policy":"anthropic","acknowledged_egress":true}"#,
+    )
+    .unwrap();
+    let billed = |text: &str, stop: &str| {
+        serde_json::json!({
+            "content": [{"type": "text", "text": text}], "stop_reason": stop,
+            "usage": {"input_tokens": 1_000, "output_tokens": 100},
+        })
+    };
+    let title = Arc::new(MockTransport::new().with_json(billed("Numbers review", "end_turn")));
+    summarize::title_meeting_with(&mut db, &anthropic(), &id, title)
+        .await
+        .unwrap();
+    // Haiku 4.5: 1000 in at $1, 100 out at $5.
+    assert_eq!(db.meetings().cost_micros(&id).unwrap(), Some(1_500));
+
+    // Call A ran out of room, so nothing is stored. It still cost 1000 in at
+    // $5 and 100 out at $25 on Opus 5.
+    let cut = Arc::new(MockTransport::new().with_json(billed("Half a", "max_tokens")));
+    summarize::summarize_meeting_with(&mut db, &anthropic(), &id, &general(), cut)
+        .await
+        .unwrap_err();
+    assert!(db.meetings().current_summary(&id).unwrap().is_none());
+    assert_eq!(db.meetings().cost_micros(&id).unwrap(), Some(9_000));
+    assert_eq!(db.model_spend_this_month().unwrap(), 9_000);
+}
+
+#[tokio::test]
+async fn an_estimate_counts_the_exact_requests_and_generates_nothing() {
+    let dir = tmpdir("estimate");
+    let mut db = db_at(&dir);
+    let id = seeded_meeting(&mut db, &dir);
+    db.put_setting(
+        "summarize",
+        r#"{"policy":"anthropic","acknowledged_egress":true}"#,
+    )
+    .unwrap();
+    let counter = Arc::new(
+        MockTransport::new()
+            .with_json(serde_json::json!({"input_tokens": 20_000}))
+            .with_json(serde_json::json!({"input_tokens": 18_000})),
+    );
+    let estimate =
+        summarize::estimate_summary(&mut db, &anthropic(), &id, &general(), Arc::clone(&counter))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(estimate.input_tokens, 38_000);
+    // 20000 at $5 and 18000 at $2, both written to the cache at 1.25x, plus
+    // the usual answers: 2000 at $25 and 500 at $10.
+    assert_eq!(estimate.cost_micros, 125_000 + 45_000 + 50_000 + 5_000);
+    assert!(estimate.max_cost_micros.unwrap() > estimate.cost_micros);
+    assert_eq!(db.meetings().cost_micros(&id).unwrap(), None);
+
+    // Counted by the provider, on the same bytes the run then sends.
+    let run = priced_replies();
+    summarize::summarize_meeting_with(&mut db, &anthropic(), &id, &general(), Arc::clone(&run))
+        .await
+        .unwrap();
+    assert_eq!(counter.call_count(), 2);
+    for (counted, sent) in counter.requests().iter().zip(run.requests()) {
+        assert_eq!(counted.url, format!("{}/count_tokens", sent.url));
+        for field in ["model", "system", "messages", "output_config"] {
+            assert_eq!(counted.body[field], sent.body[field], "{field}");
+        }
+        // The counting endpoint refuses fields it does not know.
+        assert!(counted.body.get("max_tokens").is_none());
+    }
+}
+
+#[tokio::test]
+async fn an_estimate_is_refused_like_the_run_would_be_and_absent_when_nothing_is_billed() {
+    let dir = tmpdir("estimate-off");
+    let mut db = db_at(&dir);
+    let id = seeded_meeting(&mut db, &dir);
+    db.put_setting("summarize", r#"{"policy":"off"}"#).unwrap();
+    let mock = Arc::new(MockTransport::new());
+    summarize::estimate_summary(&mut db, &anthropic(), &id, &general(), Arc::clone(&mock))
+        .await
+        .unwrap_err();
+
+    db.put_setting(
+        "summarize",
+        r#"{"policy":"claude_cli","acknowledged_egress":true}"#,
+    )
+    .unwrap();
+    let cli = Engine::ClaudeCli {
+        binary: "/does-not-exist".into(),
+        settings_version: None,
+    };
+    let none = summarize::estimate_summary(&mut db, &cli, &id, &general(), Arc::clone(&mock))
+        .await
+        .unwrap();
+    assert!(none.is_none(), "a subscription is not billed by the token");
+    assert_eq!(mock.call_count(), 0, "nothing left this Mac");
+}
+
+#[tokio::test]
+async fn a_summary_records_which_words_the_user_typed() {
+    let dir = tmpdir("origin");
+    let mut db = db_at(&dir);
+    let id = seeded_meeting(&mut db, &dir);
+    db.put_setting(
+        "summarize",
+        r#"{"policy":"anthropic","acknowledged_egress":true}"#,
+    )
+    .unwrap();
+    db.meetings()
+        .upsert_note(&id, "Q3 numbers\nask legal", &[])
+        .unwrap();
+    // No citations at all, so nothing may be called uncited.
+    let transport = Arc::new(
+        MockTransport::new()
+            .with_json(reply(
+                "## Q3 numbers\n- They were above target, and nobody had expected that so early in the whole of this quarter.\n- Ask legal: Dana will",
+            ))
+            .with_json(reply(
+                r#"{"action_items":[],"decisions":[],"open_questions":[],"follow_ups":[],"topics":[]}"#,
+            )),
+    );
+    summarize::summarize_meeting_with(&mut db, &anthropic(), &id, &general(), transport)
+        .await
+        .unwrap();
+    let summary = db.meetings().current_summary(&id).unwrap().unwrap();
+    let lines: Vec<&str> = summary.body_md.split('\n').collect();
+    let sources = summary.sources.unwrap();
+    let marked: Vec<_> = sources
+        .iter()
+        .map(|s| (lines[s.line], s.user_words, s.claim))
+        .collect();
+    assert_eq!(
+        marked,
+        [
+            ("## Q3 numbers", 2, false),
+            ("- Ask legal: Dana will", 2, false)
+        ]
+    );
 }

@@ -45,6 +45,7 @@ pub mod serve;
 pub mod session;
 pub mod share;
 pub mod speechd;
+pub(crate) mod spend;
 pub mod stt;
 pub mod summarize;
 mod summary_checkpoint;

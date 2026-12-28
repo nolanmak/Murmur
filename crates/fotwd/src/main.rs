@@ -2962,7 +2962,30 @@ async fn summarize_command(root: PathBuf, meeting_id: String, slug: Option<Strin
     let selected = template.template();
     println!("  template   : {} ({})", selected.name, selected.slug);
 
-    match fotwd::summarize::summarize_meeting_manually(&mut db, store, &meeting_id, template).await
+    // Only for an engine billed by the token, and before anything is spent.
+    let estimate = |estimate: &fotwd::summarize::Estimate| match estimate {
+        Ok(cost) => {
+            let dollars = |micros: i64| format!("${:.2}", micros as f64 / 1e6);
+            let most = cost
+                .max_cost_micros
+                .map(|most| format!(", at most {}", dollars(most)))
+                .unwrap_or_default();
+            println!(
+                "  estimate   : about {} tokens in, about {}{most}",
+                cost.input_tokens,
+                dollars(cost.cost_micros)
+            );
+        }
+        Err(e) => println!("  estimate   : not available ({e})"),
+    };
+    match fotwd::summarize::summarize_meeting_manually(
+        &mut db,
+        store,
+        &meeting_id,
+        template,
+        estimate,
+    )
+    .await
     {
         Ok(fotwd::summarize::ManualSummary {
             outcome: out,
