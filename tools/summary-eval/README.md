@@ -91,6 +91,8 @@ What the output shows, beyond the numbers:
 
 The 0.6B model had failed the same way on another two-hour test meeting (#552). Three models stopping at the same limit suggests that the app's limit for one answer, an eighth of the context, is part of the cause. The other models were not tried on it.
 
+These runs predate a change to the app: an answer that reaches the limit is now thrown away, and the part it was about is halved and asked about again. A merge that is too long is asked for once more in fewer words, and if that fails the finished parts are kept one after another with a note above them. That is tested with a fake model only. No real model has been run on the long fixture since.
+
 **Not a performance qualification.** Another build ran on the same Mac during parts of the runs, so times can be too long. These are not the 20 warm and 5 cold trials on frozen 10- and 60-minute inputs, and there was no 30-minute sustained run. One Mac was used. Loading took 17 to 24 s, including the hash check.
 
 ## Evidence and remaining gates

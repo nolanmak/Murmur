@@ -90,6 +90,13 @@ pub enum Warning {
         /// How many chunks.
         chunks: usize,
     },
+    /// Merging the parts kept reaching the output length limit, so the
+    /// document is the finished notes of its parts one after another. Nothing
+    /// is missing, but a point can appear twice.
+    PartsNotMerged {
+        /// How many separate parts the document holds.
+        parts: usize,
+    },
     /// Call B's answer could not be read as an extraction (#75).
     ///
     /// A summary with no action items beats no summary, so the run keeps Call
@@ -204,16 +211,63 @@ pub type ProgressFn<'a> = dyn Fn(usize, usize) + Send + Sync + 'a;
 /// The calls of one run, counted for whoever is watching.
 struct Steps<'a> {
     done: std::sync::atomic::AtomicUsize,
-    total: usize,
+    total: std::sync::atomic::AtomicUsize,
     report: Option<&'a ProgressFn<'a>>,
 }
 
 impl Steps<'_> {
     fn finished_one(&self) {
-        let done = 1 + self.done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.finished_one_needing(0);
+    }
+
+    /// One call finished, and its answer means `more` that were not planned.
+    fn finished_one_needing(&self, more: usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let total = more + self.total.fetch_add(more, Relaxed);
+        let done = 1 + self.done.fetch_add(1, Relaxed);
         if let Some(report) = self.report {
-            report(done, self.total);
+            report(done, total);
         }
+    }
+}
+
+/// How often one part of a meeting may be halved because the answer about it
+/// was too long. A model that never stops writing would otherwise be asked
+/// about every single line.
+const MAX_SPLITS: usize = 4;
+
+/// The answer about one part of a meeting, or the halves to ask about instead.
+enum Answer {
+    Whole(LlmResponse),
+    TooLong([Chunk; 2]),
+}
+
+/// What Call A made of the meeting.
+struct Prose {
+    blocks: Vec<AnnotatedBlock>,
+    usage: Usage,
+    /// Parts of the transcript that were read one at a time.
+    parts: usize,
+    /// Separate documents that `blocks` holds, one after another.
+    unmerged: usize,
+}
+
+/// Finished notes covering consecutive parts of a meeting.
+struct Notes {
+    blocks: Vec<AnnotatedBlock>,
+    /// More than one if they could not be merged.
+    documents: usize,
+}
+
+impl Notes {
+    /// `self` and then `next`, as they are.
+    fn followed_by(mut self, mut next: Self) -> Self {
+        if let Some(first) = next.blocks.first_mut() {
+            first.text.insert_str(0, "\n\n");
+        }
+        self.blocks.append(&mut next.blocks);
+        self.documents += next.documents;
+        self
     }
 }
 
@@ -391,13 +445,18 @@ impl<'a> Pipeline<'a> {
         let steps = Steps {
             done: std::sync::atomic::AtomicUsize::new(0),
             // Each part is read twice: for the text and for the items.
-            total: 2 * chunks.len() + merges,
+            total: std::sync::atomic::AtomicUsize::new(2 * chunks.len() + merges),
             report: self.progress,
         };
         if let Some(report) = self.progress {
-            report(0, steps.total);
+            report(0, 2 * chunks.len() + merges);
         }
-        let (blocks, usage_a) = self
+        let Prose {
+            blocks,
+            usage: usage_a,
+            parts,
+            unmerged,
+        } = self
             .run_call_a(
                 document,
                 (user_notes, anchors, duration_ms),
@@ -432,10 +491,12 @@ impl<'a> Pipeline<'a> {
         if self.expects_cache_hit() && usage_b.cache_read_input_tokens == 0 {
             warnings.push(Warning::CachePrefixMissed);
         }
-        if plan.is_map_reduce() {
-            warnings.push(Warning::MapReduced {
-                chunks: chunks.len(),
-            });
+        let map_reduced = plan.is_map_reduce() || parts > 1;
+        if map_reduced {
+            warnings.push(Warning::MapReduced { chunks: parts });
+        }
+        if unmerged > 1 {
+            warnings.push(Warning::PartsNotMerged { parts: unmerged });
         }
 
         Ok(SummaryOutcome {
@@ -447,7 +508,7 @@ impl<'a> Pipeline<'a> {
             prompt_version: system.version(),
             usage_a,
             usage_b,
-            map_reduced: plan.is_map_reduce(),
+            map_reduced,
         })
     }
 
@@ -481,25 +542,43 @@ impl<'a> Pipeline<'a> {
             match fit {
                 Ok(()) => fitted.push(chunk),
                 Err(SummarizeError::ContextOverflow { .. }) if indices.len() > 1 => {
-                    let mid = indices.len() / 2;
-                    // A single segment of overlap provides context and every
-                    // split still shrinks, including two-segment leaves.
-                    let overlap = usize::from(indices.len() >= 4);
-                    pending.push(Chunk {
-                        segments: indices[mid - overlap..].to_vec(),
-                        overlap_segments: overlap,
-                        tokens: 0,
-                    });
-                    pending.push(Chunk {
-                        segments: indices[..mid].to_vec(),
-                        overlap_segments: chunk.overlap_segments.min(mid),
-                        tokens: 0,
-                    });
+                    let [first, second] = halves(&chunk);
+                    pending.push(second);
+                    pending.push(first);
                 }
                 Err(error) => return Err(error),
             }
         }
         Ok(fitted)
+    }
+
+    /// Ask about one part of the meeting. On a local model, an answer that
+    /// reached the length limit is thrown away and the part is halved instead:
+    /// the limit is the app's own and says nothing about the meeting.
+    async fn ask(
+        &self,
+        adapter: &dyn LlmAdapter,
+        request: &LlmRequest,
+        (chunk, splits): (&Chunk, usize),
+        extra_merges: usize,
+        steps: &Steps<'_>,
+    ) -> Result<Answer, SummarizeError> {
+        match adapter.complete(request).await {
+            Ok(response) => {
+                steps.finished_one();
+                response.ensure_complete()?;
+                Ok(Answer::Whole(response))
+            }
+            Err(SummarizeError::OutputLimit(_))
+                if self.uses_segment_markers()
+                    && splits < MAX_SPLITS
+                    && chunk.segments.len() > 1 =>
+            {
+                steps.finished_one_needing(2 + extra_merges);
+                Ok(Answer::TooLong(halves(chunk)))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn uses_segment_markers(&self) -> bool {
@@ -572,19 +651,28 @@ impl<'a> Pipeline<'a> {
         system: &SystemPrompt,
         chunks: &[Chunk],
         steps: &Steps<'_>,
-    ) -> Result<(Vec<AnnotatedBlock>, Usage), SummarizeError> {
+    ) -> Result<Prose, SummarizeError> {
         let mut usage = Usage::default();
+        let mut parts = 0;
         let mut mapped: Vec<Vec<AnnotatedBlock>> = Vec::new();
         // Each level holds at most one aggregate. Reductions consume two
         // adjacent ranges, keeping unfinished prose logarithmic in chunk count.
-        let mut levels: Vec<Option<Vec<AnnotatedBlock>>> = Vec::new();
+        let mut levels: Vec<Option<Notes>> = Vec::new();
         let markers = self.uses_segment_markers();
 
-        for chunk in chunks {
+        let mut pending: Vec<_> = chunks.iter().rev().map(|c| (c.clone(), 0)).collect();
+        while let Some((chunk, splits)) = pending.pop() {
             let request = self.prose_request(document, system, &chunk.segments, notes);
-            let response = self.prose.complete(&request).await?;
-            steps.finished_one();
-            response.ensure_complete()?;
+            let asked = self.ask(self.prose, &request, (&chunk, splits), 1, steps);
+            let response = match asked.await? {
+                Answer::Whole(response) => response,
+                Answer::TooLong([first, second]) => {
+                    pending.push((second, splits + 1));
+                    pending.push((first, splits + 1));
+                    continue;
+                }
+            };
+            parts += 1;
             // Per chunk, not only overall (#334): under map-reduce a blank
             // chunk would otherwise vanish into the merge, and the summary
             // would silently say nothing about that part of the meeting.
@@ -595,7 +683,7 @@ impl<'a> Pipeline<'a> {
                     chunk.segments.binary_search(&id).is_ok()
                 })
             } else {
-                remap_citations(&response.blocks, chunk)
+                remap_citations(&response.blocks, &chunk)
             };
             ensure_prose(
                 &blocks
@@ -604,13 +692,16 @@ impl<'a> Pipeline<'a> {
                     .collect::<String>(),
             )?;
             if markers {
-                let mut current = blocks;
+                let mut current = Notes {
+                    blocks,
+                    documents: 1,
+                };
                 let mut level = 0;
                 while let Some(previous) = levels.get_mut(level).and_then(Option::take) {
-                    let (blocks, spent) = self
-                        .reduce(system, &[previous, current], document, steps)
+                    let (merged, spent) = self
+                        .merge_notes(system, previous, current, document, steps)
                         .await?;
-                    current = blocks;
+                    current = merged;
                     usage = add(usage, spent);
                     level += 1;
                 }
@@ -626,23 +717,80 @@ impl<'a> Pipeline<'a> {
 
         if markers {
             let mut remaining = levels.into_iter().flatten();
-            let mut current = remaining.next().unwrap_or_default();
+            let mut current = remaining.next().unwrap_or(Notes {
+                blocks: Vec::new(),
+                documents: 1,
+            });
             for previous in remaining {
-                let (blocks, spent) = self
-                    .reduce(system, &[previous, current], document, steps)
+                let (merged, spent) = self
+                    .merge_notes(system, previous, current, document, steps)
                     .await?;
-                current = blocks;
+                current = merged;
                 usage = add(usage, spent);
             }
-            return Ok((current, usage));
+            return Ok(Prose {
+                blocks: current.blocks,
+                usage,
+                parts,
+                unmerged: current.documents,
+            });
         }
 
-        if mapped.len() <= 1 {
-            return Ok((mapped.into_iter().next().unwrap_or_default(), usage));
-        }
+        let blocks = if mapped.len() <= 1 {
+            mapped.into_iter().next().unwrap_or_default()
+        } else {
+            let (reduced, spent) = self.reduce(system, &mapped, document, steps, false).await?;
+            usage = add(usage, spent);
+            reduced
+        };
+        Ok(Prose {
+            blocks,
+            usage,
+            parts,
+            unmerged: 1,
+        })
+    }
 
-        let (reduced, reduce_usage) = self.reduce(system, &mapped, document, steps).await?;
-        Ok((reduced, add(usage, reduce_usage)))
+    /// Merge two neighbouring notes on a local model.
+    ///
+    /// Two notes of the longest allowed length have to become one of that same
+    /// length, so the model can run out of room however good it is. It is then
+    /// asked once more for fewer words. If that fails too, both notes are kept
+    /// as they are: each is a finished answer, and a cut one is not.
+    async fn merge_notes(
+        &self,
+        system: &SystemPrompt,
+        previous: Notes,
+        current: Notes,
+        document: &TranscriptDocument,
+        steps: &Steps<'_>,
+    ) -> Result<(Notes, Usage), SummarizeError> {
+        let pair = [previous.blocks, current.blocks];
+        for shorter in [false, true] {
+            match self.reduce(system, &pair, document, steps, shorter).await {
+                Ok((blocks, usage)) => {
+                    let documents = 1;
+                    return Ok((Notes { blocks, documents }, usage));
+                }
+                Err(SummarizeError::OutputLimit(_)) => {
+                    steps.finished_one_needing(usize::from(!shorter));
+                }
+                // Notes that were kept side by side can outgrow the context.
+                Err(SummarizeError::ContextOverflow { .. })
+                    if previous.documents + current.documents > 2 =>
+                {
+                    steps.finished_one();
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let [first, second] = pair;
+        let notes = |blocks, documents| Notes { blocks, documents };
+        Ok((
+            notes(first, previous.documents).followed_by(notes(second, current.documents)),
+            Usage::default(),
+        ))
     }
 
     /// Merge per-chunk notes into one document.
@@ -658,6 +806,7 @@ impl<'a> Pipeline<'a> {
         mapped: &[Vec<AnnotatedBlock>],
         document: &TranscriptDocument,
         steps: &Steps<'_>,
+        shorter: bool,
     ) -> Result<(Vec<AnnotatedBlock>, Usage), SummarizeError> {
         let sections: Vec<String> = mapped
             .iter()
@@ -704,6 +853,15 @@ impl<'a> Pipeline<'a> {
                  Preserve names, numbers, negations and explicit uncertainty. Report contradictions \
                  as disagreements.",
             );
+            if shorter {
+                // Markers cost tokens too, so half the limit is what fits.
+                request.instruction.push_str(&format!(
+                    "\nAn earlier attempt ran out of room. Write at most {} words in total. Keep \
+                     every decision, commitment, disagreement, name and number, and leave out \
+                     background.",
+                    (request.max_output_tokens / 2).max(1)
+                ));
+            }
         } else {
             request.instruction.push_str("\n\n");
             request.instruction.push_str(&sections);
@@ -816,11 +974,18 @@ impl<'a> Pipeline<'a> {
         let mut usage = Usage::default();
         let mut failures = Vec::new();
 
-        for chunk in chunks {
+        let mut pending: Vec<_> = chunks.iter().rev().map(|c| (c.clone(), 0)).collect();
+        while let Some((chunk, splits)) = pending.pop() {
             let request = self.extraction_request(document, system, &chunk.segments);
-            let response = self.extraction.complete(&request).await?;
-            steps.finished_one();
-            response.ensure_complete()?;
+            let asked = self.ask(self.extraction, &request, (&chunk, splits), 0, steps);
+            let response = match asked.await? {
+                Answer::Whole(response) => response,
+                Answer::TooLong([first, second]) => {
+                    pending.push((second, splits + 1));
+                    pending.push((first, splits + 1));
+                    continue;
+                }
+            };
             // Added before the parse, so a chunk whose answer we could not use
             // is still paid for in the running total (SUM-11). Those tokens
             // were spent either way.
@@ -971,6 +1136,25 @@ fn balanced_end(bytes: &[u8], start: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// Both halves of a part with more than one line. One line of overlap gives
+/// context, and every half is still smaller, including two-line parts.
+fn halves(chunk: &Chunk) -> [Chunk; 2] {
+    let mid = chunk.segments.len() / 2;
+    let overlap = usize::from(chunk.segments.len() >= 4);
+    [
+        Chunk {
+            segments: chunk.segments[..mid].to_vec(),
+            overlap_segments: chunk.overlap_segments.min(mid),
+            tokens: 0,
+        },
+        Chunk {
+            segments: chunk.segments[mid - overlap..].to_vec(),
+            overlap_segments: overlap,
+            tokens: 0,
+        },
+    ]
 }
 
 fn merge(into: &mut Extraction, from: Extraction) {
@@ -1343,6 +1527,208 @@ mod tests {
                     .flat_map(|block| &block.citations)
                     .any(|citation| citation.start_block_index == id)
             );
+        }
+    }
+
+    /// A local model whose answers may hold at most `limit` lines or items.
+    /// It cites every segment it reads, so nothing can go missing unseen.
+    struct ShortAnswers {
+        limit: usize,
+        /// Whether a merge that is asked to be brief manages it.
+        brief: bool,
+        calls: std::sync::Mutex<Vec<(&'static str, usize)>>,
+    }
+
+    impl ShortAnswers {
+        fn new(limit: usize, brief: bool) -> Self {
+            Self {
+                limit,
+                brief,
+                calls: std::sync::Mutex::default(),
+            }
+        }
+        fn count(&self, kind: &str) -> usize {
+            let calls = self.calls.lock().unwrap();
+            calls.iter().filter(|(k, _)| *k == kind).count()
+        }
+    }
+
+    impl LlmAdapter for ShortAnswers {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                usable_context_tokens: 32_768,
+                max_output_tokens: 1_024,
+                strict_json_schema: true,
+                ..Capabilities::local_default()
+            }
+        }
+        fn model_id(&self) -> &str {
+            "short-answers"
+        }
+        fn complete<'a>(
+            &'a self,
+            request: &'a LlmRequest,
+        ) -> crate::transport::BoxFuture<'a, Result<LlmResponse, SummarizeError>> {
+            Box::pin(async move {
+                let (kind, size, text) = match &request.document {
+                    Some(source) if request.output_format.is_none() => {
+                        let lines: Vec<_> = source
+                            .indices
+                            .iter()
+                            .map(|id| format!("Fact {id} [[seg:{id}]]"))
+                            .collect();
+                        ("text", lines.len(), lines.join("\n"))
+                    }
+                    Some(source) => {
+                        let items: Vec<_> = source
+                            .indices
+                            .iter()
+                            .map(|id| {
+                                json!({
+                                    "text": format!("Do task {id}"), "owner": null, "due": null,
+                                    "due_raw": null, "confidence": "explicit",
+                                    "evidence_segment_ids": [id],
+                                    "evidence_quote": source.document.segment(*id).unwrap().text,
+                                })
+                            })
+                            .collect();
+                        let body = json!({
+                            "action_items": items, "decisions": [], "open_questions": [],
+                            "follow_ups": [], "topics": []
+                        });
+                        ("items", source.indices.len(), body.to_string())
+                    }
+                    None if self.brief && request.instruction.contains("words in total") => {
+                        ("brief", 1, "Short version [[seg:0]]".into())
+                    }
+                    None => {
+                        let lines: std::collections::BTreeSet<_> = request
+                            .user_notes
+                            .as_deref()
+                            .unwrap()
+                            .lines()
+                            .filter(|line| line.starts_with("Fact "))
+                            .collect();
+                        let text = lines.iter().copied().collect::<Vec<_>>().join("\n");
+                        ("merge", lines.len(), text)
+                    }
+                };
+                self.calls.lock().unwrap().push((kind, size));
+                if size > self.limit {
+                    return Err(SummarizeError::OutputLimit("length limit".into()));
+                }
+                Ok(LlmResponse {
+                    blocks: vec![AnnotatedBlock {
+                        text,
+                        citations: vec![],
+                    }],
+                    stop_reason: Some("end_turn".into()),
+                    usage: Usage::default(),
+                })
+            })
+        }
+    }
+
+    /// `count` lines of 100 words each.
+    fn wordy_meeting(count: u64) -> TranscriptDocument {
+        let segments: Vec<_> = (0..count)
+            .map(|i| {
+                segment(
+                    &format!("{i:04}"),
+                    if i % 2 == 0 { "S0" } else { "S1" },
+                    i * 12_000,
+                    (i + 1) * 12_000,
+                    &format!("line {i} {}", "synthetic ".repeat(98)),
+                )
+            })
+            .collect();
+        TranscriptDocument::from_segments(&segments)
+    }
+
+    fn cited(outcome: &SummaryOutcome) -> std::collections::BTreeSet<usize> {
+        let citations = outcome.blocks.iter().flat_map(|block| &block.citations);
+        citations.map(|c| c.start_block_index).collect()
+    }
+
+    #[test]
+    fn a_sixty_thousand_word_meeting_finishes_when_answers_reach_their_limit() {
+        let document = wordy_meeting(600);
+        let model = ShortAnswers::new(40, false);
+        let steps = std::sync::Mutex::new(Vec::new());
+        let progress = |done, total| steps.lock().unwrap().push((done, total));
+        let outcome = block_on(
+            Pipeline::new(&model, &model)
+                .with_progress(&progress)
+                .run(&document, ""),
+        )
+        .unwrap();
+
+        let all: std::collections::BTreeSet<_> = (0..600).collect();
+        assert_eq!(cited(&outcome), all, "every part is in the document");
+        let items = &outcome.validation.extraction.action_items;
+        let tasks: std::collections::BTreeSet<_> = items
+            .iter()
+            .map(|item| item.evidence_segment_ids[0])
+            .collect();
+        assert_eq!(tasks.len(), 600, "every item is kept");
+        assert_eq!(items.len(), 600, "a line two parts share counts once");
+        // The merges never fit either, and the reader is told.
+        assert!(outcome.map_reduced);
+        assert!(
+            outcome
+                .warnings
+                .iter()
+                .any(|w| matches!(w, Warning::PartsNotMerged { parts } if *parts > 1))
+        );
+
+        // The total grows with the extra calls and is reached only at the end.
+        let steps = steps.into_inner().unwrap();
+        let (last, before) = steps.split_last().unwrap();
+        assert_eq!(last.0, last.1);
+        assert!(before.iter().all(|(done, total)| done < total), "{steps:?}");
+    }
+
+    #[test]
+    fn a_short_meeting_with_too_much_to_say_is_split_too() {
+        let model = ShortAnswers::new(5, true);
+        let outcome = block_on(Pipeline::new(&model, &model).run(&wordy_meeting(8), "")).unwrap();
+        // One part became two, which were then merged.
+        assert_eq!(outcome.markdown(), "Short version");
+        assert!(outcome.map_reduced);
+        assert!(
+            outcome
+                .warnings
+                .contains(&Warning::MapReduced { chunks: 2 })
+        );
+        assert_eq!(outcome.validation.extraction.action_items.len(), 8);
+    }
+
+    #[test]
+    fn a_merge_that_is_too_long_is_asked_for_again_in_fewer_words() {
+        let model = ShortAnswers::new(5, true);
+        let outcome = block_on(Pipeline::new(&model, &model).run(&wordy_meeting(8), "")).unwrap();
+        assert_eq!((model.count("merge"), model.count("brief")), (1, 1));
+        assert!(
+            !outcome
+                .warnings
+                .iter()
+                .any(|w| matches!(w, Warning::PartsNotMerged { .. }))
+        );
+    }
+
+    /// The limitation: one line whose own answer is too long cannot be split,
+    /// and a model that never stops writing is not asked for ever. The run
+    /// fails; a cut answer is never presented as a summary.
+    #[test]
+    fn an_answer_that_never_fits_still_fails_after_a_few_calls() {
+        for lines in [1, 600] {
+            let model = ShortAnswers::new(0, true);
+            let result = block_on(Pipeline::new(&model, &model).run(&wordy_meeting(lines), ""));
+            assert!(
+                matches!(result, Err(SummarizeError::OutputLimit(_))),
+                "{result:?}"
+            );
+            assert!(model.count("text") <= 5, "{}", model.count("text"));
         }
     }
 
@@ -2646,9 +3032,10 @@ mod tests {
             &document(),
             &Steps {
                 done: 0.into(),
-                total: 1,
+                total: 1.into(),
                 report: None,
             },
+            false,
         ));
         assert!(
             matches!(result, Err(SummarizeError::ContextOverflow { .. })),
