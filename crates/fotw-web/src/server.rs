@@ -275,6 +275,7 @@ fn routes(state: AppState) -> Router {
             "/api/settings/summarize",
             get(api::summarize_settings).post(api::summarize_set_settings),
         )
+        .route("/api/summaries/local", get(api::local_summaries))
         // Attendee release (#326 5.1, 5.7), inside `routes()` so the ingress
         // guard wraps them: they answer with recipients and stored mail.
         .route(

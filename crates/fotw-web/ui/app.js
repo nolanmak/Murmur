@@ -107,6 +107,7 @@ const el = {
   sumSave: document.getElementById("sum-save"),
   sumStatus: document.getElementById("sum-status"),
   sumSpend: document.getElementById("sum-spend"),
+  sumLocalWork: document.getElementById("sum-local-work"),
 };
 
 // --------------------------------------------------------------- ING-10
@@ -616,15 +617,22 @@ function renderDetail(detail) {
     // broken" and "engine fine" all rendered as the same blank space, and 33
     // meetings sat in that state without a word anywhere the user could see.
     const why = noSummaryReason(detail);
-    if (why) {
+    if (why || localWork?.enabled) {
       const section = document.createElement("section");
+      section.id = "missing-summary";
       section.className = "summary summary-missing";
       section.appendChild(text("h3", "Summary"));
-      // Through `text()`, which sets textContent: `enrich_detail` carries an
-      // engine subprocess's stderr, and that subprocess was just fed an
-      // untrusted transcript. Nothing here builds markup from it (ING-11).
-      section.appendChild(text("p", why, "empty"));
+      if (why) {
+        // Through `text()`, which sets textContent: `enrich_detail` carries an
+        // engine subprocess's stderr, and that subprocess was just fed an
+        // untrusted transcript. Nothing here builds markup from it (ING-11).
+        const reason = text("p", why, "empty");
+        reason.id = "no-summary-reason";
+        section.appendChild(reason);
+      }
+      if (localWork?.enabled) section.appendChild(localWorkHost());
       el.detail.appendChild(section);
+      if (localWork?.enabled) paintLocalWork();
     }
   }
 
@@ -889,12 +897,106 @@ function noSummaryReason(detail) {
         (detail.enrich_detail || "unknown binary")
       );
     case "deferred":
-      return "Summary paused — it is made on this Mac, so it waits while a recording is in progress. It continues within an hour of the recording ending.";
+      if (detail.enrich_detail) return "Summary not finished yet. " + detail.enrich_detail;
+      return "Summary paused — it is made on this Mac, so it waits while a recording is in progress. It continues when the recording ends.";
     case "failed":
       return "Summary failed: " + (detail.enrich_detail || "no reason was recorded");
     default:
       return null;
   }
+}
+
+// ------------------------------- on-device summaries: what runs, what waits
+
+const LOCAL_WORK_BUSY_MS = 2000;
+const LOCAL_WORK_IDLE_MS = 30000;
+let localWork = null;
+let localWorkTimer = null;
+
+// What to say about one meeting's on-device summary, or null for nothing.
+function localWorkFor(work, id) {
+  if (!work || !work.enabled) return null;
+  const line = (words, completed = 0, total = 0) => ({ text: words, completed, total });
+  const run = work.runs.find(run => run.meeting_id === id);
+  if (run) {
+    switch (run.phase) {
+      case "queued": return line("Waiting for the model on this Mac. One summary is made at a time.");
+      case "loading": return line("Loading the model on this Mac.");
+      case "releasing": return line("Finished. Giving the model’s memory back.");
+      default: return run.total
+        ? line("Summarizing on this Mac.", run.completed, run.total)
+        : line("Working on this Mac.");
+    }
+  }
+  const at = work.waiting.indexOf(id);
+  if (at < 0) return null;
+  const ahead = at + work.runs.length;
+  return line("Summary queued on this Mac: " + (ahead ? ahead + " ahead of it." : "next in line.") +
+    (work.paused ? " It waits until the recording ends." : ""));
+}
+
+// The same for the settings pane, which names no meeting.
+function localWorkSummary(work) {
+  if (!work || !work.enabled) return "";
+  const count = work.waiting.length;
+  const waiting = count ? " " + count + (count === 1 ? " meeting waiting." : " meetings waiting.") : "";
+  const run = work.runs[0];
+  if (!run && !count) return "No on-device summary is running or waiting.";
+  if (!run) return (work.paused ? "Paused while a recording runs." : "Nothing is running.") + waiting;
+  const now = localWorkFor(work, run.meeting_id);
+  return (now.total ? "Summarizing on this Mac: " + now.completed + " of " + now.total + " steps." : now.text) + waiting;
+}
+
+// Drawn into the open meeting when it has no summary. The words change only
+// with the stage, so a screen reader is not read a number every two seconds.
+function paintLocalWork() {
+  const summary = localWorkSummary(localWork);
+  el.sumLocalWork.textContent = summary;
+  el.sumLocalWork.hidden = !summary;
+  const host = document.getElementById("local-work");
+  if (!host) return;
+  const line = localWorkFor(localWork, currentDetail?.meeting.id);
+  host.hidden = !line;
+  const reason = document.getElementById("no-summary-reason");
+  if (reason) reason.hidden = Boolean(line);
+  document.getElementById("missing-summary").hidden = !line && !reason;
+  if (!line) return;
+  const [words, bar, steps] = host.children;
+  if (words.textContent !== line.text) words.textContent = line.text;
+  bar.hidden = steps.hidden = !line.total;
+  if (line.total) {
+    bar.max = line.total;
+    bar.value = line.completed;
+    steps.textContent = line.completed + " of " + line.total + " steps";
+  }
+}
+
+function localWorkHost() {
+  const host = document.createElement("div");
+  host.id = "local-work";
+  host.hidden = true;
+  const words = text("p", "", "local-work-stage");
+  words.setAttribute("role", "status");
+  const bar = document.createElement("progress");
+  bar.setAttribute("aria-label", "Summary progress");
+  host.appendChild(words);
+  host.appendChild(bar);
+  host.appendChild(text("span", "", "meta"));
+  return host;
+}
+
+// Asks often only while something is running or about to.
+async function pollLocalWork() {
+  clearTimeout(localWorkTimer);
+  try {
+    localWork = await api("/api/summaries/local");
+  } catch (e) {
+    if (e.status === 404) return;
+  }
+  paintLocalWork();
+  if (!localWork || !localWork.enabled) return;
+  const busy = localWork.runs.length > 0 || (localWork.waiting.length > 0 && !localWork.paused);
+  localWorkTimer = setTimeout(pollLocalWork, busy ? LOCAL_WORK_BUSY_MS : LOCAL_WORK_IDLE_MS);
 }
 
 function renderHits(hits) {
@@ -2523,6 +2625,7 @@ async function loadSummarize() {
   if (!summarizePresent) return;
   try {
     renderSummarizeForm(await api("/api/settings/summarize"));
+    pollLocalWork();
   } catch (e) {
     // Not "the request failed" — this build has no engine control at all.
     summarizePresent = false;
@@ -2561,6 +2664,7 @@ async function onSummarizeSave() {
       return;
     }
     renderSummarizeForm(body);
+    pollLocalWork();
     // The open meeting's "no summary" line depends on the engine, so redraw.
     if (currentDetail) renderDetail(currentDetail);
     if (body.settings.policy === "off" || body.settings.policy === "local_only") {

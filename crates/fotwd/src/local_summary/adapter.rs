@@ -467,6 +467,7 @@ mod tests {
             threads: 1,
             load_timeout_seconds: 1,
             call_timeout_seconds: 5,
+            job_timeout_seconds: 60,
         }
     }
 
@@ -704,6 +705,17 @@ mod tests {
             )
             .await
         };
+        let named = crate::summarize::title_meeting_with(
+            &mut db,
+            &engine,
+            &id,
+            Arc::new(MockTransport::new()),
+        )
+        .await;
+        assert!(
+            matches!(named, Err(crate::summarize::SummarizeRunError::Deferred)),
+            "{named:?}"
+        );
         let deferred = run(&mut db).await;
         assert!(
             matches!(deferred, Err(crate::summarize::SummarizeRunError::Deferred)),
@@ -724,6 +736,109 @@ mod tests {
         adapter.shutdown().await.unwrap();
         done.unwrap();
         assert!(db.meetings().current_summary(&id).unwrap().is_some());
+    }
+
+    /// A local-only library with one short meeting, on disk so that a session
+    /// beside it counts as a recording.
+    fn local_library(root: &std::path::Path) -> (fotw_store::Db, String) {
+        use fotw_store::{Db, DbKey, NewMeeting, NewSegment};
+        let mut db = Db::open(root.join("db.sqlite3"), &DbKey::from_bytes([0x29; 32])).unwrap();
+        db.put_setting(crate::engine::SETTINGS_KEY, r#"{"policy":"local_only"}"#)
+            .unwrap();
+        let id = db
+            .meetings()
+            .create(NewMeeting::new("test", "UTC"))
+            .unwrap();
+        db.meetings()
+            .create_transcript_with_segments(
+                &id,
+                "synthetic",
+                "synthetic",
+                true,
+                &[NewSegment::new(0, 0, 1000, "a synthetic line")],
+            )
+            .unwrap();
+        (db, id)
+    }
+
+    /// The limit is the configuration's own.
+    #[tokio::test]
+    async fn a_summary_stops_at_its_configurations_deadline() {
+        let (adapter, _) = stalled_adapter(1).await;
+        let root = tempfile::tempdir().unwrap();
+        let (mut db, id) = local_library(root.path());
+        let engine = crate::engine::LocalEngine::fixture(
+            Arc::clone(&adapter),
+            db.setting_version(crate::engine::SETTINGS_KEY).unwrap(),
+        );
+        let templates = fotw_summarize::template::TemplateSet::builtin();
+        let started = std::time::Instant::now();
+        let error = crate::summarize::summarize_meeting_with(
+            &mut db,
+            &engine,
+            &id,
+            templates.get("general").unwrap(),
+            Arc::new(fotw_summarize::testing::MockTransport::new()),
+        )
+        .await
+        .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(10));
+        // Nothing was finished, so running it again by itself would only
+        // stop at the same place.
+        assert!(
+            matches!(
+                error,
+                crate::summarize::SummarizeRunError::OutOfTime { resumes: false }
+            ),
+            "{error:?}"
+        );
+        adapter.shutdown().await.unwrap();
+    }
+
+    /// The second run used to be refused by the runtime's owner lease, and its
+    /// meeting was marked as failed.
+    #[tokio::test]
+    async fn a_second_run_waits_for_the_model_and_says_so() {
+        use fotw_web::summarize::LocalPhase;
+        let (adapter, _) = protocol_adapter("unused").await;
+        let root = tempfile::tempdir().unwrap();
+        let (db, _) = local_library(root.path());
+        let engine = crate::engine::LocalEngine::fixture(
+            Arc::clone(&adapter),
+            db.setting_version(crate::engine::SETTINGS_KEY).unwrap(),
+        );
+        // Other tests in this process take turns too.
+        let phases = || {
+            let mut runs = crate::local_run::current();
+            runs.retain(|run| run.meeting_id.starts_with("turn-"));
+            runs.into_iter()
+                .map(|run| (run.meeting_id, run.phase, run.completed, run.total))
+                .collect::<Vec<_>>()
+        };
+        let first = crate::local_run::Turn::wait(&engine, "turn-1").await;
+        first.step(3, 9);
+        let second = crate::local_run::Turn::wait(&engine, "turn-2");
+        tokio::pin!(second);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut second)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            phases(),
+            [
+                ("turn-1".to_owned(), LocalPhase::Summarizing, 3, 9),
+                ("turn-2".to_owned(), LocalPhase::Queued, 0, 0),
+            ]
+        );
+        first.releasing();
+        assert_eq!(phases()[0].1, LocalPhase::Releasing);
+        drop(first);
+        let second = second.await;
+        assert_eq!(phases(), [("turn-2".to_owned(), LocalPhase::Loading, 0, 0)]);
+        drop(second);
+        assert!(phases().is_empty());
+        adapter.shutdown().await.unwrap();
     }
 
     #[tokio::test]
@@ -921,8 +1036,8 @@ mod tests {
         adapter.shutdown().await.unwrap();
     }
 
-    #[tokio::test]
-    async fn cancelled_generation_stops_its_owned_runtime_and_cannot_be_reused() {
+    /// A runtime that takes a request and never answers it.
+    async fn stalled_adapter(job_timeout_seconds: u64) -> (Arc<LocalAdapter>, std::path::PathBuf) {
         let (process, allow_listen, listening, marker) = process::stalled_fixture();
         let config = RuntimeConfig {
             ownership_directory: "/unused".into(),
@@ -939,6 +1054,7 @@ mod tests {
             threads: 1,
             load_timeout_seconds: 1,
             call_timeout_seconds: 30,
+            job_timeout_seconds,
         };
         let adapter = LocalAdapter::owned(process, config);
         // Allow for sandbox and interpreter startup under parallel CI load.
@@ -969,6 +1085,12 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        (adapter, marker)
+    }
+
+    #[tokio::test]
+    async fn cancelled_generation_stops_its_owned_runtime_and_cannot_be_reused() {
+        let (adapter, marker) = stalled_adapter(60).await;
         let request = LlmRequest {
             model: "fixture".into(),
             system: "synthetic".into(),

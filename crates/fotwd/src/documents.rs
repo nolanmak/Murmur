@@ -462,17 +462,21 @@ fn effective_title(meeting_title: &str, model_title: &str) -> String {
 
 async fn generate<T: fotw_summarize::transport::HttpTransport + 'static>(
     engine: &crate::engine::Engine,
+    id: &str,
     input: &Input,
     prefs: &DocumentRequest,
     transport: Arc<T>,
     check: &(dyn Fn() -> Result<(), fotw_summarize::SummarizeError> + Send + Sync),
 ) -> (Result<SharingDocument, String>, Arc<crate::spend::Meter>) {
+    let turn = crate::local_run::Turn::wait(engine, id).await;
     let (adapters, model) = match adapters(engine, transport, check).await {
         Ok(built) => built,
         Err(error) => return (Err(error), Arc::default()),
     };
+    turn.step(0, 0);
     let guarded = GuardedAdapter::new(adapters.prose.as_ref(), check);
     let result = generate_with(&guarded, input, prefs, &model).await;
+    turn.releasing();
     adapters.finish().await;
     (result, adapters.meter)
 }
@@ -592,9 +596,16 @@ pub async fn prepare_automatic(
     }
     let stamp = PolicyStamp::capture(db, engine, id).map_err(|_| FAILED.to_owned())?;
     let input = prepare(db, id)?;
+    // Made in the background, so on this Mac it gives way to a recording.
+    let gate = crate::summarize::RecordingGate::new(db.path().filter(|_| engine.is_local()));
     let (doc, meter) = {
         let borrowed = Mutex::new(&mut *db);
         let check = || {
+            if gate.recording() {
+                return Err(fotw_summarize::SummarizeError::Transport(
+                    crate::summarize::SummarizeRunError::Deferred.to_string(),
+                ));
+            }
             let db = borrowed.lock().map_err(|_| changed())?;
             crate::invitees::check_egress(&db, input.sharing_names).map_err(|_| changed())?;
             stamp.check(&db)
@@ -602,6 +613,7 @@ pub async fn prepare_automatic(
         let transport = Arc::new(crate::transport::AllowlistedTransport::new());
         generate(
             engine,
+            id,
             &input,
             &DocumentRequest::default(),
             transport,
@@ -782,7 +794,7 @@ impl DocumentControl for Documents {
                 let estimate = estimate(&engine, &input, &prefs, transport, &check).await?;
                 return Ok(DocumentState { estimate, ..state });
             }
-            let (doc, meter) = generate(&engine, &input, &prefs, transport, &check).await;
+            let (doc, meter) = generate(&engine, &id, &input, &prefs, transport, &check).await;
             let db = self.db.clone();
             tokio::task::spawn_blocking(move || {
                 let mut db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -835,7 +847,7 @@ mod tests {
             "usage": {"input_tokens": 1_000, "output_tokens": 100},
         });
         let run = Arc::new(MockTransport::new().with_json(bad.clone()).with_json(bad));
-        let (draft, meter) = generate(&paid(), &input(), &prefs, run, &allow).await;
+        let (draft, meter) = generate(&paid(), "id", &input(), &prefs, run, &allow).await;
         assert!(draft.is_err());
         assert_eq!(meter.micros(), Some(2 * 7_500));
     }

@@ -454,6 +454,22 @@ impl MeetingRepo<'_> {
         Ok(out)
     }
 
+    /// Whether an on-device summary gave way to something and still waits.
+    ///
+    /// # Errors
+    ///
+    /// Propagates SQLite failures.
+    pub fn any_deferred_summary(&self) -> Result<bool> {
+        Ok(self.db.conn().query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM meetings m WHERE {AWAITING_ENRICHMENT}
+                 AND m.enrich_status = 'deferred')"
+            ),
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
     /// How many meetings [`needing_summary`](Self::needing_summary) would
     /// offer if it had no cap.
     ///

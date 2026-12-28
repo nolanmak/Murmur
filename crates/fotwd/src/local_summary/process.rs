@@ -63,6 +63,9 @@ pub struct RuntimeConfig {
     /// Declared per-call deadline including rendering and tokenization, defaulting to 120 seconds.
     #[serde(default = "default_call_timeout_seconds")]
     pub call_timeout_seconds: u64,
+    /// Declared deadline for a whole summary, defaulting to 30 minutes.
+    #[serde(default = "default_job_timeout_seconds")]
+    pub job_timeout_seconds: u64,
 }
 
 impl RuntimeConfig {
@@ -104,6 +107,10 @@ fn default_load_timeout_seconds() -> u64 {
 
 fn default_call_timeout_seconds() -> u64 {
     120
+}
+
+fn default_job_timeout_seconds() -> u64 {
+    30 * 60
 }
 
 /// Cancellation request for one owned model load. Requesting cancellation is
@@ -304,7 +311,10 @@ impl Drop for Process {
 
 // Block bootstrap lookups as well as direct sockets so the runtime cannot
 // delegate DNS or networking to a Mach service outside its process tree.
-const PROFILE: &str = "(version 1)(allow default)(deny network*)(deny mach-lookup)(allow network-inbound (local unix-socket (path-literal (param \"FOTW_SOCKET\"))))";
+/// No network, and no system service but one. Metal compiles its shaders in
+/// `MTLCompilerService`, which has no network of its own; without it the
+/// runtime aborts on its first GPU call wherever they are not cached yet.
+const PROFILE: &str = "(version 1)(allow default)(deny network*)(deny mach-lookup)(allow mach-lookup (xpc-service-name \"com.apple.MTLCompilerService\"))(allow network-inbound (local unix-socket (path-literal (param \"FOTW_SOCKET\"))))";
 
 pub(super) fn validate(config: &RuntimeConfig) -> Result<(), String> {
     if config.model_id.is_empty()
@@ -315,6 +325,7 @@ pub(super) fn validate(config: &RuntimeConfig) -> Result<(), String> {
         || config.threads == 0
         || config.load_timeout_seconds == 0
         || config.call_timeout_seconds == 0
+        || config.job_timeout_seconds == 0
         || tokio::time::Instant::now()
             .checked_add(Duration::from_secs(config.load_timeout_seconds))
             .is_none()
@@ -950,6 +961,7 @@ mod tests {
             threads: 1,
             load_timeout_seconds: 1,
             call_timeout_seconds: 1,
+            job_timeout_seconds: 1,
         };
         let lease = OwnerLease::acquire(owner.path()).unwrap();
         let error = launch(&config, &LoadCancellation::default())
@@ -993,6 +1005,7 @@ mod tests {
             threads: 1,
             load_timeout_seconds: 1,
             call_timeout_seconds: 1,
+            job_timeout_seconds: 1,
         };
         let cancellation = LoadCancellation::default();
         cancellation.cancel();

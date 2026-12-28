@@ -261,6 +261,7 @@
       "repository": "Qwen/Qwen3-8B-GGUF",
       "revision": "7c41481f57cb95916b40956ab2f0b139b296d974",
       "license": "Apache-2.0",
+      "deadlines": { "load_seconds": 120, "call_seconds": 300, "job_seconds": 3600 },
       "files": [
         {
           "name": "Qwen3-8B-Q4_K_M.gguf",
@@ -277,6 +278,7 @@
       "repository": "Qwen/Qwen3-32B-GGUF",
       "revision": "938a7432affaec9157f883a87164e2646ae17555",
       "license": "Apache-2.0",
+      "deadlines": { "load_seconds": 300, "call_seconds": 600, "job_seconds": 7200 },
       "files": [
         {
           "name": "Qwen3-32B-Q4_K_M.gguf",
@@ -293,6 +295,7 @@
       "repository": "Qwen/Qwen3-235B-A22B-GGUF",
       "revision": "211e807ecd6d37446a747409108783e39a04e80f",
       "license": "Apache-2.0",
+      "deadlines": { "load_seconds": 900, "call_seconds": 900, "job_seconds": 10800 },
       "files": [
         {
           "name": "Qwen3-235B-A22B-Q4_K_M-00001-of-00005.gguf",

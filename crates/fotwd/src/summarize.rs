@@ -129,6 +129,13 @@ pub enum SummarizeRunError {
     /// to it. What it had finished is kept, and the hourly pass resumes it.
     #[error("paused while a recording is in progress; it continues afterwards")]
     Deferred,
+    /// An on-device summary reached its configuration's time limit. `resumes`
+    /// is whether it finished any part, which a later run then starts from.
+    #[error("the on-device summary reached its time limit{}", if *resumes { "; it continues from the parts it finished" } else { " before it finished any part. Try a smaller model" })]
+    OutOfTime {
+        /// Whether running it again gets further.
+        resumes: bool,
+    },
     /// The store failed.
     #[error("store: {0}")]
     Store(#[from] fotw_store::StoreError),
@@ -211,7 +218,7 @@ pub(crate) fn recording_now(db: &Db) -> bool {
 /// Looks at the sessions on disk, as the hourly pass does, so a recording from
 /// the command line counts too. At most once a second: the caller asks ten
 /// times that often, and each look reads the sessions folder.
-struct RecordingGate {
+pub(crate) struct RecordingGate {
     sessions: Option<std::path::PathBuf>,
     looked: Mutex<Option<std::time::Instant>>,
     stopped: std::sync::atomic::AtomicBool,
@@ -219,7 +226,7 @@ struct RecordingGate {
 
 impl RecordingGate {
     /// A gate over the library at `database`; one that never closes for `None`.
-    fn new(database: Option<&std::path::Path>) -> Self {
+    pub(crate) fn new(database: Option<&std::path::Path>) -> Self {
         Self {
             sessions: database
                 .and_then(std::path::Path::parent)
@@ -230,7 +237,7 @@ impl RecordingGate {
     }
 
     /// Once true, always true: this run is over.
-    fn recording(&self) -> bool {
+    pub(crate) fn recording(&self) -> bool {
         use std::sync::atomic::Ordering;
         let Some(sessions) = &self.sessions else {
             return false;
@@ -658,6 +665,16 @@ where
     let stamp = PolicyStamp::capture(db, engine, meeting_id)?;
     let template = admitted(template, &stamp)?;
     let inputs = run_inputs(db, meeting_id)?;
+    // Someone who asked for this summary by hand has chosen to run it now.
+    let gate = RecordingGate::new(
+        db.path()
+            .filter(|_| engine.is_local() && origin == Origin::Generated),
+    );
+    let turn = crate::local_run::Turn::wait(engine, meeting_id).await;
+    // A recording may have started while it waited.
+    if gate.recording() {
+        return Err(SummarizeRunError::Deferred);
+    }
     // Two adapters. On the API they are two models. On the CLI both use the
     // subscription's own configured default: the plan's model choice belongs
     // to the user, and hardcoding a tier here would fight their settings.
@@ -667,17 +684,13 @@ where
         &transport,
         prose_model,
         extraction_model,
-        CLI_DEADLINE,
+        // A local call has its configuration's own limit.
+        engine.job_deadline().unwrap_or(CLI_DEADLINE),
     )
     .await?;
     *meter = Some(Arc::clone(&built.meter));
     let (provider_name, recorded_model) = (built.provider, built.model.clone());
 
-    // Someone who asked for this summary by hand has chosen to run it now.
-    let gate = RecordingGate::new(
-        db.path()
-            .filter(|_| engine.is_local() && origin == Origin::Generated),
-    );
     let sharing_names = !inputs.invitees.is_empty();
     let outcome = {
         let borrowed = Mutex::new(&mut *db);
@@ -705,7 +718,10 @@ where
         // What crosses this seam is the template's rendered body: untrusted
         // text that `prompt::assemble` quarantines. Parsing it earlier (SUM-08)
         // bought a located error message, not trust.
-        let pipeline = Pipeline::new(&prose, &extraction).with_config(inputs.config(template));
+        let progress = |completed, total| turn.step(completed, total);
+        let pipeline = Pipeline::new(&prose, &extraction)
+            .with_config(inputs.config(template))
+            .with_progress(&progress);
 
         let run = pipeline.run_with_anchors(
             &inputs.document,
@@ -713,20 +729,17 @@ where
             &inputs.anchors,
             inputs.duration_ms,
         );
-        let outcome = if engine.is_local() {
-            const LOCAL_JOB_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
-            tokio::time::timeout(LOCAL_JOB_DEADLINE, run)
-                .await
-                .map_err(|_| {
-                    fotw_summarize::SummarizeError::Truncated(
-                        "local summary exceeded its job deadline; retry from Summaries".into(),
-                    )
-                })
-                .and_then(|outcome| outcome)
-        } else {
-            run.await
+        let outcome = match engine.job_deadline() {
+            Some(deadline) => tokio::time::timeout(deadline, run).await.ok(),
+            None => Some(run.await),
         };
+        turn.releasing();
         built.finish().await;
+        let Some(outcome) = outcome else {
+            return Err(SummarizeRunError::OutOfTime {
+                resumes: kept_prose.kept_any() || kept_extraction.kept_any(),
+            });
+        };
         if let Err(error) = &outcome {
             kept_prose.failed(error);
             kept_extraction.failed(error);
@@ -1151,9 +1164,20 @@ where
     let model = Preset::Cheap
         .extraction_model()
         .unwrap_or("claude-haiku-4-5");
+    let gate = RecordingGate::new(db.path().filter(|_| engine.is_local()));
+    let turn = crate::local_run::Turn::wait(engine, meeting_id).await;
+    if gate.recording() {
+        return Err(SummarizeRunError::Deferred);
+    }
     let built = engine_adapters(engine, &transport, model, model, TITLE_DEADLINE).await?;
+    turn.step(0, 0);
     let borrowed = Mutex::new(db);
     let check = || {
+        if gate.recording() {
+            return Err(fotw_summarize::SummarizeError::Transport(
+                SummarizeRunError::Deferred.to_string(),
+            ));
+        }
         let db = borrowed.lock().map_err(|_| changed())?;
         stamp.check(&db)
     };
@@ -1184,7 +1208,11 @@ where
         }
     }
     let response = adapter.complete(&request).await;
+    turn.releasing();
     built.finish().await;
+    if gate.stopped() {
+        return Err(SummarizeRunError::Deferred);
+    }
     if let Ok(mut db) = borrowed.lock() {
         built.meter.record(&mut db, meeting_id);
     }

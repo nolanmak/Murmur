@@ -264,6 +264,48 @@ impl SummarizeStatus {
     }
 }
 
+/// What an on-device model run is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalPhase {
+    /// Another run has the model.
+    Queued,
+    /// The model is being checked and loaded.
+    Loading,
+    /// The model is answering.
+    Summarizing,
+    /// The work is over and the model's memory is being given back.
+    Releasing,
+}
+
+/// One on-device model run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalRun {
+    /// The meeting it is for.
+    pub meeting_id: String,
+    /// What it is doing.
+    pub phase: LocalPhase,
+    /// Model calls finished, counting answers kept from an earlier attempt.
+    pub completed: usize,
+    /// Model calls the run takes, or 0 when that is not known.
+    pub total: usize,
+}
+
+/// On-device summaries: what runs now, and what waits.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalWork {
+    /// Whether summaries are set to be made on this Mac. When false the rest
+    /// is empty.
+    pub enabled: bool,
+    /// A recording is running, so the next summary waits for it to end.
+    pub paused: bool,
+    /// The runs that have or wait for the model, in order.
+    pub runs: Vec<LocalRun>,
+    /// Meetings still to be summarized, in the order they will be, without the
+    /// ones in `runs`.
+    pub waiting: Vec<String>,
+}
+
 /// Why a settings save did not do what was asked.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SummarizeError {
@@ -302,6 +344,11 @@ pub trait SummarizeControl: Send + Sync + 'static {
 
     /// What this daemon would resolve, right now.
     fn status(&self) -> SummarizeStatus;
+
+    /// On-device summaries running and waiting.
+    fn local_work(&self) -> LocalWork {
+        LocalWork::default()
+    }
 }
 
 #[cfg(test)]

@@ -702,6 +702,7 @@ pub enum Tick {
 pub struct Schedule {
     interval_ms: u64,
     last_run_ms: Option<u64>,
+    recorded: bool,
 }
 
 impl Schedule {
@@ -717,7 +718,23 @@ impl Schedule {
         Self {
             interval_ms: interval.as_millis() as u64,
             last_run_ms: None,
+            recorded: false,
         }
+    }
+
+    /// [`Self::poll`], but a recording that ends brings the next run forward
+    /// when `waiting` says something was put off for it.
+    pub fn poll_resuming(
+        &mut self,
+        now_ms: u64,
+        recording: bool,
+        waiting: impl FnOnce() -> bool,
+    ) -> Tick {
+        if !recording && std::mem::take(&mut self.recorded) && waiting() {
+            self.last_run_ms = None;
+        }
+        self.recorded |= recording;
+        self.poll(now_ms, recording)
     }
 
     /// Decide, and record the decision.
