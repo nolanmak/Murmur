@@ -81,7 +81,7 @@ http-body-util = "0.1"
 # exactly what a browser will not let a page do and what ING-06 must refuse.
 # `native-tls` is not enabled: nothing here leaves loopback, and rustls is
 # banned in this tree for the `ring`/`aws-lc-rs` OpenSSL license expression.
-tokio-tungstenite = { version = "0.29", default-features = false, features = [
+tokio-tungstenite = { version = "0.30", default-features = false, features = [
   "connect",
   "handshake",
 ] }
