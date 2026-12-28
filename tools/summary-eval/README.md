@@ -64,11 +64,11 @@ Precision / recall, where 95% / 85% is needed:
 
 | Model | Actions | Actions, any quote length¹ | Decisions | Facts² | Wrong owner, date or number | Actions in meetings with none | Missing or invalid citation | Median per meeting | Memory: resident / private³ |
 |---|---|---|---|---|---|---|---|---|---|
-| Qwen3 8B Q4 | 0 / 0 | 87 / 87 | 91 / 100 | 28 / 88 | 1 | 0 | 47 | 72 s | 7.1 / 2.4 GiB |
+| Qwen3 8B Q4 | 0 / 0 | 87 / 87 | 91 / 100 | 28 / 88 | 1 | 0 | 48 | 72 s | 7.1 / 2.4 GiB |
 | Qwen3 4B Q4 | 0 / 0 | 46 / 61 | 100 / 45 | 24 / 94 | 8 | 7 | 70 | 47 s | 4.7 / 2.4 GiB |
-| Qwen3 1.7B Q8 | 28 / 29 | 75 / 77 | 100 / 58 | 6 / 29 | 2 | 3 | 128 | 24 s | 3.6 / 1.9 GiB |
+| Qwen3 1.7B Q8 | 28 / 29 | 75 / 77 | 100 / 58 | 6 / 29 | 2 | 3 | 131 | 24 s | 3.6 / 1.9 GiB |
 | Qwen3 0.6B Q8 | 0 / 0 | 0 / 0 | 100 / 6 | 0 / 0 | 1 | 1 | 105 | 8 s | 2.5 / 1.9 GiB |
-| Granite 4.0 H Tiny Q4 | 0 / 0 | 0 / 0 | 71 / 48 | 10 / 62 | 1 | 7 | 156 | 21 s | 4.4 / 0.5 GiB |
+| Granite 4.0 H Tiny Q4 | 0 / 0 | 0 / 0 | 71 / 48 | 10 / 62 | 1 | 7 | 162 | 21 s | 4.4 / 0.5 GiB |
 | Phi-4 mini Q4 | none found | none found | 67 / 26 | 5 / 12 | 0 | 0 | 50 | 24 s | 4.5 / 2.2 GiB |
 
 1. `--diagnose-quotes`. The first actions column is the score. This one shows what the speaker's-name rule above costs.

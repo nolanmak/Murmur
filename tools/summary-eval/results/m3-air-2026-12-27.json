@@ -156,7 +156,7 @@
      "jobs": 40,
      "failed_jobs": 0,
      "critical_errors": 2,
-     "invalid_evidence": 128,
+     "invalid_evidence": 131,
      "contradictions": 1,
      "no_action_errors": 3
     },
@@ -342,7 +342,7 @@
      "jobs": 40,
      "failed_jobs": 0,
      "critical_errors": 1,
-     "invalid_evidence": 47,
+     "invalid_evidence": 48,
      "contradictions": 1,
      "no_action_errors": 0
     },
@@ -520,7 +520,7 @@
      "jobs": 40,
      "failed_jobs": 0,
      "critical_errors": 1,
-     "invalid_evidence": 156,
+     "invalid_evidence": 162,
      "contradictions": 1,
      "no_action_errors": 7
     },
