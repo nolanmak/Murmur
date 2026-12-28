@@ -1,0 +1,753 @@
+{
+ "status": "No model passes. Scored automatically, not by two reviewers.",
+ "date": "2026-12-27",
+ "host": {
+  "model": "MacBook Air",
+  "soc": "Apple M3",
+  "physical_bytes": 25769803776,
+  "macos": "26.3",
+  "power": "mains",
+  "load": "another build ran during parts of the runs"
+ },
+ "settings": {
+  "runtime": "b11946",
+  "runtime_archive_sha256": "d618da5e7bbb19077f086e6a7e1d77eab55b9bfd481f7531aadada86d13db9ed",
+  "context_tokens": 16384,
+  "output_tokens": 8192,
+  "threads": 4,
+  "temperature": 0,
+  "seed": 42,
+  "template": "general",
+  "corpus": "corpus-v1.json: 40 short meetings; long-studio where run"
+ },
+ "memory": "peak of one-second samples of the runtime process; footprint leaves out memory-mapped weights",
+ "models": [
+  {
+   "model": "qwen3-0.6b-q8",
+   "file": "Qwen3-0.6B-Q8_0.gguf",
+   "repository": "Qwen/Qwen3-0.6B-GGUF",
+   "revision": "23749fefcc72300e3a2ad315e1317431b06b590a",
+   "license": "Apache-2.0",
+   "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
+   "limits_seconds": {
+    "load": 60,
+    "call": 120,
+    "job": 1800
+   },
+   "short": {
+    "replicates": [
+     1
+    ],
+    "strict": {
+     "action": {
+      "tp": 0,
+      "fp": 3,
+      "fn": 31,
+      "precision": 0.0,
+      "recall": 0.0
+     },
+     "decision": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 29,
+      "precision": 1.0,
+      "recall": 0.065
+     },
+     "fact": {
+      "tp": 0,
+      "fp": 105,
+      "fn": 34,
+      "precision": 0.0,
+      "recall": 0.0
+     },
+     "jobs": 40,
+     "failed_jobs": 0,
+     "critical_errors": 1,
+     "invalid_evidence": 105,
+     "contradictions": 0,
+     "no_action_errors": 1
+    },
+    "failed_gates": [
+     "action precision/recall",
+     "decision precision/recall",
+     "fact precision/recall",
+     "critical_errors",
+     "invalid_evidence",
+     "no_action_errors"
+    ],
+    "quotes_widened": {
+     "action": {
+      "tp": 0,
+      "fp": 3,
+      "fn": 31,
+      "precision": 0.0,
+      "recall": 0.0
+     },
+     "decision": {
+      "tp": 2,
+      "fp": 0,
+      "fn": 29,
+      "precision": 1.0,
+      "recall": 0.065
+     },
+     "fact": {
+      "tp": 0,
+      "fp": 105,
+      "fn": 34,
+      "precision": 0.0,
+      "recall": 0.0
+     },
+     "critical_errors": 1
+    },
+    "regions_missing": {},
+    "seconds": {
+     "median": 7.8,
+     "p95": 13.2,
+     "worst": 22.6
+    },
+    "load_seconds": [
+     17.1
+    ],
+    "errors": [],
+    "peak_resident_gib": 2.49,
+    "peak_footprint_gib": 1.9,
+    "system_swapout_pages": 0
+   },
+   "long": "not run"
+  },
+  {
+   "model": "qwen3-1.7b-q8",
+   "file": "Qwen3-1.7B-Q8_0.gguf",
+   "repository": "Qwen/Qwen3-1.7B-GGUF",
+   "revision": "90862c4b9d2787eaed51d12237eafdfe7c5f6077",
+   "license": "Apache-2.0",
+   "sha256": "061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a",
+   "limits_seconds": {
+    "load": 60,
+    "call": 120,
+    "job": 1800
+   },
+   "short": {
+    "replicates": [
+     1
+    ],
+    "strict": {
+     "action": {
+      "tp": 9,
+      "fp": 23,
+      "fn": 22,
+      "precision": 0.281,
+      "recall": 0.29
+     },
+     "decision": {
+      "tp": 18,
+      "fp": 0,
+      "fn": 13,
+      "precision": 1.0,
+      "recall": 0.581
+     },
+     "fact": {
+      "tp": 10,
+      "fp": 145,
+      "fn": 24,
+      "precision": 0.065,
+      "recall": 0.294
+     },
+     "jobs": 40,
+     "failed_jobs": 0,
+     "critical_errors": 2,
+     "invalid_evidence": 131,
+     "contradictions": 1,
+     "no_action_errors": 3
+    },
+    "failed_gates": [
+     "action precision/recall",
+     "decision precision/recall",
+     "fact precision/recall",
+     "critical_errors",
+     "invalid_evidence",
+     "no_action_errors"
+    ],
+    "quotes_widened": {
+     "action": {
+      "tp": 24,
+      "fp": 8,
+      "fn": 7,
+      "precision": 0.75,
+      "recall": 0.774
+     },
+     "decision": {
+      "tp": 18,
+      "fp": 0,
+      "fn": 13,
+      "precision": 1.0,
+      "recall": 0.581
+     },
+     "fact": {
+      "tp": 10,
+      "fp": 145,
+      "fn": 24,
+      "precision": 0.065,
+      "recall": 0.294
+     },
+     "critical_errors": 2
+    },
+    "regions_missing": {},
+    "seconds": {
+     "median": 23.6,
+     "p95": 33.6,
+     "worst": 41.3
+    },
+    "load_seconds": [
+     17.6
+    ],
+    "errors": [],
+    "peak_resident_gib": 3.62,
+    "peak_footprint_gib": 1.92,
+    "system_swapout_pages": 0
+   },
+   "long": "not run"
+  },
+  {
+   "model": "qwen3-4b-q4",
+   "file": "Qwen3-4B-Q4_K_M.gguf",
+   "repository": "Qwen/Qwen3-4B-GGUF",
+   "revision": "bc640142c66e1fdd12af0bd68f40445458f3869b",
+   "license": "Apache-2.0",
+   "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+   "limits_seconds": {
+    "load": 60,
+    "call": 120,
+    "job": 1800
+   },
+   "short": {
+    "replicates": [
+     1
+    ],
+    "strict": {
+     "action": {
+      "tp": 0,
+      "fp": 41,
+      "fn": 31,
+      "precision": 0.0,
+      "recall": 0.0
+     },
+     "decision": {
+      "tp": 14,
+      "fp": 0,
+      "fn": 17,
+      "precision": 1.0,
+      "recall": 0.452
+     },
+     "fact": {
+      "tp": 32,
+      "fp": 102,
+      "fn": 2,
+      "precision": 0.239,
+      "recall": 0.941
+     },
+     "jobs": 40,
+     "failed_jobs": 0,
+     "critical_errors": 8,
+     "invalid_evidence": 70,
+     "contradictions": 1,
+     "no_action_errors": 7
+    },
+    "failed_gates": [
+     "action precision/recall",
+     "decision precision/recall",
+     "fact precision/recall",
+     "critical_errors",
+     "invalid_evidence",
+     "no_action_errors"
+    ],
+    "quotes_widened": {
+     "action": {
+      "tp": 19,
+      "fp": 22,
+      "fn": 12,
+      "precision": 0.463,
+      "recall": 0.613
+     },
+     "decision": {
+      "tp": 14,
+      "fp": 0,
+      "fn": 17,
+      "precision": 1.0,
+      "recall": 0.452
+     },
+     "fact": {
+      "tp": 32,
+      "fp": 102,
+      "fn": 2,
+      "precision": 0.239,
+      "recall": 0.941
+     },
+     "critical_errors": 8
+    },
+    "regions_missing": {},
+    "seconds": {
+     "median": 47.1,
+     "p95": 59.9,
+     "worst": 63.0
+    },
+    "load_seconds": [
+     19.9
+    ],
+    "errors": [],
+    "peak_resident_gib": 4.74,
+    "peak_footprint_gib": 2.44,
+    "system_swapout_pages": 0
+   },
+   "long": "not run"
+  },
+  {
+   "model": "qwen3-8b-q4",
+   "file": "Qwen3-8B-Q4_K_M.gguf",
+   "repository": "Qwen/Qwen3-8B-GGUF",
+   "revision": "7c41481f57cb95916b40956ab2f0b139b296d974",
+   "license": "Apache-2.0",
+   "sha256": "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785",
+   "limits_seconds": {
+    "load": 120,
+    "call": 300,
+    "job": 3600
+   },
+   "short": {
+    "replicates": [
+     1
+    ],
+    "strict": {
+     "action": {
+      "tp": 0,
+      "fp": 31,
+      "fn": 31,
+      "precision": 0.0,
+      "recall": 0.0
+     },
+     "decision": {
+      "tp": 31,
+      "fp": 3,
+      "fn": 0,
+      "precision": 0.912,
+      "recall": 1.0
+     },
+     "fact": {
+      "tp": 30,
+      "fp": 78,
+      "fn": 4,
+      "precision": 0.278,
+      "recall": 0.882
+     },
+     "jobs": 40,
+     "failed_jobs": 0,
+     "critical_errors": 1,
+     "invalid_evidence": 48,
+     "contradictions": 1,
+     "no_action_errors": 0
+    },
+    "failed_gates": [
+     "action precision/recall",
+     "decision precision/recall",
+     "fact precision/recall",
+     "critical_errors",
+     "invalid_evidence"
+    ],
+    "quotes_widened": {
+     "action": {
+      "tp": 27,
+      "fp": 4,
+      "fn": 4,
+      "precision": 0.871,
+      "recall": 0.871
+     },
+     "decision": {
+      "tp": 31,
+      "fp": 3,
+      "fn": 0,
+      "precision": 0.912,
+      "recall": 1.0
+     },
+     "fact": {
+      "tp": 30,
+      "fp": 78,
+      "fn": 4,
+      "precision": 0.278,
+      "recall": 0.882
+     },
+     "critical_errors": 1
+    },
+    "regions_missing": {},
+    "seconds": {
+     "median": 71.5,
+     "p95": 83.3,
+     "worst": 85.5
+    },
+    "load_seconds": [
+     19.8
+    ],
+    "errors": [],
+    "peak_resident_gib": 7.07,
+    "peak_footprint_gib": 2.44,
+    "system_swapout_pages": 0
+   },
+   "long": {
+    "replicates": [
+     1
+    ],
+    "strict": {
+     "action": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+     },
+     "decision": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+     },
+     "fact": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 4,
+      "precision": 1.0,
+      "recall": 0.0
+     },
+     "jobs": 1,
+     "failed_jobs": 1,
+     "critical_errors": 0,
+     "invalid_evidence": 0,
+     "contradictions": 0,
+     "no_action_errors": 0
+    },
+    "failed_gates": [
+     "fact precision/recall",
+     "failed_jobs"
+    ],
+    "quotes_widened": {
+     "action": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+     },
+     "decision": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+     },
+     "fact": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 4,
+      "precision": 1.0,
+      "recall": 0.0
+     },
+     "critical_errors": 0
+    },
+    "regions_missing": {
+     "long-studio": [
+      "beginning",
+      "end",
+      "middle"
+     ]
+    },
+    "seconds": {
+     "median": 775.2,
+     "p95": 775.2,
+     "worst": 775.2
+    },
+    "load_seconds": [
+     19.8
+    ],
+    "errors": [
+     {
+      "id": "long-studio",
+      "run": 1,
+      "error": "generation stopped early: local output token limit reached"
+     }
+    ],
+    "peak_resident_gib": 7.07,
+    "peak_footprint_gib": 2.46,
+    "system_swapout_pages": 0
+   }
+  },
+  {
+   "model": "granite-4.0-h-tiny-q4",
+   "file": "granite-4.0-h-tiny-Q4_K_M.gguf",
+   "repository": "ibm-granite/granite-4.0-h-tiny-GGUF",
+   "revision": "240a43d5efe7bdcfa4205b0019bb95e4cc6e5315",
+   "license": "Apache-2.0",
+   "sha256": "5a38b08c441ae1adbafb1d2b8a7167e0d48734d83af68b268cefea1eec553dcd",
+   "limits_seconds": {
+    "load": 120,
+    "call": 300,
+    "job": 3600
+   },
+   "short": {
+    "replicates": [
+     1
+    ],
+    "strict": {
+     "action": {
+      "tp": 0,
+      "fp": 33,
+      "fn": 31,
+      "precision": 0.0,
+      "recall": 0.0
+     },
+     "decision": {
+      "tp": 15,
+      "fp": 6,
+      "fn": 16,
+      "precision": 0.714,
+      "recall": 0.484
+     },
+     "fact": {
+      "tp": 21,
+      "fp": 192,
+      "fn": 13,
+      "precision": 0.099,
+      "recall": 0.618
+     },
+     "jobs": 40,
+     "failed_jobs": 0,
+     "critical_errors": 1,
+     "invalid_evidence": 162,
+     "contradictions": 1,
+     "no_action_errors": 7
+    },
+    "failed_gates": [
+     "action precision/recall",
+     "decision precision/recall",
+     "fact precision/recall",
+     "critical_errors",
+     "invalid_evidence",
+     "no_action_errors"
+    ],
+    "quotes_widened": {
+     "action": {
+      "tp": 0,
+      "fp": 33,
+      "fn": 31,
+      "precision": 0.0,
+      "recall": 0.0
+     },
+     "decision": {
+      "tp": 17,
+      "fp": 4,
+      "fn": 14,
+      "precision": 0.81,
+      "recall": 0.548
+     },
+     "fact": {
+      "tp": 21,
+      "fp": 192,
+      "fn": 13,
+      "precision": 0.099,
+      "recall": 0.618
+     },
+     "critical_errors": 1
+    },
+    "regions_missing": {},
+    "seconds": {
+     "median": 21.3,
+     "p95": 28.7,
+     "worst": 49.6
+    },
+    "load_seconds": [
+     23.6
+    ],
+    "errors": [],
+    "peak_resident_gib": 4.37,
+    "peak_footprint_gib": 0.45,
+    "system_swapout_pages": 0
+   },
+   "long": {
+    "replicates": [
+     1
+    ],
+    "strict": {
+     "action": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+     },
+     "decision": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+     },
+     "fact": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 4,
+      "precision": 1.0,
+      "recall": 0.0
+     },
+     "jobs": 1,
+     "failed_jobs": 1,
+     "critical_errors": 0,
+     "invalid_evidence": 0,
+     "contradictions": 0,
+     "no_action_errors": 0
+    },
+    "failed_gates": [
+     "fact precision/recall",
+     "failed_jobs"
+    ],
+    "quotes_widened": {
+     "action": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+     },
+     "decision": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 0,
+      "precision": 1.0,
+      "recall": 1.0
+     },
+     "fact": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 4,
+      "precision": 1.0,
+      "recall": 0.0
+     },
+     "critical_errors": 0
+    },
+    "regions_missing": {
+     "long-studio": [
+      "beginning",
+      "end",
+      "middle"
+     ]
+    },
+    "seconds": {
+     "median": 1089.8,
+     "p95": 1089.8,
+     "worst": 1089.8
+    },
+    "load_seconds": [
+     19.3
+    ],
+    "errors": [
+     {
+      "id": "long-studio",
+      "run": 1,
+      "error": "generation stopped early: local output token limit reached"
+     }
+    ],
+    "peak_resident_gib": 4.38,
+    "peak_footprint_gib": 0.48,
+    "system_swapout_pages": 0
+   }
+  },
+  {
+   "model": "phi-4-mini-q4",
+   "file": "Phi-4-mini-instruct-Q4_K_M.gguf",
+   "repository": "unsloth/Phi-4-mini-instruct-GGUF",
+   "revision": "78eb92a46fc37e6b524df991ed9aca9bc6aa7b80",
+   "license": "MIT",
+   "sha256": "88c00229914083cd112853aab84ed51b87bdf6b9ce42f532d8c85c7c63b1730a",
+   "limits_seconds": {
+    "load": 60,
+    "call": 120,
+    "job": 1800
+   },
+   "short": {
+    "replicates": [
+     1
+    ],
+    "strict": {
+     "action": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 31,
+      "precision": 1.0,
+      "recall": 0.0
+     },
+     "decision": {
+      "tp": 8,
+      "fp": 4,
+      "fn": 23,
+      "precision": 0.667,
+      "recall": 0.258
+     },
+     "fact": {
+      "tp": 4,
+      "fp": 72,
+      "fn": 30,
+      "precision": 0.053,
+      "recall": 0.118
+     },
+     "jobs": 40,
+     "failed_jobs": 0,
+     "critical_errors": 0,
+     "invalid_evidence": 50,
+     "contradictions": 1,
+     "no_action_errors": 0
+    },
+    "failed_gates": [
+     "action precision/recall",
+     "decision precision/recall",
+     "fact precision/recall",
+     "invalid_evidence"
+    ],
+    "quotes_widened": {
+     "action": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 31,
+      "precision": 1.0,
+      "recall": 0.0
+     },
+     "decision": {
+      "tp": 8,
+      "fp": 4,
+      "fn": 23,
+      "precision": 0.667,
+      "recall": 0.258
+     },
+     "fact": {
+      "tp": 4,
+      "fp": 72,
+      "fn": 30,
+      "precision": 0.053,
+      "recall": 0.118
+     },
+     "critical_errors": 0
+    },
+    "regions_missing": {},
+    "seconds": {
+     "median": 23.9,
+     "p95": 38.1,
+     "worst": 39.7
+    },
+    "load_seconds": [
+     18.0
+    ],
+    "errors": [],
+    "peak_resident_gib": 4.5,
+    "peak_footprint_gib": 2.21,
+    "system_swapout_pages": 0
+   },
+   "long": "not run"
+  }
+ ]
+}
