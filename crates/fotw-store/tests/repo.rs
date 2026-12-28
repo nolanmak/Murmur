@@ -907,10 +907,14 @@ fn a_correction_keeps_line_citations_while_the_lines_stay_put() {
         LineSource {
             line: 1,
             segments: vec!["seg-a".into(), "seg-b".into()],
+            claim: true,
+            user_words: 0,
         },
         LineSource {
             line: 2,
             segments: vec![],
+            claim: true,
+            user_words: 0,
         },
     ];
     let mut summary = NewSummary::new(

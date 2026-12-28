@@ -792,8 +792,16 @@ where
     .map(|source| fotw_store::LineSource {
         line: source.line + first_line,
         segments: source.segment_ids,
+        claim: true,
+        user_words: 0,
     })
     .collect();
+    // An engine that cites nothing at all has not shown that its claims are
+    // ungrounded, so nothing is marked.
+    if sources.iter().all(|source| source.segments.is_empty()) {
+        sources.clear();
+    }
+    let lines_written = outcome.markdown().matches('\n').count() + 1;
     markdown.push_str(&outcome.markdown());
     if engine.is_local() {
         append_local_extraction(&mut markdown, &outcome.validation.extraction);
@@ -825,11 +833,17 @@ where
     };
 
     let lines = markdown.matches('\n').count();
-    markdown = fotw_web::documents::corrected_names(
-        &markdown,
-        &crate::documents::name_corrections(db, meeting_id),
-    );
-    if markdown.matches('\n').count() != lines {
+    let corrections = crate::documents::name_corrections(db, meeting_id);
+    markdown = fotw_web::documents::corrected_names(&markdown, &corrections);
+    if markdown.matches('\n').count() == lines {
+        let notes = fotw_web::documents::corrected_names(&inputs.notes, &corrections);
+        let written = markdown.split('\n').enumerate();
+        mark_user_words(
+            &mut sources,
+            written.skip(first_line).take(lines_written),
+            &notes,
+        );
+    } else {
         sources.clear();
     }
 
@@ -847,12 +861,7 @@ where
         input_tokens: Some((outcome.usage_a.input_tokens + outcome.usage_b.input_tokens) as i64),
         output_tokens: Some((outcome.usage_a.output_tokens + outcome.usage_b.output_tokens) as i64),
         cost_micros: built.meter.micros(),
-        // An engine that cites nothing at all has not shown that its claims
-        // are ungrounded, so nothing is marked.
-        sources: sources
-            .iter()
-            .any(|source| !source.segments.is_empty())
-            .then_some(sources),
+        sources: (!sources.is_empty()).then_some(sources),
         template_id: Some(template.slug.clone()),
         origin_device_id: "local".to_owned(),
     };
@@ -879,6 +888,32 @@ where
         dropped_items: outcome.validation.dropped.len(),
         warnings,
     })
+}
+
+/// Note on each line how much of it the user typed, keeping line order.
+fn mark_user_words<'a>(
+    sources: &mut Vec<fotw_store::LineSource>,
+    lines: impl Iterator<Item = (usize, &'a str)>,
+    notes: &str,
+) {
+    for (line, text) in lines {
+        let user_words = fotw_summarize::coverage::user_words(text, notes);
+        if user_words == 0 {
+            continue;
+        }
+        match sources.binary_search_by_key(&line, |source| source.line) {
+            Ok(at) => sources[at].user_words = user_words,
+            Err(at) => sources.insert(
+                at,
+                fotw_store::LineSource {
+                    line,
+                    segments: Vec::new(),
+                    claim: false,
+                    user_words,
+                },
+            ),
+        }
+    }
 }
 
 fn append_local_extraction(markdown: &mut String, extraction: &fotw_summarize::schema::Extraction) {

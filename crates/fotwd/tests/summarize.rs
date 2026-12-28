@@ -1578,3 +1578,45 @@ async fn an_estimate_is_refused_like_the_run_would_be_and_absent_when_nothing_is
     assert!(none.is_none(), "a subscription is not billed by the token");
     assert_eq!(mock.call_count(), 0, "nothing left this Mac");
 }
+
+#[tokio::test]
+async fn a_summary_records_which_words_the_user_typed() {
+    let dir = tmpdir("origin");
+    let mut db = db_at(&dir);
+    let id = seeded_meeting(&mut db, &dir);
+    db.put_setting(
+        "summarize",
+        r#"{"policy":"anthropic","acknowledged_egress":true}"#,
+    )
+    .unwrap();
+    db.meetings()
+        .upsert_note(&id, "Q3 numbers\nask legal", &[])
+        .unwrap();
+    // No citations at all, so nothing may be called uncited.
+    let transport = Arc::new(
+        MockTransport::new()
+            .with_json(reply(
+                "## Q3 numbers\n- They were above target, and nobody had expected that so early in the whole of this quarter.\n- Ask legal: Dana will",
+            ))
+            .with_json(reply(
+                r#"{"action_items":[],"decisions":[],"open_questions":[],"follow_ups":[],"topics":[]}"#,
+            )),
+    );
+    summarize::summarize_meeting_with(&mut db, &anthropic(), &id, &general(), transport)
+        .await
+        .unwrap();
+    let summary = db.meetings().current_summary(&id).unwrap().unwrap();
+    let lines: Vec<&str> = summary.body_md.split('\n').collect();
+    let sources = summary.sources.unwrap();
+    let marked: Vec<_> = sources
+        .iter()
+        .map(|s| (lines[s.line], s.user_words, s.claim))
+        .collect();
+    assert_eq!(
+        marked,
+        [
+            ("## Q3 numbers", 2, false),
+            ("- Ask legal: Dana will", 2, false)
+        ]
+    );
+}

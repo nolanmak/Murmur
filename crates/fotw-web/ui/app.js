@@ -255,7 +255,8 @@ const ADMONITIONS = new Map([
   ["[!NOTE]", { className: "callout callout-note", label: "Note" }],
 ]);
 
-// `onLine(node, line)` gets each list item and paragraph with its line index.
+// `onLine(node, line)` gets each heading, list item and paragraph with its line
+// index.
 function renderMarkdown(md, into, headingBase = 3, onLine = null) {
   let list = null;
   let quote = null;
@@ -308,7 +309,8 @@ function renderMarkdown(md, into, headingBase = 3, onLine = null) {
       // passes 1: a paste is its own document under an h1 of the title, and
       // Slack, Notion and Docs map h2/h3 to real heading blocks.
       const level = Math.min(6, heading[1].length + headingBase);
-      into.appendChild(text("h" + level, heading[2]));
+      const title = into.appendChild(text("h" + level, heading[2]));
+      if (onLine) onLine(title, index);
     } else {
       const paragraph = into.appendChild(text("p", line));
       if (onLine) onLine(paragraph, index);
@@ -332,15 +334,27 @@ function sourceRuns(cited, segments) {
 // Brings one line of the open meeting's transcript into view, by segment index.
 let revealSegment = () => {};
 
-// Mark what each summary line rests on. An uncited claim stays: it can be a
-// fair observation no single line supports, so it is marked for the reader to
-// judge and not called wrong.
+// Set the user's own words, the first `count` of a line, apart from the rest.
+function markOwnWords(node, count) {
+  const line = node.textContent;
+  const own = new RegExp("^\\s*(?:\\S+\\s+){" + (count - 1) + "}\\S+").exec(line);
+  if (!own) return;
+  clear(node);
+  node.appendChild(text("strong", own[0], "own-words"));
+  node.appendChild(document.createTextNode(line.slice(own[0].length)));
+}
+
+// Mark whose words each summary line holds and what it rests on. An uncited
+// claim stays: it can be a fair observation no single line supports, so it is
+// marked for the reader to judge and not called wrong.
 function summarySourceMarker(detail) {
   const sources = new Map((detail.summary_sources || []).map(source => [source.line, source]));
   const origin = speechOrigin(detail.segments) ?? 0;
   return (node, line) => {
     const source = sources.get(line);
     if (!source) return;
+    if (source.user_words) markOwnWords(node, source.user_words);
+    if (!source.claim) return;
     const runs = sourceRuns(source.segments, detail.segments);
     if (runs.length === 0) {
       node.className = "ungrounded";
@@ -351,9 +365,11 @@ function summarySourceMarker(detail) {
     }
     for (const segment of runs) {
       const at = hms(segment.start_ms - origin);
-      const button = text("button", at, "source");
+      const mic = segment.channel === "mic";
+      const button = text("button", at + (mic ? " Mic" : " System"), "source");
       button.type = "button";
-      button.setAttribute("aria-label", "Show source at " + at + " in the transcript");
+      button.setAttribute("aria-label", "Show source at " + at + " on the " +
+        (mic ? "microphone" : "system audio") + " track in the transcript");
       button.addEventListener("click", () => revealSegment(segment.idx));
       node.appendChild(button);
     }
@@ -586,6 +602,12 @@ function renderDetail(detail) {
     if (cost) summary.appendChild(text("p", cost, "meta"));
     const body = document.createElement("div");
     body.className = "summary-body";
+    // Only when some of it is the user's: a summary that is all the model's
+    // has nothing to set apart.
+    if ((detail.summary_sources || []).some(source => source.user_words)) {
+      body.className += " has-own-words";
+      summary.appendChild(text("p", "Your own words are in bold; the rest was written by the model.", "meta origin-key"));
+    }
     renderMarkdown(detail.summary_md, body, 3, summarySourceMarker(detail));
     summary.appendChild(body);
     el.detail.appendChild(summary);

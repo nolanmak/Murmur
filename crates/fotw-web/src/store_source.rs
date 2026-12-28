@@ -225,6 +225,8 @@ impl MeetingSource for StoreSource {
                     line: source.line,
                     missing: segments.is_empty() && !source.segments.is_empty(),
                     segments,
+                    claim: source.claim,
+                    user_words: source.user_words,
                 }
             })
             .collect();

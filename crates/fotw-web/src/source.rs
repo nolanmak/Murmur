@@ -200,6 +200,11 @@ pub struct SummaryLineSource {
     /// The summary cited something that the transcript no longer holds. Always
     /// false when `segments` is not empty.
     pub missing: bool,
+    /// Whether the line makes a claim that ought to cite something.
+    pub claim: bool,
+    /// How many of its leading words are the user's own, from their notes. The
+    /// model wrote the rest.
+    pub user_words: usize,
 }
 
 /// Metadata for one actual engine on the primary transcript's recording clock.

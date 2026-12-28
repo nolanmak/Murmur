@@ -314,6 +314,15 @@ button, summary { min-height: 36px; }
   margin-bottom: 0;
 }
 
+/* The user's own notes in the text colour, what the model added muted. Weight
+   and the line above the summary say it too, for anyone who cannot tell the
+   colours apart. */
+.summary-body.has-own-words { color: var(--muted); }
+.summary-body .own-words {
+  color: var(--fg);
+  font-weight: 650;
+}
+
 /* What a summary line rests on: a time that opens the transcript there, or a
    dashed edge where nothing was cited. The words say it too, since a border
    alone reaches nobody who cannot see it. */
