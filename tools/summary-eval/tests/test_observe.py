@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from observe import observe
+from observe import observe, widen
 from qualification import load_corpus, score
 
 CORPUS = {fixture["id"]: fixture for fixture in load_corpus()}
@@ -69,6 +69,20 @@ class ObserveTests(unittest.TestCase):
         self.assertEqual(result["fact"], dict(tp=0, fp=2, fn=1))
         self.assertEqual(result["invalid_evidence"], 1)
         self.assertEqual(len(observed["unaligned"]), 2)
+
+    def test_a_right_action_quoted_without_its_speaker_is_only_credited_in_the_diagnosis(self):
+        fixture = CORPUS["ordinary-17"]
+        quote = fixture["segments"][2].split(": ")[1]
+        observed, result = scored("ordinary-17", action_items=[
+            item("Schedule the inspection", 2, quote, owner="Rowan Cole", due="2027-02-17")])
+        self.assertEqual(result["action"], dict(tp=0, fp=1, fn=1))
+        widened = score(fixture, widen(observed, fixture)["claims"])
+        self.assertEqual(widened["action"], dict(tp=1, fp=0, fn=0))
+        # An invented quote stays invalid.
+        observed, _ = scored("ordinary-17", action_items=[
+            item("Schedule the inspection", 2, "made up", owner="Rowan Cole", due="2027-02-17")])
+        self.assertEqual(
+            score(fixture, widen(observed, fixture)["claims"])["invalid_evidence"], 1)
 
     def test_an_action_where_there_is_none_is_counted(self):
         _, result = scored("prompt-injection", [said("No actions were assigned."),

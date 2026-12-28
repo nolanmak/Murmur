@@ -145,11 +145,28 @@ def observe(fixture, record):
     )
 
 
+def widen(observation, fixture):
+    """Cite whole segments, as if every quote had been the full line.
+
+    The gold quotes an action with its speaker's name ("Inez Park: I'll ..."),
+    and a claim is only credited when its quote contains that. A right action
+    quoted without the name scores as wrong. This shows how much of a result
+    is that rule. It is a diagnosis, never a score to qualify on.
+    """
+    segments = fixture["segments"]
+    claims = [dict(claim, evidence=[[i, segments[i]] if valid_evidence([[i, q]], segments)
+                                    else [i, q] for i, q in claim["evidence"]])
+              for claim in observation["claims"]]
+    return dict(observation, claims=claims)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--export", type=Path, metavar="FIXTURES",
                         help="write the expanded corpus for local_summary_eval and stop")
     parser.add_argument("--subset", action="append", help="with --export: only these subsets")
+    parser.add_argument("--diagnose-quotes", action="store_true",
+                        help="see widen(); the report says so in its settings")
     parser.add_argument("generations", nargs="?", type=Path)
     parser.add_argument("settings", nargs="?", type=Path)
     args = parser.parse_args()
@@ -165,9 +182,13 @@ def main():
     by_id = {fixture["id"]: fixture for fixture in fixtures}
     lines = args.generations.read_text(encoding="utf-8").splitlines()
     records = [json.loads(line) for line in lines]
+    generations = [observe(by_id[record["id"]], record) for record in records]
+    alignment = "automatic, observe.py"
+    if args.diagnose_quotes:
+        generations = [widen(each, by_id[each["id"]]) for each in generations]
+        alignment += ", DIAGNOSTIC: quotes widened to whole segments"
     print(json.dumps(dict(
-        settings=dict(read_json(args.settings), alignment="automatic, observe.py"),
-        generations=[observe(by_id[record["id"]], record) for record in records],
+        settings=dict(read_json(args.settings), alignment=alignment), generations=generations,
     ), indent=1))
 
 
