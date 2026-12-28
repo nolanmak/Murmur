@@ -19,7 +19,7 @@ thiserror = { workspace = true }
 # teardown live in platform/macos/capture_{assets,lifecycle}.rs; cidre RAII alone
 # does not unregister a block-based IOProc.
 [target.'cfg(target_os = "macos")'.dependencies]
-cidre = { version = "=0.20.0", default-features = false, features = [
+cidre = { version = "=0.30.1", default-features = false, features = [
   "core_audio", "at", "av", "cm", "cat", "cf", "ns", "objc", "blocks", "dispatch",
   "macos_14_4",
 ] }
