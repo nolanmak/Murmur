@@ -154,8 +154,11 @@ no need to report them. A pull request that closes the first one is welcome.
   and a finished one until it is archived, is raw PCM, Opus and transcript
   files in `sessions/`. What stays there after archiving, because some speech is
   still to be transcribed, is encrypted under the same key as `media/`, and is
-  decrypted on disk while that transcription is retried. Sessions recorded by a
-  build from before this stay as they were.
+  decrypted on disk while that transcription is retried. A recording that was cut
+  off by a crash is never archived; its files are encrypted in place by the first
+  hourly pass after it appears in the library. A folder whose `manifest.json` cannot be
+  read stays as it is. Sessions recorded by a build from before this stay as they
+  were.
   New archived recordings in `media/` use age with an HKDF-SHA256 key derived
   from the recoverable library master. Existing plaintext archives are converted
   only when you run `fotwd encrypt-recordings --apply`, which checks each

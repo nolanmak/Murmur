@@ -2010,3 +2010,161 @@ fn recovery_status_does_not_read_the_session_speech_log() {
     assert_eq!(status.phase, RecoveryPhase::Incomplete);
     assert!(status.can_retry);
 }
+
+// ---------------------------------------- encrypting a folder with no known end
+
+fn sweep(f: &Fixture) {
+    let mut db = Db::open(&f.database, &f.key).unwrap();
+    assert!(fotwd::retention::resume_promotions(&mut db, f.root.path()).is_empty());
+}
+
+fn holds_plain_audio(f: &Fixture) -> bool {
+    ["system.pcm", "system.stt16", "stt.jsonl"]
+        .iter()
+        .any(|name| f.dir.join(name).exists())
+}
+
+fn contents(dir: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .map(|entry| (entry.file_name().into_string().unwrap(), entry.path()))
+        .filter(|(name, _)| !name.ends_with(".lock"))
+        .map(|(name, path)| (name, std::fs::read(path).unwrap()))
+        .collect()
+}
+
+/// `stopped`: the process died after Stop, so the end is known but the
+/// recording was never finished and cannot be archived.
+#[test]
+fn an_interrupted_recording_is_encrypted_once_it_is_in_the_library() {
+    use fotw_web::speech_recovery::SpeechRecoveryControl;
+    for stopped in [false, true] {
+        let mut f = voice_fixture(stopped);
+        // Still recording: its owner holds it.
+        sweep(&f);
+        assert!(!fotw_pipeline::seal::is_sealed(&f.dir));
+        drop(f.wal.take());
+        // Not in the library yet, so nothing could find it again.
+        sweep(&f);
+        assert!(!fotw_pipeline::seal::is_sealed(&f.dir));
+
+        startup(&owner(&f));
+        let before = contents(&f.dir);
+        let db = Db::open(&f.database, &f.key).unwrap();
+        let id = db.session_note_meeting(&f.session).unwrap().unwrap();
+        let segments = db.export_meeting(&id).unwrap().segments.len();
+        let status = owner(&f).read(&id).unwrap();
+        sweep(&f);
+        assert!(fotw_pipeline::seal::is_sealed(&f.dir), "stopped: {stopped}");
+        assert!(!holds_plain_audio(&f));
+        // It says the same as before, and is not mistaken for a live recording.
+        assert_eq!(owner(&f).read(&id).unwrap(), status);
+        assert!(!fotwd::retention::recording_in_flight(
+            &f.root.path().join("sessions"),
+            fotw_store::now_ms() as u64,
+        ));
+        startup(&owner(&f));
+        assert!(!holds_plain_audio(&f), "nothing was left to transcribe");
+        assert_eq!(db.export_meeting(&id).unwrap().segments.len(), segments);
+
+        // The only copy of this audio, so there is a way to get it out.
+        let out = f.root.path().join("decrypted");
+        fotw_pipeline::seal::copy_plain(db.media_key(), &f.dir, &out).unwrap();
+        let copied = contents(&out);
+        assert_eq!(copied, before);
+        assert!(!holds_plain_audio(&f));
+        assert!(
+            fotw_pipeline::seal::copy_plain(db.media_key(), &f.dir, &out).is_err(),
+            "an existing folder is never written into"
+        );
+
+        let mut db = db;
+        db.delete_meeting(&id).unwrap();
+        assert!(!f.dir.exists());
+    }
+}
+
+#[test]
+fn encrypted_interrupted_speech_is_still_recovered_at_the_next_start() {
+    let mut f = voice_fixture(false);
+    drop(f.wal.take());
+    index(&owner(&f));
+    sweep(&f);
+    assert!(fotw_pipeline::seal::is_sealed(&f.dir));
+    startup(&owner(&f));
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+    let db = Db::open(&f.database, &f.key).unwrap();
+    let id = db.session_note_meeting(&f.session).unwrap().unwrap();
+    assert!(
+        db.export_meeting(&id)
+            .unwrap()
+            .segments
+            .iter()
+            .any(|s| s.text == "recovered after process exit")
+    );
+    assert!(fotw_pipeline::seal::is_sealed(&f.dir));
+    assert!(!holds_plain_audio(&f));
+}
+
+/// Its canonical audio is rebuilt from the raw audio, which needs plain files.
+#[test]
+fn audio_that_can_be_rebuilt_is_rebuilt_before_it_is_encrypted() {
+    let pcm: Vec<i16> = (0u32..48000)
+        .map(|n| {
+            if (n / 3200).is_multiple_of(2) {
+                1000
+            } else {
+                8000
+            }
+        })
+        .collect();
+    let raw = pcm.iter().map(|&s| f32::from(s) / 32767.0).collect();
+    let mut f = fixture_audio(false, pcm, raw, "fixture-local", "fixture-revision");
+    drop(f.wal.take());
+    index(&owner(&f));
+    std::fs::write(
+        f.dir.join("system.stt-raw-plan.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "recipe":"wal-i16-archive-converter-rubato5-v1","session_id":f.session,"source":"system",
+            "format":{"sample_rate_hz":16000,"channels":1},"first_sample":137*16
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let path = f.dir.join("system.stt16");
+    let whole = std::fs::metadata(&path).unwrap().len();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(whole - 20_000 * 2)
+        .unwrap();
+    sweep(&f);
+    assert!(fotw_pipeline::seal::is_sealed(&f.dir));
+    let db = Db::open(&f.database, &f.key).unwrap();
+    fotw_pipeline::seal::unseal(db.media_key(), &f.dir).unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), whole);
+    let status = fotw_web::speech_recovery::SpeechRecoveryControl::read(&owner(&f), &{
+        db.session_note_meeting(&f.session).unwrap().unwrap()
+    });
+    assert_eq!(
+        status.unwrap().phase,
+        fotw_web::speech_recovery::RecoveryPhase::Retained
+    );
+}
+
+#[test]
+fn an_interrupted_recording_from_an_older_build_stays_as_it_was() {
+    let mut f = voice_fixture(false);
+    drop(f.wal.take());
+    let path = f.dir.join("manifest.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest.as_object_mut().unwrap().remove("seal").unwrap();
+    std::fs::write(&path, manifest.to_string()).unwrap();
+    startup(&owner(&f));
+    let before = contents(&f.dir);
+    sweep(&f);
+    assert_eq!(contents(&f.dir), before);
+}

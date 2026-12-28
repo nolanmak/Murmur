@@ -14,6 +14,10 @@
 //! encrypted file has been read back and compared, and removed only after every
 //! plain file is back on disk.
 //!
+//! A recording whose process died has no end in its manifest and is never
+//! archived, so its folder holds the only copy of its audio. It is sealed the
+//! same way once the library knows it; [`copy_plain`] gets the files out.
+//!
 //! Only sessions recorded by a build that knows about this are sealed
 //! ([`Manifest::seal`](crate::wal::Manifest::seal)); older ones stay as they
 //! are. Not encrypted: `manifest.json`, `sealed.json` and the lock files, which
@@ -48,12 +52,13 @@ pub fn note(dir: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Encrypt an archived session in place. `note` stays readable, so that the
+/// Encrypt a session in place that is archived, or that never will be because
+/// it has no known end. `note` stays readable, so that the
 /// session's state can be shown without decrypting it; it must not hold
 /// anything that was said.
 ///
 /// `Ok(false)` when there is nothing to do yet: the session is older than
-/// sealing, is not archived, or something is still using it.
+/// sealing, is still to be archived, or something is still using it.
 ///
 /// # Errors
 ///
@@ -61,12 +66,17 @@ pub fn note(dir: &Path) -> io::Result<Vec<u8>> {
 /// session is then still whole.
 pub fn seal(key: &MediaKey, dir: &Path, note: &[u8]) -> io::Result<bool> {
     let manifest = crate::wal::read_manifest(dir)?;
-    if !manifest.seal || manifest.promoted.is_none() || manifest.ended_at_ms.is_none() {
+    let to_archive = manifest.ended_at_ms.is_some() && manifest.promoted.is_none();
+    if !manifest.seal || to_archive {
         return Ok(false);
     }
-    let Some(_owned) = Owned::acquire(dir)? else {
+    let Some(owned) = Owned::acquire(dir)? else {
         return Ok(false);
     };
+    // Without an end, only the recorder's released lease shows that it is gone.
+    if manifest.ended_at_ms.is_none() && owned.capture.is_none() {
+        return Ok(false);
+    }
     clear_parts(dir)?;
     if !is_sealed(dir) {
         // Left by a run that stopped after giving the plain files back. The
@@ -124,9 +134,49 @@ pub fn unseal(key: &MediaKey, dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Write a sealed session's files, decrypted, into `to`, a new folder. The
+/// session itself stays sealed.
+///
+/// # Errors
+///
+/// The session is not sealed or is in use, `to` exists, a wrong key or a
+/// damaged file. What was written so far is removed.
+pub fn copy_plain(key: &MediaKey, dir: &Path, to: &Path) -> io::Result<()> {
+    if !is_sealed(dir) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the session is not encrypted",
+        ));
+    }
+    let Some(_owned) = Owned::acquire(dir)? else {
+        return Err(io::ErrorKind::WouldBlock.into());
+    };
+    let mut folder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+    folder.create(to)?;
+    let copied = (|| {
+        for path in files(dir, true)? {
+            let name = path.strip_prefix(dir).map_err(io::Error::other)?;
+            let target = to.join(name.with_extension(""));
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut input = key.decrypt(BufReader::new(File::open(&path)?))?;
+            publish(&target, |out| io::copy(&mut input, out).map(|_| ()))?;
+        }
+        std::fs::copy(dir.join("manifest.json"), to.join("manifest.json"))?;
+        sync_dir(to)
+    })();
+    if copied.is_err() {
+        let _ = std::fs::remove_dir_all(to);
+    }
+    copied
+}
+
 /// Everything that may write to a session, held so that nothing does.
 struct Owned {
-    _capture: Option<crate::capture_clock::CaptureOwner>,
+    capture: Option<crate::capture_clock::CaptureOwner>,
     _replay: crate::replay::ReplayRetirementGuard,
 }
 
@@ -138,7 +188,7 @@ impl Owned {
             Err(error) => return Err(error),
         };
         Ok(crate::replay::idle_guard(dir)?.map(|replay| Self {
-            _capture: capture,
+            capture,
             _replay: replay,
         }))
     }
