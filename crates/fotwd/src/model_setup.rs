@@ -613,7 +613,7 @@ fn download_response(
 }
 
 #[cfg(unix)]
-fn free_space(path: &Path) -> Result<u64, String> {
+pub(crate) fn free_space(path: &Path) -> Result<u64, String> {
     let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
         .map_err(|_| "Invalid model directory")?;
     let mut info = std::mem::MaybeUninit::<libc::statvfs>::uninit();
@@ -627,7 +627,7 @@ fn free_space(path: &Path) -> Result<u64, String> {
         .map_err(|_| "Free-space result exceeds supported range".into())
 }
 #[cfg(not(unix))]
-fn free_space(_: &Path) -> Result<u64, String> {
+pub(crate) fn free_space(_: &Path) -> Result<u64, String> {
     Err("Model setup disk checks are currently supported on Unix platforms".into())
 }
 // Attached to every opened tap, including supervised replacements.

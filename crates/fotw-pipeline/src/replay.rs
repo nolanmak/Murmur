@@ -472,6 +472,27 @@ pub(crate) fn retirement_guard(
     Ok(Some(ReplayRetirementGuard { _owners: owners }))
 }
 
+/// Own every source of a session, finished or not, so that none is written
+/// while its files are replaced. `None` if one is in use.
+pub(crate) fn idle_guard(dir: &Path) -> io::Result<Option<ReplayRetirementGuard>> {
+    let mut owners = Vec::new();
+    for source in [ReplaySource::System, ReplaySource::Mic] {
+        let mut sealed = source.path(dir).into_os_string();
+        sealed.push(".age");
+        if !source.path(dir).try_exists()? && !Path::new(&sealed).try_exists()? {
+            continue;
+        }
+        for owner in [source.lock(dir), source.lock_coverage(dir)] {
+            match owner {
+                Ok(owner) => owners.push(owner),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(Some(ReplayRetirementGuard { _owners: owners }))
+}
+
 fn valid_processing_id(id: &str) -> bool {
     id.len() == 64
         && id

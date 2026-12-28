@@ -218,6 +218,11 @@ pub struct Manifest {
     /// copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub promoted: Option<crate::promote::Promotion>,
+    /// Whether [`crate::seal`] may encrypt what stays of this session once it
+    /// is archived. False for a session recorded before that existed: whether
+    /// to convert those is their owner's choice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub seal: bool,
 }
 
 impl Manifest {
@@ -526,6 +531,7 @@ impl SessionWal {
             encoded: None,
             claim: None,
             promoted: None,
+            seal: true,
         };
 
         let mut wal = Self {
