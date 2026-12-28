@@ -203,6 +203,25 @@ fn audio_delivered_before_a_late_first_poll_is_not_a_stall() {
 }
 
 #[test]
+fn silence_before_a_late_first_poll_was_never_corroborated() {
+    // The probe is asked at a poll, so it says nothing about the time before
+    // the first one.
+    let mut watchdog = Watchdog::new(silent_when_idle_config());
+    let probe = CountingProbe::new(OutputActivity::Active);
+    let second = 1_000_000_000;
+    watchdog.arm(0);
+    let mut faulted_at = None;
+    for at in 10..60 {
+        let silent = TapActivity::new(at * 100, at * 100, at * 48_000);
+        if let Verdict::Faulted(_) = watchdog.poll(at * second, silent, &probe) {
+            faulted_at = Some(at);
+            break;
+        }
+    }
+    assert_eq!(faulted_at, Some(40), "thirty seconds from the first poll");
+}
+
+#[test]
 fn where_the_platform_goes_quiet_when_idle_zero_buffers_needs_corroboration() {
     let cfg = silent_when_idle_config();
     let timeout = cfg.no_buffer_timeout.as_nanos() as u64;

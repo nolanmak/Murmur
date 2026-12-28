@@ -225,7 +225,7 @@ impl ModelSetupControl for DashboardModels {
             )
             .collect();
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        let summary_models = self
+        let mut summary_models: Vec<_> = self
             .summary_catalog
             .iter()
             .flat_map(|catalog| {
@@ -235,11 +235,22 @@ impl ModelSetupControl for DashboardModels {
                 })
             })
             .collect();
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let summary_host = self.summary_catalog.as_ref().map(|catalog| {
+            summary_models.sort_by_key(|package| package.download_bytes);
+            crate::local_summary::selection::describe(
+                catalog,
+                &self.root,
+                &crate::local_summary::probe::probe(&self.root),
+                &mut summary_models,
+            )
+        });
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-        let summary_models = Vec::new();
+        let (summary_models, summary_host) = (Vec::new(), None);
         Status {
             models,
             summary_models,
+            summary_host,
             job,
         }
     }

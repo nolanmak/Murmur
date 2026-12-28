@@ -350,3 +350,28 @@ test('an estimate that fails says so and still leaves the choice', async () => {
   await w.button('Create anyway').click();await flush();
   assert.equal(w.downloads.length,1);
 });
+test('a price is dropped when the wishes it was worked out for change, or the draft is edited', async () => {
+  const doc={...editor().document,audience:'team',review_notes:[],markdown:'# Recap'};
+  const w=workflow();
+  w.respond(async req=>req.action==='estimate'?{document:doc,revision:1,automatic:true,billed:true,estimate:{input_tokens:1000,cost_micros:151000}}:{document:doc,revision:1,automatic:true,billed:true});
+  w.mount('a');await flush();
+  const offer=async()=>{await w.button('Create new draft & download .md').click();await flush();assert.ok(w.button('Create for about $0.15'));};
+  await offer();
+  const purpose=w.input('Meeting purpose');purpose.value='A much longer purpose';purpose.listeners.input();
+  assert.equal(w.button('Create for about $0.15'),undefined);
+  assert.equal(w.input('Meeting purpose'),purpose,'typing is not interrupted');
+  await offer();
+  const area=w.find('textarea');area.value='# My own edit';area.listeners.input();
+  assert.equal(w.button('Create for about $0.15'),undefined,'a new draft would replace the edit');
+  assert.equal(w.button('Save & download .md').disabled,false);
+  assert.equal(w.requests.some(r=>r.action==='generate'),false);
+});
+test('an engine that turns out not to bill creates the draft without asking', async () => {
+  const doc={...editor().document,audience:'team',review_notes:[],markdown:'# Recap'};
+  const w=workflow();
+  w.respond(async req=>req.action==='generate'?{document:doc,revision:1,automatic:true,billed:true}:{document:null,revision:0,automatic:true,billed:true});
+  w.mount('a');await flush();
+  await w.button('Create & download .md').click();await flush();
+  assert.deepEqual(w.requests.map(r=>r.action),['load','estimate','generate']);
+  assert.equal(w.downloads.length,1);
+});

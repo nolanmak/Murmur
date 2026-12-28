@@ -737,6 +737,27 @@ fn the_scheduler_never_sweeps_while_a_recording_is_in_flight() {
 }
 
 #[test]
+fn what_a_recording_put_off_resumes_when_it_ends_and_not_an_hour_later() {
+    let mut s = Schedule::hourly();
+    assert_eq!(s.poll_resuming(NOW, false, || true), Tick::Run);
+    // Not without a recording: something is always waiting for the next hour.
+    let waiting = |tick| matches!(tick, Tick::Waiting { .. });
+    assert!(waiting(s.poll_resuming(NOW + 1, false, || true)));
+    assert_eq!(
+        s.poll_resuming(NOW + 2, true, || true),
+        Tick::HeldForRecording
+    );
+    assert_eq!(s.poll_resuming(NOW + 3, false, || true), Tick::Run);
+    assert!(waiting(s.poll_resuming(NOW + 4, false, || true)), "once");
+    // Nor for a recording that put nothing off.
+    assert_eq!(
+        s.poll_resuming(NOW + 5, true, || false),
+        Tick::HeldForRecording
+    );
+    assert!(waiting(s.poll_resuming(NOW + 6, false, || false)));
+}
+
+#[test]
 fn a_live_session_on_disk_counts_as_a_recording_and_a_crashed_one_stops_counting() {
     let root = tmpdir("live-gate");
     let sessions = root.join("sessions");

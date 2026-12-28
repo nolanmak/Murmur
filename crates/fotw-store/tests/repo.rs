@@ -908,7 +908,13 @@ fn a_correction_keeps_line_citations_while_the_lines_stay_put() {
             line: 1,
             segments: vec!["seg-a".into(), "seg-b".into()],
             claim: true,
-            user_words: 0,
+            user_words: 1,
+        },
+        LineSource {
+            line: 0,
+            segments: vec![],
+            claim: false,
+            user_words: 1,
         },
         LineSource {
             line: 2,
@@ -931,7 +937,14 @@ fn a_correction_keeps_line_citations_while_the_lines_stay_put() {
         .unwrap();
     let current = db.meetings().current_summary(&id).unwrap().unwrap();
     assert!(current.body_md.contains("John"));
-    assert_eq!(current.sources, Some(sources));
+    assert_eq!(current.sources, Some(sources.clone()));
+    // Another number of words, so the count of the user's own no longer fits.
+    db.meetings()
+        .correct_current_summary(&id, |body| body.replace("John", "John Paul"))
+        .unwrap();
+    let current = db.meetings().current_summary(&id).unwrap().unwrap().sources;
+    let words: Vec<_> = current.unwrap().iter().map(|s| s.user_words).collect();
+    assert_eq!(words, [0, 1, 0]);
     db.meetings()
         .correct_current_summary(&id, |body| body.replace("John", "John\nSmith"))
         .unwrap();

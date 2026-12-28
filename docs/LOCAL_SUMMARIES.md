@@ -23,14 +23,38 @@ saved result is preserved. Switching to Off or Local-only invalidates queued
 hosted jobs and cancels in-progress client work when the new setting is
 observed. Hosted requests already sent cannot be recalled.
 
+## One model at a time
+
+A Mac runs one summary model at a time. Another title, summary or document
+that needs it waits, and meetings still to be summarized wait in the library
+itself, oldest first, so a restart loses nothing. The dashboard shows what is
+running, how many of its steps are done, and a waiting meeting's place in line.
+
+A recording comes first. When one starts, background work on the model stops
+within about a second, the model's process ends and its memory is freed. The
+parts already finished are kept, and the work continues when the recording
+ends. A summary asked for with `fotwd summarize` is not interrupted.
+
+Each model in `catalog.json` has its own limits for loading, for one call and
+for a whole summary. Without a `deadlines` entry they are 60 seconds, 120
+seconds and 30 minutes. A summary that reaches its limit after finishing some
+parts continues from them in a later pass. One that finished none is marked as
+failed, because running it again would stop at the same place.
+
+The setup screen works out whether a model fits from its size and from the
+memory that is free now. That is an estimate and is labelled as one. No bundled
+model has passed the quality checks in #236, so none is recommended.
+
 ## Inference boundary
 
 The daemon derives the runtime executable, libraries, weights and model ID
 from the bundled catalog. It stages only hash-verified runtime files, binds
 each weight shard to its verified open file, and starts its worker through
 macOS Seatbelt. The worker and descendants inherit the network and Mach
-bootstrap lookup denials. The sole network exception is inbound traffic to the
-worker's private Unix socket. The daemon authenticates the native peer PID
+bootstrap lookup denials. One lookup is allowed, Metal's shader compiler
+(`com.apple.MTLCompilerService`): without it the runtime aborted on its first GPU
+call on an M3 Mac with macOS 26.3. The sole network
+exception is inbound traffic to the worker's private Unix socket. The daemon authenticates the native peer PID
 before sending bytes and uses a fixed set of IPC operations. There is no URL
 resolution, DNS, proxy configuration, or redirect following in inference.
 The native process starts with a cleared environment, offline mode, agent

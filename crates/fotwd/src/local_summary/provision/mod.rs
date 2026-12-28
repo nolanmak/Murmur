@@ -324,6 +324,11 @@ pub fn download_plan(
         download_bytes: total,
         required_free_bytes: required_disk(total, runtime.unpack_extra_bytes)?,
         destination: parent.join("local-summary-models").join(bundle),
+        installed: false,
+        fit: fotw_web::model_setup::Fit::Unknown,
+        required_memory_bytes: 0,
+        context_tokens: 0,
+        output_tokens: 0,
     })
 }
 

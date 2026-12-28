@@ -1016,6 +1016,11 @@ async fn summarize(
             ("no_engine", None)
         }
         Err(SummarizeRunError::Deferred) => deferred(meeting_id),
+        // It got further than last time, so the next pass will too.
+        Err(e @ SummarizeRunError::OutOfTime { resumes: true }) => {
+            crate::journal::record(&format!("enrich   : meeting {meeting_id} deferred — {e}"));
+            ("deferred", Some(OUT_OF_TIME.to_owned()))
+        }
         // The user steered the summary in an agent session while this pass
         // ran (#372 D11). Their version stands; the meeting has a summary, so
         // nothing failed.
@@ -1028,6 +1033,10 @@ async fn summarize(
         Err(e) => fail(format!("summarize: {e}")),
     }
 }
+
+/// Why a deferred summary is waiting, when it is not for a recording.
+const OUT_OF_TIME: &str =
+    "It is long, so it is made in several sittings and continues within an hour.";
 
 /// An on-device summary gave way to a recording. Not a problem to report: it is
 /// waiting its turn, and the hourly pass has it in its queue.

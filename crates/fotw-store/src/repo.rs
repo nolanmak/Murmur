@@ -454,6 +454,22 @@ impl MeetingRepo<'_> {
         Ok(out)
     }
 
+    /// Whether an on-device summary gave way to something and still waits.
+    ///
+    /// # Errors
+    ///
+    /// Propagates SQLite failures.
+    pub fn any_deferred_summary(&self) -> Result<bool> {
+        Ok(self.db.conn().query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM meetings m WHERE {AWAITING_ENRICHMENT}
+                 AND m.enrich_status = 'deferred')"
+            ),
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
     /// How many meetings [`needing_summary`](Self::needing_summary) would
     /// offer if it had no cap.
     ///
@@ -831,7 +847,8 @@ impl MeetingRepo<'_> {
             // Sources are by line, so they hold while the lines do.
             let sources = current
                 .sources
-                .filter(|_| body_md.matches('\n').count() == current.body_md.matches('\n').count());
+                .filter(|_| body_md.matches('\n').count() == current.body_md.matches('\n').count())
+                .map(|sources| recount(sources, &current.body_md, &body_md));
             if body_md != current.body_md {
                 append_summary(
                     &tx,
@@ -912,6 +929,28 @@ impl MeetingRepo<'_> {
                 id: meeting_id.to_owned(),
             })
     }
+}
+
+/// Forget how many of a line's words are the user's own when a correction has
+/// changed how many words it has. The count is of leading words, so it would
+/// then credit them with the model's, or the other way round.
+fn recount(
+    mut sources: Vec<crate::LineSource>,
+    before: &str,
+    after: &str,
+) -> Vec<crate::LineSource> {
+    let words = |body: &str| -> Vec<usize> {
+        body.split('\n')
+            .map(|line| line.split_whitespace().count())
+            .collect()
+    };
+    let (before, after) = (words(before), words(after));
+    for source in &mut sources {
+        if before.get(source.line) != after.get(source.line) {
+            source.user_words = 0;
+        }
+    }
+    sources
 }
 
 fn ensure_summary_meeting(conn: &Connection, meeting_id: &str) -> Result<()> {

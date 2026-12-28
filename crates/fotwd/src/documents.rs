@@ -63,8 +63,9 @@ fn read(db: &mut Db, id: &str) -> Result<DocumentState, String> {
         revision,
         automatic,
         preparing_since_ms,
-        billed: crate::engine::SummarizeSettings::read(db).policy
-            == Some(fotw_web::SummaryPolicy::Anthropic),
+        // Whether a key is really stored is only known once it is asked for,
+        // and reading a document must not read the keychain.
+        billed: crate::engine::SummarizeSettings::read(db).allows_api_key(),
         estimate: None,
     })
 }
@@ -462,17 +463,21 @@ fn effective_title(meeting_title: &str, model_title: &str) -> String {
 
 async fn generate<T: fotw_summarize::transport::HttpTransport + 'static>(
     engine: &crate::engine::Engine,
+    id: &str,
     input: &Input,
     prefs: &DocumentRequest,
     transport: Arc<T>,
     check: &(dyn Fn() -> Result<(), fotw_summarize::SummarizeError> + Send + Sync),
 ) -> (Result<SharingDocument, String>, Arc<crate::spend::Meter>) {
+    let turn = crate::local_run::Turn::wait(engine, id).await;
     let (adapters, model) = match adapters(engine, transport, check).await {
         Ok(built) => built,
         Err(error) => return (Err(error), Arc::default()),
     };
+    turn.step(0, 0);
     let guarded = GuardedAdapter::new(adapters.prose.as_ref(), check);
     let result = generate_with(&guarded, input, prefs, &model).await;
+    turn.releasing();
     adapters.finish().await;
     (result, adapters.meter)
 }
@@ -592,9 +597,16 @@ pub async fn prepare_automatic(
     }
     let stamp = PolicyStamp::capture(db, engine, id).map_err(|_| FAILED.to_owned())?;
     let input = prepare(db, id)?;
+    // Made in the background, so on this Mac it gives way to a recording.
+    let gate = crate::summarize::RecordingGate::new(db.path().filter(|_| engine.is_local()));
     let (doc, meter) = {
         let borrowed = Mutex::new(&mut *db);
         let check = || {
+            if gate.recording() {
+                return Err(fotw_summarize::SummarizeError::Transport(
+                    crate::summarize::SummarizeRunError::Deferred.to_string(),
+                ));
+            }
             let db = borrowed.lock().map_err(|_| changed())?;
             crate::invitees::check_egress(&db, input.sharing_names).map_err(|_| changed())?;
             stamp.check(&db)
@@ -602,6 +614,7 @@ pub async fn prepare_automatic(
         let transport = Arc::new(crate::transport::AllowlistedTransport::new());
         generate(
             engine,
+            id,
             &input,
             &DocumentRequest::default(),
             transport,
@@ -782,7 +795,7 @@ impl DocumentControl for Documents {
                 let estimate = estimate(&engine, &input, &prefs, transport, &check).await?;
                 return Ok(DocumentState { estimate, ..state });
             }
-            let (doc, meter) = generate(&engine, &input, &prefs, transport, &check).await;
+            let (doc, meter) = generate(&engine, &id, &input, &prefs, transport, &check).await;
             let db = self.db.clone();
             tokio::task::spawn_blocking(move || {
                 let mut db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -835,7 +848,7 @@ mod tests {
             "usage": {"input_tokens": 1_000, "output_tokens": 100},
         });
         let run = Arc::new(MockTransport::new().with_json(bad.clone()).with_json(bad));
-        let (draft, meter) = generate(&paid(), &input(), &prefs, run, &allow).await;
+        let (draft, meter) = generate(&paid(), "id", &input(), &prefs, run, &allow).await;
         assert!(draft.is_err());
         assert_eq!(meter.micros(), Some(2 * 7_500));
     }
@@ -843,6 +856,31 @@ mod tests {
     /// #372 follow-up: while enrichment is writing a meeting's summary and
     /// automatic draft, the document state says so, so the UI can wait for
     /// that draft instead of starting a second engine call.
+    /// A library from before the explicit choice still uses a stored key.
+    #[test]
+    fn a_draft_may_be_billed_under_a_legacy_library_and_not_on_a_subscription() {
+        let mut db =
+            fotw_store::Db::open_in_memory(&fotw_store::DbKey::from_bytes([21; 32])).unwrap();
+        let id = db
+            .meetings()
+            .create(fotw_store::NewMeeting::new("dev", "UTC"))
+            .unwrap();
+        for (settings, billed) in [
+            (r#"{"policy":"anthropic","acknowledged_egress":true}"#, true),
+            (r#"{"cli_enabled":false}"#, true),
+            (
+                r#"{"policy":"claude_cli","acknowledged_egress":true}"#,
+                false,
+            ),
+            (r#"{"policy":"local_only"}"#, false),
+            (r#"{"policy":"off"}"#, false),
+        ] {
+            db.put_setting(crate::engine::SETTINGS_KEY, settings)
+                .unwrap();
+            assert_eq!(read(&mut db, &id).unwrap().billed, billed, "{settings}");
+        }
+    }
+
     #[test]
     fn the_state_reports_an_automatic_draft_in_progress() {
         let mut db =
