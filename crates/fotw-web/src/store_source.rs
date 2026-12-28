@@ -185,7 +185,7 @@ impl MeetingSource for StoreSource {
         };
 
         let summary = db.meetings().current_summary(id).map_err(map_err)?;
-        let summary_cost_micros = db.meetings().summary_cost_micros(id).map_err(map_err)?;
+        let cost_micros = db.meetings().cost_micros(id).map_err(map_err)?;
 
         // Propagates a real database failure instead of folding it into "no
         // transcript". `MeetingRepo::primary_transcript_id` distinguishes the
@@ -275,7 +275,7 @@ impl MeetingSource for StoreSource {
             meeting: row(meeting),
             summary_md,
             summary_template_id,
-            summary_cost_micros,
+            cost_micros,
             summary_sources,
             note_md,
             segments,

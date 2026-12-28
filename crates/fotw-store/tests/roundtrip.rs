@@ -76,7 +76,9 @@ const ALL_TABLES: &[&str] = &[
 /// them out and `release_state_never_enters_an_archive` and
 /// `share_state_never_enters_an_archive` prove they stay out. So does
 /// `unfinished_summaries_never_enter_an_archive` for work in progress.
+/// `meeting_model_spend` is what this device paid.
 const DEVICE_LOCAL_TABLES: &[&str] = &[
+    "meeting_model_spend",
     "meeting_releases",
     "meeting_shares",
     "release_decisions",

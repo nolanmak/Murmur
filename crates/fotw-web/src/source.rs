@@ -145,10 +145,11 @@ pub struct MeetingDetail {
     /// The template identifier recorded on the current summary, if known.
     #[serde(default)]
     pub summary_template_id: Option<String>,
-    /// Millionths of a USD, at list prices, for every version of the summary.
-    /// Absent when no version ran on an engine billed by the token.
+    /// Millionths of a USD, at list prices, for the title, documents and every
+    /// version of the summary. Absent when none ran on an engine billed by the
+    /// token.
     #[serde(default)]
-    pub summary_cost_micros: Option<i64>,
+    pub cost_micros: Option<i64>,
     /// Which transcript lines each line of the summary rests on. Empty when
     /// that was not recorded, which says nothing about how grounded it is.
     #[serde(default)]

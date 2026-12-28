@@ -833,23 +833,23 @@ function dollars(micros) {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(micros / 1e6);
 }
 
-// What this meeting's summary cost, or null when nothing was billed by the
+// What this meeting's model calls cost, or null when nothing was billed by the
 // token: a subscription, a model on this Mac, or a summary from before costs
 // were kept.
 function summaryCostLine(detail) {
-  if (!detail.summary_cost_micros) return null;
-  return "Cost: about " + dollars(detail.summary_cost_micros) +
-    " at Anthropic list prices, every version of this summary included.";
+  if (!detail.cost_micros) return null;
+  return "Cost: about " + dollars(detail.cost_micros) +
+    " at Anthropic list prices, for this meeting’s title, document and every version of its summary.";
 }
 
-// This month's total for the settings pane. It counts only what is recorded, so
-// it says what is not.
+// This month's total for the settings pane, beside what a flat-rate app costs
+// ($14 a month at granola.ai/pricing on 2026-12-27).
 function monthlySpendLine(status) {
   const spent = status.month_cost_micros || 0;
   if (!spent && status.engine !== "anthropic") return null;
-  const left = " Titles and meeting documents are not included. Your Anthropic bill is the exact figure.";
-  if (!spent) return "Nothing spent on summaries this month (UTC)." + left;
-  return "About " + dollars(spent) + " on summaries this month (UTC), at Anthropic list prices." + left;
+  const beside = " A flat-rate meeting app is about $14 a month. Your Anthropic bill is the exact figure.";
+  if (!spent) return "Nothing spent this month (UTC)." + beside;
+  return "About " + dollars(spent) + " this month (UTC), at Anthropic list prices." + beside;
 }
 
 // Why this meeting has no summary, in words, or null to stay silent.
