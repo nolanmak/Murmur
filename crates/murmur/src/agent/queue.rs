@@ -116,6 +116,15 @@ impl Queue {
         *self.state.pending.lock().unwrap_or_else(|e| e.into_inner()) == 0
     }
 
+    /// Like `idle`, but gives up after `limit`.
+    pub fn idle_for(&self, limit: std::time::Duration) {
+        let pending = self.state.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self
+            .state
+            .idle
+            .wait_timeout_while(pending, limit, |pending| *pending > 0);
+    }
+
     /// Blocks until every queued reply has played or been dropped.
     pub fn idle(&self) {
         let mut pending = self.state.pending.lock().unwrap_or_else(|e| e.into_inner());

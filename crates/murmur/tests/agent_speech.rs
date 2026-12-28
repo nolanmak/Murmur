@@ -379,6 +379,34 @@ fn a_stop_during_player_start_still_stops_playback() {
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_stopped_player_is_gone_before_stop_returns() {
+    // The hands-free loop opens the microphone right after a stop.
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let playback = speech::Playback::default();
+    let player = playback.clone();
+    let script = format!("echo $$ > '{}'; exec sleep 5", pid_file.display());
+    let handle = std::thread::spawn(move || {
+        player.play(
+            Path::new("/bin/sh"),
+            &["-c".into(), script],
+            Path::new("/dev/null"),
+        )
+    });
+    let pid = loop {
+        let text = std::fs::read_to_string(&pid_file).unwrap_or_default();
+        if let Ok(pid) = text.trim().parse::<i32>() {
+            break rustix::process::Pid::from_raw(pid).unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    playback.stop();
+    assert!(rustix::process::test_kill_process(pid).is_err());
+    assert!(handle.join().unwrap().is_err());
+}
+
 /// A fake command runner: records each call and its input file, then
 /// writes `output` to the path after `-o`.
 #[derive(Default, Clone)]

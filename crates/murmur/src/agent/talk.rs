@@ -8,7 +8,7 @@ use std::{
 };
 
 mod live;
-pub use live::{run, send};
+pub use live::{hear, on_interrupt, run, send, wait_for_quiet};
 
 /// Energy VAD on the same 16 kHz mono samples sent to transcription.
 /// Require 120 ms above the onset threshold and 800 ms below the lower

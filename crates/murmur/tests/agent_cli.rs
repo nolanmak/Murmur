@@ -172,7 +172,7 @@ fn queue_targets_only_a_known_uuid_and_passes_literal_arguments() {
             .env("HOME", home.path())
             .env_remove("XDG_CONFIG_HOME")
             .env("PATH", home.path())
-            .args(["agent", "send", target, "hello; $HOME"])
+            .args(["agent", "send", target, "-hello; $HOME"])
             .output()
             .unwrap()
     };
@@ -183,7 +183,7 @@ fn queue_targets_only_a_known_uuid_and_passes_literal_arguments() {
     assert!(send(id).status.success());
     assert_eq!(
         std::fs::read_to_string(args).unwrap(),
-        format!("queue\n--thread\n{id}\n--message\nhello; $HOME\n")
+        format!("queue\n--thread\n{id}\n--message=-hello; $HOME\n")
     );
 }
 

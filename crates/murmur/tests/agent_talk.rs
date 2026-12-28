@@ -134,7 +134,8 @@ fn tail_skips_old_records_and_handles_partial_and_oversized_lines() {
     assert_eq!(tail.poll().unwrap(), None);
     writeln!(file, "1}}").unwrap();
     assert_eq!(tail.poll().unwrap(), Some(json!({"new":1})));
-    writeln!(file, "{}", "x".repeat(1024 * 1024 + 1)).unwrap();
+    // Valid JSON, so only its size can be the reason it is skipped.
+    writeln!(file, "{{\"big\":\"{}\"}}", "x".repeat(1024 * 1024)).unwrap();
     writeln!(file, "{{\"new\":2}}").unwrap();
     assert_eq!(
         (0..300).find_map(|_| tail.poll().unwrap()),

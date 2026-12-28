@@ -71,10 +71,19 @@ engine and vocabulary corrections. After 120 ms of sustained voice energy,
 on sustained noise. Each nonempty transcript is sent automatically. A capture
 that hits the two-minute safety limit without an end of turn is discarded.
 The microphone stays closed while waiting for Codex and playing the reply.
+It also stays closed while any other Murmur process speaks, such as the
+`speak` tool of the agent you are talking to, and a turn that such speech
+overlapped is discarded. Sound from other apps is not recognized as such: a
+video playing aloud can be transcribed and sent.
+
+Nothing listens until you run `talk`. From then on the microphone is open
+between replies, and with Deepgram selected all of that audio goes to Deepgram,
+speech or not, and is billed. Choose a local engine to keep it on the Mac.
 
 Press **Enter** while waiting or speaking to stop local playback, discard
 the remaining reply and listen again. Codex can keep working on the queued
-request. Type **q** and press **Enter** to quit. Closing stdin also quits.
+request. Type **q** and press **Enter** to quit. Closing stdin, Ctrl-C and
+closing the terminal also quit and release the microphone.
 
 Murmur follows new JSONL records starting at the end of the selected rollout,
 waits for the matching user message and speaks assistant sentences as text
