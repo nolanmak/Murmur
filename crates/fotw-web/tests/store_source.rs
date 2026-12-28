@@ -270,10 +270,14 @@ fn summary_sources_resolve_against_the_transcript_as_it_is_now() {
         LineSource {
             line: 0,
             segments: vec!["gone".into(), second],
+            claim: true,
+            user_words: 0,
         },
         LineSource {
             line: 1,
             segments: vec![],
+            claim: true,
+            user_words: 0,
         },
     ]);
     db.meetings().insert_summary(&id, summary).unwrap();
@@ -288,6 +292,8 @@ fn summary_sources_resolve_against_the_transcript_as_it_is_now() {
         line,
         segments: segments.to_vec(),
         missing,
+        claim: true,
+        user_words: 0,
     };
     assert_eq!(read(), [line(0, &[1], false), line(1, &[], false)]);
 

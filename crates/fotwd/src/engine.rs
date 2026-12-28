@@ -319,6 +319,13 @@ impl std::fmt::Debug for Engine {
 }
 
 impl Engine {
+    /// Whether every token costs the user money. A CLI run is part of a
+    /// subscription and a local one is free.
+    #[must_use]
+    pub(crate) fn billed_by_token(&self) -> bool {
+        matches!(self, Self::Anthropic { .. })
+    }
+
     pub(crate) fn is_local(&self) -> bool {
         #[cfg(target_os = "macos")]
         {

@@ -141,6 +141,13 @@ function sharingEstimateMinutes(durationMs) {
   const minutes = (durationMs || 0) / 60000;
   return Math.max(1, Math.round((60 + 2.5 * minutes) / 60));
 }
+// What a new draft should cost, at list prices, before it is asked for.
+function sharingPriceText(offer) {
+  if (!offer.cost_micros) return "The cost of this document could not be estimated. It is billed to your Anthropic key.";
+  const most = offer.max_cost_micros ? " (at most " + dollars(offer.max_cost_micros) + ")" : "";
+  return "This will use about " + offer.input_tokens.toLocaleString("en-US") + " tokens and cost about "
+    + dollars(offer.cost_micros) + most + " on your Anthropic key.";
+}
 async function sharingRequest(id, body) {
   const result = await api("/api/meetings/" + encodeURIComponent(id) + "/document", {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
@@ -171,6 +178,7 @@ function mountSharingDocument(detail, host) {
   function accept(state) {
     editor.document = state.document; editor.revision = state.revision;
     editor.automatic = state.automatic; editor.loaded = true;
+    editor.billed = Boolean(state.billed);
     editor.markdown = state.document ? state.document.markdown : "";
     editor.excluded = new Set(); editor.dirty = false;
     // The background pass is still writing this meeting's summary and
@@ -215,6 +223,19 @@ function mountSharingDocument(detail, host) {
       }
     } catch (e) { editor.message = e.message === "request failed" ? "Could not load or save the document. Check the connection and retry." : e.message; }
     editor.busy = false; editor.downloading = false; editor.render?.();
+    trimSharingEditor(id, editor);
+  }
+  // Ask what a new draft would cost and offer it at that price.
+  async function priceDraft() {
+    if (editor.busy) return;
+    editor.busy = true; editor.message = "Checking what this will cost…"; editor.render?.();
+    try {
+      const {estimate} = await sharingRequest(id, {action: "estimate", purpose: editor.purpose,
+        audience: editor.audience, revision: editor.revision});
+      editor.offer = estimate || {};
+    } catch (_) { editor.offer = {}; }
+    editor.message = sharingPriceText(editor.offer);
+    editor.busy = false; editor.render?.();
     trimSharingEditor(id, editor);
   }
   function button(label, handler, disabled = false) {
@@ -263,8 +284,10 @@ function mountSharingDocument(detail, host) {
       panel.appendChild(text("p", "Saved briefs and summaries sync automatically to " + githubSettings.repo + ".", "meta"));
     }
     const actions = document.createElement("div"); actions.className = "document-actions";
-    const create = () => run({action: "generate", purpose: editor.purpose, audience: editor.audience,
-      revision: editor.revision}, "Creating your document… It will download when ready.", true);
+    const generate = () => { editor.offer = null; return run({action: "generate", purpose: editor.purpose,
+      audience: editor.audience, revision: editor.revision}, "Creating your document… It will download when ready.", true); };
+    // Billed by the token: say what it costs, and spend nothing until asked again.
+    const create = () => editor.billed ? priceDraft() : generate();
     const primary = button("", () => {
       if (!editor.document && editor.preparingSince) {
         editor.waitingToDownload = true; editor.render?.(); return;
@@ -283,7 +306,13 @@ function mountSharingDocument(detail, host) {
       primary.disabled = editor.busy || !editor.loaded || (editor.dirty && !editor.markdown.trim())
         || Boolean(editor.waitingToDownload && !editor.document);
     };
-    updatePrimary(); actions.appendChild(primary);
+    updatePrimary();
+    if (editor.offer && !editor.busy) {
+      const cost = editor.offer.cost_micros;
+      const confirm = button(cost ? "Create for about " + dollars(cost) : "Create anyway", generate);
+      confirm.className = "document-primary";
+      actions.append(confirm, button("Cancel", () => { editor.offer = null; editor.message = ""; editor.render?.(); }));
+    } else actions.appendChild(primary);
     if (editor.document) actions.appendChild(button("Print / PDF", () => printSharingDocument(editor), editor.busy));
     if (!editor.loaded && !editor.busy) actions.appendChild(button("Retry", () => run({action: "load"}, "Loading document…"), editor.busy));
     panel.appendChild(actions);

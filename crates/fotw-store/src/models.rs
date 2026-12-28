@@ -345,14 +345,27 @@ pub struct NewSummary {
     pub sources: Option<Vec<LineSource>>,
 }
 
-/// One line of a summary and the segments it cites. No segments means the line
-/// makes a claim and cites nothing.
+/// What is known about one line of a summary: the segments it cites, and which
+/// of its words the user typed.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LineSource {
     /// Index into the body's lines, split on `\n`.
     pub line: usize,
-    /// `segments.id` values, in transcript order.
+    /// `segments.id` values, in transcript order. Empty on a line that makes a
+    /// claim and cites nothing.
     pub segments: Vec<String>,
+    /// Whether the line makes a claim that ought to cite something. False on a
+    /// line listed only for its `user_words`.
+    #[serde(default = "yes")]
+    pub claim: bool,
+    /// How many of its leading words are the user's own, from their notes.
+    #[serde(default)]
+    pub user_words: usize,
+}
+
+// Every line recorded before `claim` was one.
+fn yes() -> bool {
+    true
 }
 
 impl NewSummary {
