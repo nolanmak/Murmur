@@ -369,6 +369,17 @@ pub async fn summarize_settings(State(state): State<AppState>) -> Response {
     )
 }
 
+/// `GET /api/summaries/local`: on-device summaries running and waiting.
+pub async fn local_summaries(State(state): State<AppState>) -> Response {
+    let Some(control) = state.summarize() else {
+        return not_found();
+    };
+    match tokio::task::spawn_blocking(move || control.local_work()).await {
+        Ok(work) => json(&state, &work),
+        Err(_) => server_error(),
+    }
+}
+
 /// `POST /api/settings/summarize`
 ///
 /// Validation runs here, once, so the control behind the trait only ever

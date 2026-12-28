@@ -10,6 +10,7 @@ struct Fake(AtomicUsize);
 impl ModelSetupControl for Fake {
     fn read(&self) -> Status {
         Status {
+            summary_host: None,
             models: vec![],
             summary_models: vec![],
             job: Job::default(),

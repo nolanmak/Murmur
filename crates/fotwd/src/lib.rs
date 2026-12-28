@@ -273,4 +273,5 @@ pub mod quiescence;
 
 /// App-owned, network-isolated local summary inference.
 #[cfg(unix)]
+mod local_run;
 pub mod local_summary;

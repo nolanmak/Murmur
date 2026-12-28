@@ -114,6 +114,24 @@ impl SummarizeControl for EngineControl {
         Ok(to_doc(&stored))
     }
 
+    fn local_work(&self) -> fotw_web::summarize::LocalWork {
+        let mut db = self.lock_db();
+        if SummarizeSettings::read(&db).policy != Some(fotw_web::SummaryPolicy::LocalOnly) {
+            return fotw_web::summarize::LocalWork::default();
+        }
+        // The same order the background pass takes them in.
+        const SHOWN: i64 = 200;
+        let runs = crate::local_run::current();
+        let mut waiting = db.meetings().needing_summary(SHOWN).unwrap_or_default();
+        waiting.retain(|id| !runs.iter().any(|run| run.meeting_id == *id));
+        fotw_web::summarize::LocalWork {
+            enabled: true,
+            paused: crate::summarize::recording_now(&db),
+            runs,
+            waiting,
+        }
+    }
+
     fn status(&self) -> SummarizeStatus {
         let db = self.lock_db();
         let settings = SummarizeSettings::read(&db);
@@ -216,6 +234,70 @@ mod tests {
             cli_kind: kind,
             binary: binary.to_owned(),
         }
+    }
+
+    /// The order shown is the order the background pass takes them in, and a
+    /// hosted engine has no line to show.
+    #[test]
+    fn local_work_lists_waiting_meetings_in_order_and_only_for_this_mac() {
+        use fotw_store::{NewMeeting, NewSegment};
+        let control = control();
+        let ids: Vec<String> = {
+            let mut db = control.lock_db();
+            [3_000, 1_000, 2_000]
+                .into_iter()
+                .map(|started| {
+                    let mut meeting = NewMeeting::new("dev", "UTC");
+                    meeting.started_at_ms = started;
+                    let id = db.meetings().create(meeting).unwrap();
+                    db.meetings()
+                        .create_transcript_with_segments(
+                            &id,
+                            "synthetic",
+                            "synthetic",
+                            true,
+                            &[NewSegment::new(0, 0, 1_000, "a line")],
+                        )
+                        .unwrap();
+                    id
+                })
+                .collect()
+        };
+        let policy = |policy: &str| {
+            control
+                .lock_db()
+                .put_setting(
+                    SETTINGS_KEY,
+                    &format!(r#"{{"policy":"{policy}","acknowledged_egress":true}}"#),
+                )
+                .unwrap();
+        };
+        policy("claude_cli");
+        assert_eq!(control.local_work(), Default::default());
+
+        policy("local_only");
+        let work = control.local_work();
+        assert!(work.enabled && !work.paused);
+        assert_eq!(work.waiting, [&ids[1], &ids[2], &ids[0]].map(Clone::clone));
+
+        // A failed one waits for a person, not for its turn.
+        control
+            .lock_db()
+            .meetings()
+            .set_enrich_report(&ids[1], "failed", None)
+            .unwrap();
+        assert_eq!(
+            control.local_work().waiting,
+            [&ids[2], &ids[0]].map(Clone::clone)
+        );
+        assert!(!control.lock_db().meetings().any_deferred_summary().unwrap());
+        control
+            .lock_db()
+            .meetings()
+            .set_enrich_report(&ids[2], "deferred", None)
+            .unwrap();
+        assert!(control.lock_db().meetings().any_deferred_summary().unwrap());
+        assert_eq!(control.local_work().waiting.len(), 2);
     }
 
     /// #87: "pick one for me" stores the *name*, never today's path.

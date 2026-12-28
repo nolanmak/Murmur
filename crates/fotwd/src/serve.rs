@@ -1159,7 +1159,9 @@ fn spawn_enrich_backfill(root: &Path, health: Option<Arc<Health>>) -> Result<(),
             // long it has been: a CLI invocation is a subprocess, and
             // competing with a live capture is how buffers get dropped.
             let recording = retention::recording_in_flight(&sessions, now);
-            match schedule.poll(now, recording) {
+            // What gave way to the recording resumes when it ends.
+            let put_off = || db.meetings().any_deferred_summary().unwrap_or(false);
+            match schedule.poll_resuming(now, recording, put_off) {
                 Tick::Run => {
                     // Every line of the pass itself — that it started, what it
                     // selected, what each meeting cost and how it ended — is

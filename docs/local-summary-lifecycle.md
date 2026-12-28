@@ -38,10 +38,10 @@ Unix-socket and sandboxed-child fixtures here.
 
 - [ ] Product inference admission and model selection based on verified package
   identity, including deletion and failed switches during owned work.
-- [ ] Four-job durable queue with overflow state, post-capture dispatch,
-  cancellation/publication fencing on new capture, and durable chunk checkpoints.
-- [ ] Configuration-specific total-job deadlines and retry budgets exercised
-  through the product's local summary path.
+- [x] Durable queue (the library), post-capture dispatch, stopping for a new
+  capture, and durable chunk checkpoints. See
+  [LOCAL_SUMMARIES.md](LOCAL_SUMMARIES.md#one-model-at-a-time).
+- [x] Configuration-specific load, call and job deadlines.
 - [ ] End-to-end measurement of the one-second UI cancellation target, native
   network denial, worker crash/reconnect behavior and offline product restart.
 - [ ] Real-model load/generation timing, memory high water mark and private

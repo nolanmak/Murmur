@@ -76,3 +76,45 @@ test('navigation fences late responses and prevents detached polling',async()=>{
  let reply,calls=0;const h=rig(async()=>{calls++;return new Promise(r=>reply=r);});h.root.isConnected=false;
  reply(state(job('transferring',true,1)));await settle();assert.equal(h.timers.length,0);assert.equal(calls,1);
 });
+const GiB=2**30;
+const pack=(id,gb,extra)=>({model_id:id,bundle_sha256:'a'.repeat(64),model:id,quantization:'Q8_0',model_license:'Apache-2.0',runtime_version:'b1',runtime_license:'MIT',sources:['https://example.test/pinned'],
+ download_bytes:gb*GiB,required_free_bytes:(gb+3)*GiB,destination:'/owned/'+id,installed:false,fit:'estimated',required_memory_bytes:(gb+2)*GiB,context_tokens:16384,output_tokens:8192,...extra});
+const host={physical_bytes:24*GiB,available_bytes:9.5*GiB,budget_bytes:7*GiB,disk_bytes:120*GiB,macos_version:'15.5',refusal:null,recommended:null};
+const summaryRig=async(models,summary_host)=>{const calls=[];const h=rig(async(url,options)=>{calls.push([url,options]);return {...state(),summary_models:models,summary_host};},true);await settle();return {...h,calls};};
+test('summary setup says plainly that no model is recommended and shows this Mac',async()=>{
+ const h=await summaryRig([pack('small',1),pack('big',20,{fit:'too_large'})],host);
+ const said=h.node('summary-model-host').textContent;
+ assert.match(said,/No on-device model has passed Murmur’s quality checks yet, so none is recommended/);
+ assert.match(said,/24 GB of memory/);assert.match(said,/9\.5 GB free now/);assert.match(said,/up to 7 GB for a model/);assert.match(said,/120 GB of free disk space/);assert.match(said,/macOS 15\.5/);
+ const options=h.node('summary-model-choice').children.map(o=>o.textContent);
+ assert.match(options[0],/small.*1 GB.*may fit \(estimated\)/);
+ assert.match(options[1],/big.*20 GB.*too large for this Mac/);
+ assert.doesNotMatch(h.root.textContent,/verified on this Mac/i,'an estimate is never called more than that');
+ assert.doesNotMatch(options.join(),/recommended/);
+});
+test('a model that cannot run here says why and cannot be downloaded',async()=>{
+ const h=await summaryRig([pack('small',1),pack('big',20,{fit:'too_large'}),pack('later',5,{fit:'not_now'}),pack('disk',4,{fit:'no_disk_space'})],host);
+ const pick=id=>{h.node('summary-model-choice').value=id;h.node('summary-model-choice').listeners.change();return h.node('summary-model-fit').textContent;};
+ assert.match(pick('small'),/Estimated to fit: needs about 3 GB of memory\. Not tested on this Mac/);
+ assert.equal(h.node('summary-model-download').disabled,false);
+ assert.match(pick('big'),/needs about 22 GB of memory, more than this Mac can give a model/);
+ assert.equal(h.node('summary-model-download').disabled,true);
+ // Memory can be freed later, so the download itself is still fine.
+ assert.match(pick('later'),/needs about 7 GB.*Close other apps/);
+ assert.equal(h.node('summary-model-download').disabled,false);
+ assert.match(pick('disk'),/needs 7 GB of free disk space/);
+ assert.equal(h.node('summary-model-download').disabled,true);
+});
+test('installed is not called ready, and the command that selects it is shown',async()=>{
+ const h=await summaryRig([pack('small',1,{installed:true})],{...host,recommended:'small'});
+ assert.match(h.node('summary-model-choice').children[0].textContent,/installed/);
+ assert.match(h.node('summary-model-choice').children[0].textContent,/recommended/);
+ assert.match(h.node('summary-model-host').textContent,/small is recommended for this Mac/);
+ assert.match(h.node('summary-model-fit').textContent,/Installed, not loaded\. A model is loaded for each summary and released afterwards\. To use it, run: fotwd engine local --model small/);
+ assert.equal(h.node('summary-model-download').disabled,true);
+});
+test('a Mac under memory pressure or of the wrong kind says so',async()=>{
+ const h=await summaryRig([pack('small',1,{fit:'unknown'})],{...host,budget_bytes:null,refusal:'memory pressure is elevated'});
+ assert.match(h.node('summary-model-host').textContent,/memory pressure is elevated/);
+ assert.match(h.node('summary-model-fit').textContent,/cannot be judged now/);
+});
