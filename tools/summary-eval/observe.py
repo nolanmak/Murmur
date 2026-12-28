@@ -96,7 +96,8 @@ def item_evidence(item, segments):
 
 def is_label(text):
     """A heading, or an uncited statement that there is nothing to report."""
-    return bool(re.match(r"#|\*\*[^*]+\*\*:?$|[^.]*:$|[-*\s]*(no|none|n/a|nothing)\b", text,
+    return bool(re.match(r"#|\*\*[^*]+\*\*:?$|[^.]*:$|[-*\s]*(no|none|n/a|nothing)\b"
+                         r"|[-*\s]*[^.:]*:[*\s]*(no|none|n/a|nothing)\b", text,
                          re.IGNORECASE))
 
 
