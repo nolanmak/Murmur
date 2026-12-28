@@ -600,7 +600,11 @@ pub fn pending(sessions_root: impl AsRef<Path>) -> std::io::Result<Vec<PathBuf>>
         let Ok(manifest) = wal::read_manifest(&path) else {
             continue;
         };
-        if manifest.ended_at_ms.is_some() && manifest.claim.is_some() {
+        // A sealed session is archived already, and waits for its speech.
+        if manifest.ended_at_ms.is_some()
+            && manifest.claim.is_some()
+            && !crate::seal::is_sealed(&path)
+        {
             out.push(path);
         }
     }

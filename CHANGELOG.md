@@ -24,7 +24,8 @@ Everything on `main` today. It is an early build: macOS 14.4 or later only,
 built from source.
 
 **Limits worth knowing before you use it.** New archived recordings use age encryption
-under the recoverable library key. Session files are not encrypted. Recordings
+under the recoverable library key. Session files are not encrypted until the
+meeting is archived. Recordings
 archived by an older build stay as they are until you quit Murmur and run
 `fotwd encrypt-recordings --apply`. Speech-to-text is Deepgram, or
 whisper.cpp on the Mac itself. Audio capture is implemented for macOS only: `fotw-audio` has Windows
