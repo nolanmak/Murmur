@@ -287,6 +287,7 @@ async fn run_cli(args: Vec<String>) -> ExitCode {
         Some("mcp") => mcp_command(&args[1..]),
         Some("import") => import_command(&args[1..]),
         Some("encrypt-recordings") => encrypt_recordings_command(&args[1..]),
+        Some("decrypt-session") => decrypt_session_command(&args[1..]),
         // The double-click. Finder runs the bundle executable with no
         // arguments and no terminal; usage printed to a stdout nobody can
         // see reads as "the app doesn't open". See `serve::bare_launch`.
@@ -330,7 +331,8 @@ async fn run_cli(args: Vec<String>) -> ExitCode {
                  export-okf <dest> [dir] | \
                  mcp [dir] | \
                  import <dest> [dir] | \
-                 encrypt-recordings [dir] [--apply]>"
+                 encrypt-recordings [dir] [--apply] | \
+                 decrypt-session <session-id> <dest> [dir]>"
             );
             eprintln!();
             eprintln!("  Run `fotwd key set deepgram` to transcribe as well as record, or");
@@ -747,6 +749,39 @@ fn encrypt_recordings_command(args: &[String]) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// `fotwd decrypt-session <session-id> <dest> [dir]`.
+///
+/// A recording that was cut off is never archived, so its encrypted folder in
+/// `sessions/` holds the only copy of its audio. This writes the files out,
+/// readable by anyone who can read `dest`, and leaves the folder as it is.
+fn decrypt_session_command(args: &[String]) -> ExitCode {
+    let pos = positionals(args, &[]);
+    let (Some(session), Some(dest)) = (pos.first(), pos.get(1).map(PathBuf::from)) else {
+        eprintln!("usage: fotwd decrypt-session <session-id> <dest> [dir]");
+        return ExitCode::FAILURE;
+    };
+    let root = pos.get(2).map_or_else(default_root, PathBuf::from);
+    if std::path::Path::new(session).components().count() != 1 || session.starts_with('.') {
+        eprintln!("fotwd: a session id is the name of a folder in sessions/");
+        return ExitCode::FAILURE;
+    }
+    let dir = fotwd::retention::sessions_dir(&data_root_of(&root)).join(session);
+    let written = open_db(&root).and_then(|db| {
+        fotw_pipeline::seal::copy_plain(db.media_key(), &dir, &dest).map_err(|e| e.to_string())
+    });
+    match written {
+        Ok(()) => {
+            println!("  decrypted  : {}", dest.display());
+            println!("  These files are not encrypted. Delete them when you are done.");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("fotwd: {e}");
+            ExitCode::FAILURE
+        }
     }
 }
 

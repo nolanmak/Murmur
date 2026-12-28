@@ -83,7 +83,7 @@ proposed end-of-call detection policy.
 |---|---|---|
 | `db.sqlite3` | meetings, transcripts, notes, summaries, meeting documents, settings | **yes** — SQLCipher, with the key in the macOS keychain |
 | `sessions/<id>/` | a meeting not yet archived: raw audio (`system.pcm`, `mic.pcm`) and its transcript (`stt.jsonl`) | **no** |
-| `sessions/<id>/` holding `sealed.json` | an archived meeting whose speech is not all transcribed | **yes** — age, except while a retry runs. Not if an older build recorded it |
+| `sessions/<id>/` holding `sealed.json` | an archived meeting whose speech is not all transcribed or cannot be read, or a recording that was cut off | **yes** — age, except while a retry runs. Not if an older build recorded it. `fotwd decrypt-session <id> <dest>` writes the files out |
 | `media/<yyyy>/<mm>/<id>/` | new archived audio (`system.opus.age`, `mic.opus.age`) | **yes** — age. Older `.opus` files remain plaintext |
 | `audit.jsonl`, `fotwd.log` | the recording audit trail and the daemon's diagnostics | no |
 | anything `export`, `export-all` or `export-okf` writes | the meetings you exported | no, by design; the commands that write files say so |
@@ -263,7 +263,7 @@ The library and the audio live in `~/Library/Application Support/com.flyonthewal
 | `db.sqlite3.recovery` | the library key, sealed under your Recovery Key |
 | `media/` | encrypted recordings, and any older plaintext ones not yet converted |
 | `models/` | On-device speech models, which you install yourself: Whisper files, and Parakeet under `models/speechd/` |
-| `sessions/` | meetings not yet archived, raw audio and transcript, **unencrypted**; and encrypted ones waiting for transcription |
+| `sessions/` | meetings not yet archived, raw audio and transcript, **unencrypted**; and encrypted ones waiting for transcription or cut off before they could be archived |
 | `audit.jsonl` | who started each recording and the consent warning shown |
 | `fotwd.log` | daemon diagnostics |
 | `daemon.json` | the running daemon's port and bearer token (mode 0600), rewritten at every start |

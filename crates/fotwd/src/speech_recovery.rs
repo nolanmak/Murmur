@@ -153,23 +153,12 @@ impl SavedIdentity {
         })
     }
 
-    /// Read the capture itself. A sealed one answers with the state it was
-    /// sealed in, and has no sources to work on until it is unsealed.
-    fn inspect(
-        self,
-        data_root: &Path,
-        held_capture: Option<&fotw_pipeline::capture_clock::CaptureOwner>,
-    ) -> Result<SavedCapture, RecoveryError> {
-        let Self {
-            session,
-            started,
-            elapsed,
-            clock_is_final,
-            model_path,
-        } = self;
-        if started < 0
-            || elapsed < 0
-            || started.checked_add(elapsed).is_none()
+    /// The capture's folder, once its name is known to lead nowhere else.
+    fn dir(&self, data_root: &Path) -> Result<PathBuf, RecoveryError> {
+        let session = &self.session;
+        if self.started < 0
+            || self.elapsed < 0
+            || self.started.checked_add(self.elapsed).is_none()
             || session.is_empty()
             || session.len() > 128
             || !session
@@ -179,12 +168,30 @@ impl SavedIdentity {
             return Err(RecoveryError::Invalid);
         }
         let sessions = crate::retention::sessions_dir(data_root);
-        let dir = sessions.join(&session);
+        let dir = sessions.join(session);
         for path in [&sessions, &dir] {
             if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
                 return Err(RecoveryError::NotFound);
             }
         }
+        Ok(dir)
+    }
+
+    /// Read the capture itself. A sealed one answers with the state it was
+    /// sealed in, and has no sources to work on until it is unsealed.
+    fn inspect(
+        self,
+        data_root: &Path,
+        held_capture: Option<&fotw_pipeline::capture_clock::CaptureOwner>,
+    ) -> Result<SavedCapture, RecoveryError> {
+        let dir = self.dir(data_root)?;
+        let Self {
+            session,
+            started,
+            elapsed,
+            clock_is_final,
+            model_path,
+        } = self;
         if !regular(&dir.join("manifest.json")) {
             return Err(RecoveryError::Invalid);
         }
@@ -207,7 +214,7 @@ impl SavedIdentity {
                 sources: Vec::new(),
                 status,
                 capture_owner: None,
-                prefix_only: false,
+                prefix_only: !clock_is_final,
                 started: started as u64,
                 observed_elapsed: elapsed as u64,
             });
@@ -386,7 +393,9 @@ impl SavedIdentity {
     }
 }
 
-/// Encrypt what stays of an archived capture until its speech is recovered.
+/// Encrypt what stays of a capture: one that is archived and waits for its
+/// speech, one whose saved speech is damaged, or one whose recording was cut
+/// off and so is never archived.
 ///
 /// Quiet about a capture there is nothing to seal in: one that is complete and
 /// about to go, one still in use, or one recorded before sealing existed. Waits
@@ -399,7 +408,25 @@ pub fn seal_waiting(db: &mut Db, data_root: &Path, meeting: &str) -> Result<bool
     let Ok(saved) = SavedIdentity::read(db, data_root, meeting) else {
         return Ok(false);
     };
-    seal_capture(saved, db.media_key(), data_root)
+    seal_capture(saved, db.media_key(), data_root, Seal::Any)
+}
+
+/// [`seal_waiting`], but only a capture whose saved speech cannot be read.
+pub(crate) fn seal_damaged(db: &mut Db, data_root: &Path, meeting: &str) -> Result<bool, String> {
+    let Ok(saved) = SavedIdentity::read(db, data_root, meeting) else {
+        return Ok(false);
+    };
+    seal_capture(saved, db.media_key(), data_root, Seal::Damaged)
+}
+
+/// Which captures a caller wants encrypted now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Seal {
+    Any,
+    /// Not one whose recording was cut off: that waits for the hourly pass.
+    Finished,
+    /// Only one whose saved speech cannot be read.
+    Damaged,
 }
 
 /// [`seal_waiting`] without the library, which can take as long as it takes.
@@ -407,26 +434,70 @@ fn seal_capture(
     saved: SavedIdentity,
     key: &fotw_media::MediaKey,
     data_root: &Path,
+    which: Seal,
 ) -> Result<bool, String> {
     let sessions = crate::retention::sessions_dir(data_root);
-    let now = u64::try_from(fotw_store::now_ms()).unwrap_or(0);
-    if crate::retention::recording_in_flight(&sessions, now) {
-        return Ok(false);
-    }
-    let Ok(capture) = saved.inspect(data_root, None) else {
+    let Ok(dir) = saved.dir(data_root) else {
         return Ok(false);
     };
-    if capture.status.phase != RecoveryPhase::Incomplete {
+    let Ok(manifest) = fotw_pipeline::wal::read_manifest(&dir) else {
+        return Ok(false);
+    };
+    // Damaged or not, it has to be this meeting's own capture.
+    let own =
+        manifest.id == saved.session && i64::try_from(manifest.started_at_ms) == Ok(saved.started);
+    if !manifest.seal || !own {
         return Ok(false);
     }
-    let note = serde_json::to_vec(&capture.status).map_err(|e| e.to_string())?;
-    let dir = capture.dir.clone();
-    // Sealing takes the capture's ownership itself.
-    drop(capture);
-    if !fotw_pipeline::seal::is_sealed(&dir) {
-        check_room(&dir)?;
+    if fotw_pipeline::seal::is_sealed(&dir) {
+        // Only removes plain files that a run cut short had left.
+        return fotw_pipeline::seal::seal(key, &dir, &[]).map_err(|e| e.to_string());
     }
+    let now = u64::try_from(fotw_store::now_ms()).unwrap_or(0);
+    if crate::retention::other_recording_in_flight(&sessions, now, &dir) {
+        return Ok(false);
+    }
+    let unfinished = manifest.ended_at_ms.is_none();
+    if unfinished && which == Seal::Finished {
+        return Ok(false);
+    }
+    // Rebuilding missing input needs the plain files, so it comes first.
+    let rebuilt = if unfinished {
+        crate::interrupted_capture::reconstruct_saved(&dir, &AtomicBool::new(false))
+    } else {
+        Ok(())
+    };
+    let status = match (rebuilt, saved.inspect(data_root, None)) {
+        (Err(error), _) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(false),
+        // Dropping the capture releases it: sealing takes the ownership itself.
+        (Ok(()), Ok(capture)) => capture.status,
+        (Err(_), Ok(_)) | (_, Err(RecoveryError::Invalid)) => damaged(),
+        (_, Err(_)) => return Ok(false),
+    };
+    let wanted = match status.phase {
+        RecoveryPhase::Failed => true,
+        _ if which == Seal::Damaged => false,
+        // Finished and complete goes with the next pass.
+        phase => unfinished || phase == RecoveryPhase::Incomplete,
+    };
+    if !wanted {
+        return Ok(false);
+    }
+    let note = serde_json::to_vec(&status).map_err(|e| e.to_string())?;
+    check_room(&dir)?;
     fotw_pipeline::seal::seal(key, &dir, &note).map_err(|e| e.to_string())
+}
+
+/// What an encrypted capture that could not be read says about itself. Trying
+/// again decrypts it and reads it afresh, which a later build may manage.
+fn damaged() -> RecoveryStatus {
+    RecoveryStatus {
+        message: Some(
+            "The saved speech of this recording is damaged and could not be read. The files are kept, encrypted."
+                .into(),
+        ),
+        ..initial(RecoveryPhase::Failed)
+    }
 }
 
 /// Refuse to write a second copy of a session onto a nearly full disk: the next
@@ -543,7 +614,10 @@ impl SavedSpeechRecovery {
                 }
                 if !self.load(&meeting).is_ok_and(|capture| {
                     capture.status.phase == RecoveryPhase::Incomplete
-                        || (capture.prefix_only && capture.status.can_retry)
+                        || (capture.prefix_only
+                            && capture.status.can_retry
+                            // Damaged: only decrypted when someone asks.
+                            && capture.status.phase != RecoveryPhase::Failed)
                 }) {
                     continue;
                 }
@@ -855,9 +929,11 @@ impl SavedSpeechRecovery {
         let worker = std::thread::Builder::new()
             .name("saved-speech-recovery".into())
             .spawn(move || {
+                let was_sealed = AtomicBool::new(false);
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut capture = owned.load(&id)?;
                     if fotw_pipeline::seal::is_sealed(&capture.dir) {
+                        was_sealed.store(true, Ordering::Release);
                         check_room(&capture.dir).map_err(|_| {
                             if let Some(job) = owned.state().job.as_mut() {
                                 job.status.message = Some("Not enough free disk space to decrypt this recording. Free some space, then retry; audio retained.".into());
@@ -872,6 +948,12 @@ impl SavedSpeechRecovery {
                                 RecoveryError::Invalid
                             }
                         })?;
+                        // Startup skipped it while it was encrypted. If it
+                        // cannot be done, `load` says what is left to work on.
+                        let _ = crate::interrupted_capture::reconstruct_saved(
+                            &capture.dir,
+                            &AtomicBool::new(false),
+                        );
                         capture = owned.load(&id)?;
                     }
                     if capture.status.phase == RecoveryPhase::Retained && !capture.status.can_retry
@@ -900,8 +982,13 @@ impl SavedSpeechRecovery {
                     SavedIdentity::read(&mut db, &owned.data_root, &id)
                         .map(|saved| (saved, db.media_key().clone()))
                 };
+                let which = if was_sealed.load(Ordering::Acquire) {
+                    Seal::Any
+                } else {
+                    Seal::Finished
+                };
                 if let Ok((saved, key)) = saved
-                    && let Err(error) = seal_capture(saved, &key, &owned.data_root)
+                    && let Err(error) = seal_capture(saved, &key, &owned.data_root, which)
                 {
                     crate::journal::record(&format!(
                         "speech recovery: could not encrypt a waiting session: {error}"
