@@ -14,6 +14,7 @@ pub mod detect;
 pub mod detection_preferences;
 pub mod disclosure;
 pub mod documents;
+pub mod encrypt_recordings;
 pub mod engine;
 pub mod engine_control;
 pub mod enrich;
@@ -46,6 +47,7 @@ pub mod share;
 pub mod speechd;
 pub mod stt;
 pub mod summarize;
+mod summary_checkpoint;
 mod summary_guard;
 pub mod talk;
 /// Names the integration tests share, so none of them hand-writes one that

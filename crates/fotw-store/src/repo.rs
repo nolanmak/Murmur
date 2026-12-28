@@ -34,7 +34,7 @@ const AWAITING_ENRICHMENT: &str = "EXISTS (SELECT 1 FROM segments s WHERE s.meet
            SELECT 1 FROM summaries su
             WHERE su.meeting_id = m.id AND su.is_current = 1)
      AND (m.enrich_status IS NULL
-          OR m.enrich_status IN ('no_engine', 'engine_unresolvable'))";
+          OR m.enrich_status IN ('no_engine', 'engine_unresolvable', 'deferred'))";
 
 /// The `summaries.provider` an agent session's `save_summary` writes (#372
 /// D11). Generated output never replaces a current summary with this

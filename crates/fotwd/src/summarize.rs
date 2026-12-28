@@ -18,6 +18,7 @@ use fotw_summarize::template::{Template, TemplateSet};
 use fotw_summarize::title;
 use fotw_summarize::{AnthropicAdapter, LlmAdapter, Preset};
 
+use crate::summary_checkpoint::Checkpointed;
 use crate::summary_guard::{GuardedAdapter, PolicyStamp, changed};
 use crate::transport::AllowlistedTransport;
 
@@ -116,6 +117,10 @@ pub enum SummarizeRunError {
     /// the sanitizer refused what was in them.
     #[error("the engine's reply was not a usable title")]
     NotATitle,
+    /// A recording started, so an on-device summary stopped to leave the Mac
+    /// to it. What it had finished is kept, and the hourly pass resumes it.
+    #[error("paused while a recording is in progress; it continues afterwards")]
+    Deferred,
     /// The store failed.
     #[error("store: {0}")]
     Store(#[from] fotw_store::StoreError),
@@ -179,6 +184,61 @@ pub async fn summarize_meeting<'a>(
         Origin::Explicit,
     )
     .await
+}
+
+/// Whether something is recording into this library's folder now.
+pub(crate) fn recording_now(db: &Db) -> bool {
+    RecordingGate::new(db.path()).recording()
+}
+
+/// Whether a recording has started since an on-device summary did.
+///
+/// Looks at the sessions on disk, as the hourly pass does, so a recording from
+/// the command line counts too. At most once a second: the caller asks ten
+/// times that often, and each look reads the sessions folder.
+struct RecordingGate {
+    sessions: Option<std::path::PathBuf>,
+    looked: Mutex<Option<std::time::Instant>>,
+    stopped: std::sync::atomic::AtomicBool,
+}
+
+impl RecordingGate {
+    /// A gate over the library at `database`; one that never closes for `None`.
+    fn new(database: Option<&std::path::Path>) -> Self {
+        Self {
+            sessions: database
+                .and_then(std::path::Path::parent)
+                .map(crate::retention::sessions_dir),
+            looked: Mutex::new(None),
+            stopped: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Once true, always true: this run is over.
+    fn recording(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        let Some(sessions) = &self.sessions else {
+            return false;
+        };
+        if self.stopped() {
+            return true;
+        }
+        let Ok(mut looked) = self.looked.lock() else {
+            return false;
+        };
+        if looked.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
+            return false;
+        }
+        *looked = Some(std::time::Instant::now());
+        let now = u64::try_from(fotw_store::now_ms()).unwrap_or(0);
+        let recording = crate::retention::recording_in_flight(sessions, now);
+        self.stopped.store(recording, Ordering::Release);
+        recording
+    }
+
+    fn stopped(&self) -> bool {
+        self.stopped.load(std::sync::atomic::Ordering::Acquire)
+    }
 }
 
 /// Who started a summarize run, which decides whether its result may replace
@@ -427,16 +487,35 @@ where
             })
         })
         .collect::<Result<Vec<_>, fotw_store::StoreError>>()?;
+    // Someone who asked for this summary by hand has chosen to run it now.
+    let gate = RecordingGate::new(
+        db.path()
+            .filter(|_| engine.is_local() && origin == Origin::Generated),
+    );
     let sharing_names = !invitees.is_empty();
     let outcome = {
         let borrowed = Mutex::new(&mut *db);
         let check = || {
+            if gate.recording() {
+                return Err(fotw_summarize::SummarizeError::Transport(
+                    SummarizeRunError::Deferred.to_string(),
+                ));
+            }
             let db = borrowed.lock().map_err(|_| changed())?;
             crate::invitees::check_egress(&db, sharing_names).map_err(|_| changed())?;
             stamp.check(&db)
         };
-        let prose = GuardedAdapter::new(built.prose.as_ref(), &check);
-        let extraction = GuardedAdapter::new(built.extraction.as_ref(), &check);
+        // Only a local run is worth resuming: it can take half an hour, where
+        // a hosted one takes a minute and its answers belong to its bill.
+        let kept_prose = Checkpointed::new(built.prose.as_ref(), &borrowed, meeting_id);
+        let kept_extraction = Checkpointed::new(built.extraction.as_ref(), &borrowed, meeting_id);
+        let (prose, extraction): (&dyn LlmAdapter, &dyn LlmAdapter) = if engine.is_local() {
+            (&kept_prose, &kept_extraction)
+        } else {
+            (built.prose.as_ref(), built.extraction.as_ref())
+        };
+        let prose = GuardedAdapter::new(prose, &check);
+        let extraction = GuardedAdapter::new(extraction, &check);
         let pipeline = Pipeline::new(&prose, &extraction).with_config(PipelineConfig {
             speech_context: Some(fotw_summarize::speech_context::SpeechContext::new(epochs)),
             template_body: template.prompt_body(),
@@ -459,6 +538,13 @@ where
             run.await
         };
         built.finish().await;
+        if let Err(error) = &outcome {
+            kept_prose.failed(error);
+            kept_extraction.failed(error);
+        }
+        if outcome.is_err() && gate.stopped() {
+            return Err(SummarizeRunError::Deferred);
+        }
         let outcome = outcome?;
         check()?;
         outcome
@@ -471,6 +557,8 @@ where
             )
         })
     {
+        // The prose is still good; only the extraction is asked for again.
+        let _ = db.clear_summary_checkpoints(meeting_id, crate::summary_checkpoint::EXTRACTION);
         return Err(fotw_summarize::SummarizeError::SchemaViolation(
             "Local action extraction failed. Try a shorter transcript or a different installed model. Any previous summary is preserved.".into(),
         ).into());
@@ -610,6 +698,9 @@ where
             stamp.version(),
         )?,
     };
+
+    // Best effort: what is left only takes space, and goes with the meeting.
+    let _ = db.clear_summary_checkpoints(meeting_id, "");
 
     Ok(SummarizeOutcome {
         version: summary.version,
@@ -1047,6 +1138,31 @@ mod tests {
     use super::*;
     use fotw_summarize::coverage::CoverageReport;
     use fotw_summarize::validate::ValidationReport;
+
+    /// A recording that starts during a run ends that run, even if the
+    /// recording is over by the next look.
+    #[test]
+    fn a_recording_started_mid_run_closes_the_gate_for_good() {
+        let root = tempfile::tempdir().unwrap();
+        let gate = RecordingGate::new(Some(&root.path().join("db.sqlite3")));
+        assert!(!gate.recording());
+        let mut wal = fotw_pipeline::wal::SessionWal::create(
+            crate::retention::sessions_dir(root.path()),
+            16_000,
+            1,
+        )
+        .unwrap();
+        wal.write_system(&[0.25; 160]).unwrap();
+        wal.flush().unwrap();
+        let started = std::time::Instant::now();
+        while !gate.recording() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(3));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        wal.finalize().unwrap();
+        assert!(gate.recording() && gate.stopped());
+        assert!(!RecordingGate::new(None).recording());
+    }
 
     /// A `SummaryOutcome` carrying exactly `warnings` and nothing else of note.
     ///

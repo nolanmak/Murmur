@@ -15,7 +15,7 @@ use crate::key::DbKey;
 ///
 /// Bump this in the same commit that appends to [`migration_set`]; the two
 /// drifting apart is what [`crate::Db::open`]'s refusal is guarding against.
-pub const LATEST_SCHEMA_VERSION: usize = 20;
+pub const LATEST_SCHEMA_VERSION: usize = 21;
 
 /// Every migration, oldest first. Append only — a released migration is
 /// immutable, because editing one changes the schema of databases that already
@@ -88,6 +88,8 @@ fn migration_set(new_library: bool) -> Migrations<'static> {
         M::up(include_str!("schema/0019_disclosures.sql"))
             .comment("disclosure evidence and meeting expiry"),
         M::up(include_str!("schema/0020_summary_sources.sql")).comment("summary line citations"),
+        M::up(include_str!("schema/0021_summary_checkpoints.sql"))
+            .comment("partial local summary answers"),
     ])
 }
 
