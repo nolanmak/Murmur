@@ -94,8 +94,11 @@ impl PreparedInput {
         }
     }
 }
+type EndOfTurn = Box<dyn FnMut(&[f32]) -> bool + Send>;
+
 /// Deferred input setup, created without touching a native device.
 pub struct InputPreparation {
+    end_turn: Option<EndOfTurn>,
     prepare: Box<dyn FnOnce() -> Result<PreparedInput, String> + Send>,
     fault: Arc<AtomicBool>,
 }
@@ -103,8 +106,14 @@ impl InputPreparation {
     pub fn new(prepare: impl FnOnce() -> Result<PreparedInput, String> + Send + 'static) -> Self {
         Self {
             prepare: Box::new(prepare),
+            end_turn: None,
             fault: Arc::new(AtomicBool::new(false)),
         }
+    }
+    /// Optional automatic release on resampled mono audio, off the realtime thread.
+    pub fn with_end_of_turn(mut self, detect: impl FnMut(&[f32]) -> bool + Send + 'static) -> Self {
+        self.end_turn = Some(Box::new(detect));
+        self
     }
     /// Observe microphone faults separately from provider/configuration errors.
     pub fn with_fault_signal(mut self, fault: Arc<AtomicBool>) -> Self {
@@ -702,7 +711,7 @@ pub async fn run_provider_with_preparation(
 /// Capture a raw winning utterance; optional processing follows confirmed mic cleanup.
 #[allow(clippy::too_many_arguments, reason = "attempt-owned capture seams")]
 pub async fn run_provider_raw_with_preparation(
-    input: InputPreparation,
+    mut input: InputPreparation,
     mut provider: CaptureProvider,
     control: Arc<AtomicU8>,
     receiving: Arc<AtomicBool>,
@@ -711,6 +720,7 @@ pub async fn run_provider_raw_with_preparation(
     changes: Arc<fotw_audio::device_change::DeviceChangeSignal>,
     profile: crate::vocabulary::Profile,
 ) -> Result<String, String> {
+    let mut end_turn = input.end_turn.take();
     let fault = input.fault.clone();
     profile.validate()?;
     if control.load(Ordering::Acquire) != 0 {
@@ -965,6 +975,9 @@ pub async fn run_provider_raw_with_preparation(
                if !captured.is_empty(){last_frame=tokio::time::Instant::now();}
                let samples=converter.process(&captured,finishing)?;
                if !samples.is_empty() && let Some(sender)=&sender {
+                if !finishing && end_turn.as_mut().is_some_and(|detect| detect(&samples)) {
+                    let _ = control.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire);
+                }
                 sender.try_send(Downmixer::to_i16(&samples)).map_err(|_|"Transcription cannot keep up; no text inserted")?;
                }
                if finishing {sender.take();}

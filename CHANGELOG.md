@@ -171,6 +171,9 @@ Windows, but neither captures anything.
   render as callouts.
 - `fotwd mcp`: a read-only MCP server over stdio for querying the library from
   an agent.
+- `murmur agent talk`: a hands-free conversation with an open Codex session. It
+  listens only while the command runs
+  ([docs/dictation/agent-voice.md](docs/dictation/agent-voice.md)).
 - Exports: one meeting as Markdown, text or JSON (`fotwd export`); a lossless
   library archive and its import (`fotwd export-all`, `fotwd import`); a local
   OKF folder (`fotwd export-okf`); and pushes to a GitHub repository through the

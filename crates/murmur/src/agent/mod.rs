@@ -7,8 +7,10 @@ pub mod doc_text;
 pub mod history;
 pub mod mcp;
 pub mod queue;
+pub mod speaking;
 pub mod speech;
 pub mod synth;
+pub mod talk;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Agent {
