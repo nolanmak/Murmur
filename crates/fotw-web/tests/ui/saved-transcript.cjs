@@ -200,3 +200,14 @@ test('a source names the track it was heard on', () => {
   assert.deepEqual(buttons.map(b => b.textContent), ['00:00:03 Mic', '00:00:07 System']);
   assert.equal(buttons[0]['aria-label'], 'Show source at 00:00:03 on the microphone track in the transcript');
 });
+test('the user\u2019s words are marked inside a quote too', () => {
+  const h = harness();
+  h.ctx.renderDetail({meeting: {id: 'saved-A', title: 'Quoted', started_at_ms: 1000}, segments: segments(3),
+    summary_md: '> Pricing: moved to Friday', summary_sources: [{line: 0, segments: [], user_words: 1, claim: false}]});
+  assert.deepEqual(h.all().filter(n => n.className === 'own-words').map(n => n.textContent), ['Pricing:']);
+});
+test('what a meeting cost is shown without a summary', () => {
+  const h = harness();
+  h.ctx.renderDetail({meeting: {id: 'saved-A', title: 'Document only', started_at_ms: 1000}, segments: segments(3), cost_micros: 186000});
+  assert.ok(h.all().some(n => /^Cost: about \$0\.19/.test(n.textContent) && n.tagName === 'p'));
+});

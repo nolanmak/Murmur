@@ -205,8 +205,8 @@ pub struct DocumentState {
     /// The UI waits for that draft instead of starting a second engine call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preparing_since_ms: Option<i64>,
-    /// Whether creating a draft now is billed by the token, so the UI asks for
-    /// an estimate first.
+    /// Whether creating a draft now may be billed by the token, so the UI asks
+    /// for an estimate first. No estimate in the answer means it is not.
     #[serde(default)]
     pub billed: bool,
     /// The answer to [`DocumentAction::Estimate`].

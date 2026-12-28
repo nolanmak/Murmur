@@ -63,8 +63,9 @@ fn read(db: &mut Db, id: &str) -> Result<DocumentState, String> {
         revision,
         automatic,
         preparing_since_ms,
-        billed: crate::engine::SummarizeSettings::read(db).policy
-            == Some(fotw_web::SummaryPolicy::Anthropic),
+        // Whether a key is really stored is only known once it is asked for,
+        // and reading a document must not read the keychain.
+        billed: crate::engine::SummarizeSettings::read(db).allows_api_key(),
         estimate: None,
     })
 }
@@ -843,6 +844,31 @@ mod tests {
     /// #372 follow-up: while enrichment is writing a meeting's summary and
     /// automatic draft, the document state says so, so the UI can wait for
     /// that draft instead of starting a second engine call.
+    /// A library from before the explicit choice still uses a stored key.
+    #[test]
+    fn a_draft_may_be_billed_under_a_legacy_library_and_not_on_a_subscription() {
+        let mut db =
+            fotw_store::Db::open_in_memory(&fotw_store::DbKey::from_bytes([21; 32])).unwrap();
+        let id = db
+            .meetings()
+            .create(fotw_store::NewMeeting::new("dev", "UTC"))
+            .unwrap();
+        for (settings, billed) in [
+            (r#"{"policy":"anthropic","acknowledged_egress":true}"#, true),
+            (r#"{"cli_enabled":false}"#, true),
+            (
+                r#"{"policy":"claude_cli","acknowledged_egress":true}"#,
+                false,
+            ),
+            (r#"{"policy":"local_only"}"#, false),
+            (r#"{"policy":"off"}"#, false),
+        ] {
+            db.put_setting(crate::engine::SETTINGS_KEY, settings)
+                .unwrap();
+            assert_eq!(read(&mut db, &id).unwrap().billed, billed, "{settings}");
+        }
+    }
+
     #[test]
     fn the_state_reports_an_automatic_draft_in_progress() {
         let mut db =

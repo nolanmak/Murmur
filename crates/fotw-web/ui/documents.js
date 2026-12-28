@@ -15,7 +15,7 @@ function trimSharingEditor(id, editor) {
 }
 function releaseSharingDocument() {
   for (const [id, editor] of sharingEditors) {
-    editor.render = null;
+    editor.render = null; editor.dropOffer = null;
     trimSharingEditor(id, editor);
   }
 }
@@ -225,6 +225,11 @@ function mountSharingDocument(detail, host) {
     editor.busy = false; editor.downloading = false; editor.render?.();
     trimSharingEditor(id, editor);
   }
+  const generate = () => {
+    editor.offer = null;
+    return run({action: "generate", purpose: editor.purpose, audience: editor.audience, revision: editor.revision},
+      "Creating your document… It will download when ready.", true);
+  };
   // Ask what a new draft would cost and offer it at that price.
   async function priceDraft() {
     if (editor.busy) return;
@@ -232,7 +237,9 @@ function mountSharingDocument(detail, host) {
     try {
       const {estimate} = await sharingRequest(id, {action: "estimate", purpose: editor.purpose,
         audience: editor.audience, revision: editor.revision});
-      editor.offer = estimate || {};
+      // The engine in use is not billed by the token after all.
+      if (!estimate) { editor.busy = false; return generate(); }
+      editor.offer = estimate;
     } catch (_) { editor.offer = {}; }
     editor.message = sharingPriceText(editor.offer);
     editor.busy = false; editor.render?.();
@@ -246,7 +253,7 @@ function mountSharingDocument(detail, host) {
     const l = text("label", label, "document-field");
     const input = document.createElement("input"); input.value = editor[key] || ""; input.placeholder = placeholder;
     input.maxLength = max; input.disabled = editor.busy;
-    input.addEventListener("input", () => { editor[key] = input.value; }); l.appendChild(input); return l;
+    input.addEventListener("input", () => { editor[key] = input.value; editor.dropOffer?.(); }); l.appendChild(input); return l;
   }
   function checkbox(label, checked, handler) {
     const l = document.createElement("label"); l.className = "document-check";
@@ -284,8 +291,6 @@ function mountSharingDocument(detail, host) {
       panel.appendChild(text("p", "Saved briefs and summaries sync automatically to " + githubSettings.repo + ".", "meta"));
     }
     const actions = document.createElement("div"); actions.className = "document-actions";
-    const generate = () => { editor.offer = null; return run({action: "generate", purpose: editor.purpose,
-      audience: editor.audience, revision: editor.revision}, "Creating your document… It will download when ready.", true); };
     // Billed by the token: say what it costs, and spend nothing until asked again.
     const create = () => editor.billed ? priceDraft() : generate();
     const primary = button("", () => {
@@ -307,14 +312,18 @@ function mountSharingDocument(detail, host) {
         || Boolean(editor.waitingToDownload && !editor.document);
     };
     updatePrimary();
-    if (editor.offer && !editor.busy) {
-      const cost = editor.offer.cost_micros;
-      const confirm = button(cost ? "Create for about " + dollars(cost) : "Create anyway", generate);
-      confirm.className = "document-primary";
-      actions.append(confirm, button("Cancel", () => { editor.offer = null; editor.message = ""; editor.render?.(); }));
-    } else actions.appendChild(primary);
-    if (editor.document) actions.appendChild(button("Print / PDF", () => printSharingDocument(editor), editor.busy));
-    if (!editor.loaded && !editor.busy) actions.appendChild(button("Retry", () => run({action: "load"}, "Loading document…"), editor.busy));
+    const paintActions = () => {
+      clear(actions);
+      if (editor.offer && !editor.busy && !editor.dirty) {
+        const cost = editor.offer.cost_micros;
+        const confirm = button(cost ? "Create for about " + dollars(cost) : "Create anyway", generate);
+        confirm.className = "document-primary";
+        actions.append(confirm, button("Cancel", () => editor.dropOffer()));
+      } else actions.appendChild(primary);
+      if (editor.document) actions.appendChild(button("Print / PDF", () => printSharingDocument(editor), editor.busy));
+      if (!editor.loaded && !editor.busy) actions.appendChild(button("Retry", () => run({action: "load"}, "Loading document…"), editor.busy));
+    };
+    paintActions();
     panel.appendChild(actions);
     const status = document.createElement("p"); status.className = editor.busy ? "document-status is-busy" : "document-status";
     status.setAttribute("role", "status");
@@ -323,6 +332,13 @@ function mountSharingDocument(detail, host) {
       spinner.setAttribute("aria-hidden", "true"); status.appendChild(spinner);
     }
     status.appendChild(document.createTextNode(statusText())); panel.appendChild(status);
+    // The price was for other wishes, or a new draft would now replace an edit.
+    // Only the buttons are redrawn, so whoever is typing keeps their place.
+    editor.dropOffer = () => {
+      if (!editor.offer) return;
+      editor.offer = null; editor.message = "";
+      status.textContent = ""; paintActions();
+    };
 
     const options = document.createElement("details"); options.className = "document-options";
     options.open = Boolean(editor.optionsOpen);
@@ -373,7 +389,7 @@ function mountSharingDocument(detail, host) {
     area.maxLength = 100000; area.disabled = editor.busy; area.setAttribute("aria-label", "Document text (Markdown)");
     const dirtyLabel = text("p", editor.dirty ? "Unsaved changes. Save & download when you’re ready." : "", "meta");
     const markDirty = () => {
-      editor.dirty = true; dirtyLabel.textContent = "Unsaved changes. Save & download when you’re ready.";
+      editor.dirty = true; editor.dropOffer?.(); dirtyLabel.textContent = "Unsaved changes. Save & download when you’re ready.";
       updatePrimary(); if (regenerate) regenerate.disabled = true;
       correctName.disabled = true;
       sharingPreview(editor, preview);

@@ -89,6 +89,11 @@ impl Preparer for EnginePreparer {
     fn cut<'a>(&'a self, input: &'a PrepareInput) -> BoxFuture<'a, Result<Cut, PrepareError>> {
         Box::pin(async move {
             let (adapters, db, stamp) = self.adapters(input).await?;
+            let spent = crate::spend::RecordOnDrop {
+                meter: std::sync::Arc::clone(&adapters.meter),
+                db: &db,
+                meeting_id: &input.meeting_id,
+            };
             let check = || {
                 let db = db.lock().map_err(|_| crate::summary_guard::changed())?;
                 crate::invitees::check_egress(&db, input.include_summary_spellings)
@@ -98,8 +103,8 @@ impl Preparer for EnginePreparer {
             let guarded = GuardedAdapter::new(adapters.prose.as_ref(), &check);
             let result = crate::release::cut::run_with(&guarded, &adapters.model, input).await;
             adapters.finish().await;
-            let mut db = db.into_inner().map_err(|_| PrepareError::ModelFailed)?;
-            adapters.meter.record(&mut db, &input.meeting_id);
+            drop(spent);
+            let db = db.into_inner().map_err(|_| PrepareError::ModelFailed)?;
             crate::invitees::check_egress(&db, input.include_summary_spellings)?;
             stamp.check_typed(&db)?;
             result
@@ -113,6 +118,11 @@ impl Preparer for EnginePreparer {
     ) -> BoxFuture<'a, Result<ReleaseSummary, PrepareError>> {
         Box::pin(async move {
             let (adapters, db, stamp) = self.adapters(input).await?;
+            let spent = crate::spend::RecordOnDrop {
+                meter: std::sync::Arc::clone(&adapters.meter),
+                db: &db,
+                meeting_id: &input.meeting_id,
+            };
             let check = || {
                 let db = db.lock().map_err(|_| crate::summary_guard::changed())?;
                 crate::invitees::check_egress(&db, input.include_summary_spellings)
@@ -123,8 +133,8 @@ impl Preparer for EnginePreparer {
             let result =
                 crate::release::summary::run_with(&guarded, &adapters.model, input, retained).await;
             adapters.finish().await;
-            let mut db = db.into_inner().map_err(|_| PrepareError::ModelFailed)?;
-            adapters.meter.record(&mut db, &input.meeting_id);
+            drop(spent);
+            let db = db.into_inner().map_err(|_| PrepareError::ModelFailed)?;
             crate::invitees::check_egress(&db, input.include_summary_spellings)?;
             stamp.check_typed(&db)?;
             result
@@ -148,6 +158,11 @@ impl Preparer for EnginePreparer {
     ) -> BoxFuture<'a, Result<Vec<Finding>, PrepareError>> {
         Box::pin(async move {
             let (adapters, db, stamp) = self.adapters(input).await?;
+            let spent = crate::spend::RecordOnDrop {
+                meter: std::sync::Arc::clone(&adapters.meter),
+                db: &db,
+                meeting_id: &input.meeting_id,
+            };
             let check = || {
                 let db = db.lock().map_err(|_| crate::summary_guard::changed())?;
                 crate::invitees::check_egress(&db, input.include_summary_spellings)
@@ -164,8 +179,8 @@ impl Preparer for EnginePreparer {
             )
             .await;
             adapters.finish().await;
-            let mut db = db.into_inner().map_err(|_| PrepareError::ModelFailed)?;
-            adapters.meter.record(&mut db, &input.meeting_id);
+            drop(spent);
+            let db = db.into_inner().map_err(|_| PrepareError::ModelFailed)?;
             crate::invitees::check_egress(&db, input.include_summary_spellings)?;
             stamp.check_typed(&db)?;
             result

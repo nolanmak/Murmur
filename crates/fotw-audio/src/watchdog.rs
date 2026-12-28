@@ -378,6 +378,8 @@ pub struct Watchdog {
     armed_at_ns: u64,
     /// Whether capture has started at least once.
     started: bool,
+    /// Whether it has been polled since the last arm.
+    polled: bool,
     /// Host time of the previous poll. Buffers counted this poll were
     /// delivered somewhere in `(last_poll_ns, now_ns]`, so this is the
     /// earliest defensible start for a run of silence — which matters,
@@ -408,6 +410,7 @@ impl Watchdog {
             baseline: None,
             armed_at_ns: 0,
             started: false,
+            polled: false,
             last_poll_ns: 0,
             last_frames_ns: 0,
             output_without_frames_since_ns: None,
@@ -435,6 +438,7 @@ impl Watchdog {
             Some(TapActivity::new(0, 0, 0))
         };
         self.started = true;
+        self.polled = false;
         self.armed_at_ns = now_ns;
         self.last_poll_ns = now_ns;
         self.last_frames_ns = now_ns;
@@ -473,6 +477,7 @@ impl Watchdog {
     ) -> Verdict {
         let previous = self.baseline.replace(activity);
         let prev_poll_ns = self.last_poll_ns;
+        let first_poll = !std::mem::replace(&mut self.polled, true);
         self.last_poll_ns = now_ns;
 
         // A caller that hands a rebuilt tap fresh counters makes these go
@@ -503,6 +508,11 @@ impl Watchdog {
 
         if new_buffers > 0 {
             if new_silent == new_buffers {
+                // Not on the first poll: nobody had asked yet whether anything
+                // was playing, so silence before it is evidence of nothing.
+                if first_poll {
+                    return Verdict::Healthy;
+                }
                 // Every buffer since the last poll was bit-exact zero. The run
                 // opens at the *previous* poll, not at this one: those buffers
                 // were delivered across that interval, and the gap marker has

@@ -40,6 +40,22 @@ impl Meter {
     }
 }
 
+/// Records a [`Meter`] when dropped, so a call answered before its caller was
+/// cancelled still counts.
+pub(crate) struct RecordOnDrop<'a> {
+    pub(crate) meter: std::sync::Arc<Meter>,
+    pub(crate) db: &'a Mutex<Db>,
+    pub(crate) meeting_id: &'a str,
+}
+
+impl Drop for RecordOnDrop<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut db) = self.db.lock() {
+            self.meter.record(&mut db, self.meeting_id);
+        }
+    }
+}
+
 fn today() -> String {
     let (y, m, d) = crate::okf::ymd_utc(fotw_store::now_ms());
     format!("{y:04}-{m:02}-{d:02}")

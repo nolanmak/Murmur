@@ -343,15 +343,27 @@ pub fn user_words(line: &str, notes: &str) -> usize {
     best
 }
 
-/// A line without the heading or bullet marker in front of it. The number of
-/// an ordered item stays: it is part of what the reader is shown.
+/// A line without the one marker the reader does not see: a bullet, a quote or
+/// a heading, whichever it is. The number of an ordered item stays, because it
+/// is shown. This has to follow `renderMarkdown` in the dashboard's `app.js`,
+/// which counts the same words.
 fn content(line: &str) -> &str {
-    let line = line.trim();
-    let line = line.trim_start_matches('#').trim_start();
-    ["- ", "* ", "+ "]
-        .iter()
-        .find_map(|marker| line.strip_prefix(marker))
-        .unwrap_or(line)
+    let line = line.trim_end();
+    let bullet = line.trim_start();
+    if let Some(rest) = bullet.strip_prefix(['-', '*', '+'])
+        && rest.starts_with(char::is_whitespace)
+    {
+        return rest;
+    }
+    if let Some(rest) = line.strip_prefix('>') {
+        return rest;
+    }
+    let rest = line.trim_start_matches('#');
+    let level = line.len() - rest.len();
+    if (1..=6).contains(&level) && rest.starts_with(char::is_whitespace) {
+        return rest;
+    }
+    line
 }
 
 fn bare(word: &str) -> String {
@@ -376,6 +388,10 @@ mod tests {
             ("- Pricing: moved to $20 a seat", 1),
             ("- **Ship it on Friday** — unless the tests fail", 4),
             ("Budget - who owns it: Dana, from March", 5),
+            // Counted as the words are shown: one marker comes off, not two.
+            ("## - Pricing: moved", 2),
+            ("-\tPricing: moved to Friday", 1),
+            ("> Pricing: moved to Friday", 1),
             // Only starts with the same word.
             ("- Pricing moved to $20 a seat", 0),
             ("- Ship it on Friday if the tests pass", 0),

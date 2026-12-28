@@ -296,7 +296,10 @@ function renderMarkdown(md, into, headingBase = 3, onLine = null) {
       }
       // A bare `>` continues the quote without contributing an empty
       // paragraph to it.
-      if (body.trim()) quote.appendChild(text("p", body));
+      if (body.trim()) {
+        const paragraph = quote.appendChild(text("p", body));
+        if (onLine) onLine(paragraph, index);
+      }
       continue;
     }
     quote = null;
@@ -591,6 +594,9 @@ function renderDetail(detail) {
     el.detail.appendChild(notes);
   }
 
+  const cost = summaryCostLine(detail);
+  if (cost) el.detail.appendChild(text("p", cost, "meta"));
+
   if (detail.summary_md) {
     const summary = document.createElement("section");
     summary.className = "summary";
@@ -598,8 +604,6 @@ function renderDetail(detail) {
     if (detail.summary_template_id) {
       summary.appendChild(text("p", `Template: ${detail.summary_template_id}`, "meta"));
     }
-    const cost = summaryCostLine(detail);
-    if (cost) summary.appendChild(text("p", cost, "meta"));
     const body = document.createElement("div");
     body.className = "summary-body";
     // Only when some of it is the user's: a summary that is all the model's
