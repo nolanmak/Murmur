@@ -33,6 +33,9 @@ impl RecorderView {
             }
             RecordingState::Preparing => ("Preparing", true),
             RecordingState::Starting => ("Starting", true),
+            RecordingState::Recording if microphone_only(status) => {
+                ("Recording microphone only", true)
+            }
             RecordingState::Recording => ("Recording", true),
             RecordingState::Finishing => ("Finishing", false),
         };
@@ -55,6 +58,12 @@ impl RecorderView {
             stop_enabled,
         }
     }
+}
+
+fn microphone_only(status: &RecordingStatus) -> bool {
+    status
+        .capture_health
+        .is_some_and(|health| health.microphone_only)
 }
 
 fn errors(status: &RecordingStatus) -> Option<String> {
@@ -87,6 +96,11 @@ fn errors(status: &RecordingStatus) -> Option<String> {
 
 fn details(status: &RecordingStatus) -> String {
     let mut parts = Vec::new();
+    if microphone_only(status) {
+        parts.push(
+            "Only your microphone is being recorded. Other people may be missing.".to_owned(),
+        );
+    }
     if let Some(health) = status.capture_health {
         for (name, source) in [("System audio", health.system), ("Microphone", health.mic)] {
             let state = match source.state {

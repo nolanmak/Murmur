@@ -52,6 +52,7 @@ impl CaptureMonitor {
         let health = inner.health.get_or_insert(CaptureHealth {
             system: unavailable,
             mic: unavailable,
+            microphone_only: false,
         });
         *source_mut(health, source) = SourceCaptureStatus {
             state: match status.state {
@@ -67,6 +68,16 @@ impl CaptureMonitor {
             max_attempts: status.max_attempts,
             retry_in_ms: status.retry_in_ms,
         };
+    }
+
+    /// Publish whether the microphone is all that is being captured.
+    pub fn publish_microphone_only(&self, only: bool) {
+        let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if !inner.closed
+            && let Some(health) = inner.health.as_mut()
+        {
+            health.microphone_only = only;
+        }
     }
 
     /// Queue once, only for an exhausted source. HTTP/session identity checks
@@ -100,6 +111,7 @@ impl CaptureMonitor {
         inner.closed = true;
         inner.retries = 0;
         if let Some(health) = inner.health.as_mut() {
+            health.microphone_only = false;
             for status in [&mut health.system, &mut health.mic] {
                 status.state = CaptureDelivery::Stopped;
                 status.retry_in_ms = None;

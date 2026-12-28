@@ -54,6 +54,7 @@ const el = {
   noteDrafts: document.getElementById("note-drafts"),
   recording: document.getElementById("recording"),
   recordingLimit: document.getElementById("recording-limit"),
+  microphoneOnly: document.getElementById("microphone-only"),
   experimentalProcessing: document.getElementById("experimental-processing"),
   recordingFailure: document.getElementById("recording-failure"),
   captureHealth: document.getElementById("capture-health"),
@@ -1709,6 +1710,7 @@ function renderRecording(body) {
     ["preparing", "starting", "recording", "finishing"].includes(body.state) ? body.state : "idle";
   preparationCancelRequested = (recState === "preparing" || recState === "starting") && Boolean(body.preparation_cancel_requested);
   renderCaptureHealth(body);
+  renderMicrophoneOnly(body);
   renderSpeechHealth(body);
   mountLiveNotes();
   paintLiveNavigation();
@@ -1890,6 +1892,18 @@ function renderSpeechHealth(body) {
   for (const [key, entry] of speechRows) if (!seen.has(key)) { entry.row.remove(); speechRows.delete(key); }
   el.speechHealth.hidden = seen.size === 0;
   renderLiveStatus();
+}
+
+// Outside the collapsible status, and never dismissible: half a conversation
+// is missing for as long as this shows.
+function renderMicrophoneOnly(body) {
+  if (!el.microphoneOnly) return;
+  const only = body.state === "recording" && body.capture_health?.microphone_only === true;
+  const message = "Only your microphone is being recorded. Other people may be missing.";
+  // Set once, so a screen reader hears it when it begins and not every poll.
+  if (only && el.microphoneOnly.textContent !== message) el.microphoneOnly.textContent = message;
+  if (!only && el.microphoneOnly.textContent) el.microphoneOnly.textContent = "";
+  el.microphoneOnly.hidden = !only;
 }
 
 // Keep rows mounted between polls so status refreshes preserve keyboard focus.
@@ -2188,6 +2202,7 @@ async function onRecord() {
   if (stopping) {
     captureStopPending = true;
     renderCaptureHealth({});
+    renderMicrophoneOnly({});
     noteClock?.stop();
     if (typeof FOTWNotes !== "undefined") FOTWNotes.flushAll();
   }

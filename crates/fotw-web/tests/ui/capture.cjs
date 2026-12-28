@@ -76,3 +76,25 @@ test('a saved exclusion that cannot be applied is shown after save and reload', 
   await ctx.loadCapture();
   assert.match(node('capture-summary').textContent, /Spotify.*unavailable/);
 });
+test('recording the microphone alone is said outside the collapsible status for as long as it lasts',()=>{
+  const {ctx,node}=harness();
+  const source=state=>({state,attempts:1,max_attempts:3,retry_in_ms:null});
+  const show=(microphone_only,state='recording')=>ctx.renderMicrophoneOnly({state,session_id:'fixture',
+    capture_health:{system:source('recovering'),mic:source('healthy'),microphone_only}});
+  const warning=node('microphone-only');
+  show(true);
+  assert.equal(warning.hidden,false);
+  assert.equal(warning.textContent,'Only your microphone is being recorded. Other people may be missing.');
+  show(true);assert.equal(warning.hidden,false);
+  show(false);assert.equal(warning.hidden,true);
+  show(true,'finishing');assert.equal(warning.hidden,true);
+  ctx.renderMicrophoneOnly({state:'recording'});assert.equal(warning.hidden,true);
+});
+test('the warning sits outside every collapsible part of the page',()=>{
+  const html=fs.readFileSync(path.join(__dirname,'../../ui/index.html'),'utf8');
+  const at=html.indexOf('id="microphone-only"');
+  assert.ok(at>0);
+  const before=html.slice(0,at);
+  assert.equal((before.match(/<details/g)||[]).length,(before.match(/<\/details>/g)||[]).length);
+  assert.match(html.slice(at-40,at+80),/role="alert"/);
+});

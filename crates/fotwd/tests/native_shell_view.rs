@@ -105,6 +105,7 @@ fn native_details_use_per_source_health_and_the_actual_active_engines() {
         .with_capture_health(Some(CaptureHealth {
             system: healthy,
             mic: recovering,
+            microphone_only: false,
         }))
         .with_speech_status(vec![
             speech(
@@ -127,6 +128,40 @@ fn native_details_use_per_source_health_and_the_actual_active_engines() {
     assert!(view.detail.contains("System: deepgram (nova-3)"));
     assert!(view.detail.contains("Mic: whisper.cpp (small.en)"));
     assert!(view.detail.contains("3 s pending"));
+}
+
+/// The menu bar shows the title for as long as the state lasts.
+#[test]
+fn recording_the_microphone_alone_is_named_in_the_title() {
+    use fotw_web::recorder::{CaptureDelivery, CaptureHealth, SourceCaptureStatus};
+    let source = |state| SourceCaptureStatus {
+        state,
+        attempts: 1,
+        max_attempts: 3,
+        retry_in_ms: None,
+    };
+    let view = |microphone_only| {
+        RecorderView::from_status(
+            &RecordingStatus::recording(1000, 10000).with_capture_health(Some(CaptureHealth {
+                system: source(CaptureDelivery::Recovering),
+                mic: source(CaptureDelivery::Healthy),
+                microphone_only,
+            })),
+        )
+    };
+    let alone = view(true);
+    assert_eq!(alone.title, "Recording microphone only");
+    assert!(
+        alone
+            .detail
+            .starts_with("Only your microphone is being recorded. Other people may be missing."),
+        "{}",
+        alone.detail
+    );
+    assert!(alone.stop_enabled);
+    let both = view(false);
+    assert_eq!(both.title, "Recording");
+    assert!(!both.detail.contains("Only your microphone"));
 }
 
 #[test]

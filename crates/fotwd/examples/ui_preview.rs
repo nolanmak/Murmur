@@ -606,6 +606,7 @@ impl fotw_web::RecorderControl for RecoveryPreview {
                 max_attempts: 3,
                 retry_in_ms: None,
             },
+            microphone_only: false,
         }))
     }
 }

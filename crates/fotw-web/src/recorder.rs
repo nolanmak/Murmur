@@ -97,6 +97,10 @@ pub struct CaptureHealth {
     pub system: SourceCaptureStatus,
     /// Microphone.
     pub mic: SourceCaptureStatus,
+    /// System audio could not start and is being retried, so other people may
+    /// be missing.
+    #[serde(default)]
+    pub microphone_only: bool,
 }
 
 /// Current source lifecycle. Closed legacy streams do not prove full coverage.

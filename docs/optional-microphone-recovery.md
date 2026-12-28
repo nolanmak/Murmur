@@ -33,3 +33,26 @@ deadlines, sleep/format event publication, callback quiescence, exact-position
 ring-overrun markers and signed-app physical USB/Bluetooth/sleep validation
 remain open under #121. Provider switching during recovery still needs its
 full-pipeline acceptance test. This increment does not close that issue.
+
+## The other way round: system audio that cannot start
+
+When system audio cannot start for a passing reason, the microphone records
+alone. The dashboard shows "Only your microphone is being recorded. Other people
+may be missing." outside its collapsible status, and the menu bar says
+"Recording microphone only", both until system audio starts or the recording
+ends. System audio is retried for the whole recording, never less than 15
+seconds after the last attempt, with the same app exclusions. The missing part
+is padded and marked like a missing microphone, against a reserved 48 kHz stereo
+track, and the saved meeting says from when to when only the microphone was
+recorded.
+
+Start still fails, before a session exists, when the microphone is missing too
+and when waiting cannot help: a refused permission, an exclusion or format this
+Mac cannot serve, or a device that was never released. For a refused permission
+the message names the setting. macOS usually answers that refusal with silence
+and not with an error, so Murmur cannot see it at Start; that case is unchanged.
+`fotwd record` and `fotw record` start their own devices and still need system
+audio.
+
+The consent check, the retention choice and the disclosure text are settled
+before any device opens, and none of them depends on which source started.
