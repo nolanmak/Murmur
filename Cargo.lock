@@ -1035,7 +1035,7 @@ dependencies = [
  "age",
  "bech32 0.9.1",
  "hkdf",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "zeroize",
 ]
 

@@ -10,5 +10,5 @@ repository.workspace = true
 age = { version = "0.11", default-features = false }
 bech32 = "0.9"
 hkdf = "0.12"
-sha2 = "0.10"
+sha2 = "0.11"
 zeroize = "1"
