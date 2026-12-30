@@ -188,7 +188,7 @@ Error codes: `version_mismatch`, `protocol`, `bad_request`, `unknown_engine`,
 | `parakeet-eou-320ms` | streaming, pooled (#245) | `FluidInference/parakeet-realtime-eou-120m-coreml` | NVIDIA Open Model License |
 | `parakeet-eou-160ms` | streaming, pooled (#245, not the default) | same repository, its `160ms/` variant | NVIDIA Open Model License |
 | `nemotron-3.5` | streaming, one dictation at a time (Murmur #100) | `FluidInference/Nemotron-3.5-ASR-Streaming-Multilingual-0.6b-CoreML` | OpenMDW-1.1 |
-| `diarizer` | diarization | `FluidInference/speaker-diarization-coreml` (`pyannote_segmentation`, `wespeaker_v2`) | unconfirmed (#277): the card's scoped CC-BY-4.0 excludes these two files (`THIRD_PARTY_NOTICES.md`) |
+| `diarizer` | diarization | `FluidInference/speaker-diarization-coreml` (`pyannote_segmentation`, `wespeaker_v2`) | MIT (pyannote segmentation); CC-BY-4.0 (WeSpeaker embeddings). See [Third-party notices](../THIRD_PARTY_NOTICES.md). |
 
 Each engine states its per-stream bound as `max_audio_ms` in the
 capabilities, and a stream past it fails with `too_long`.

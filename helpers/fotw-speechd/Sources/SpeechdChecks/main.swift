@@ -453,6 +453,8 @@ func pinsAreComplete() throws {
     // The diarizer: exactly the two models FluidAudio 0.17.3's DiarizerManager
     // loads (ModelNames.Diarizer.requiredModels), at the revision it pins.
     let diarizer = PinnedModels.named("diarizer")
+    try expect(diarizer?.license == "MIT (pyannote segmentation); CC-BY-4.0 (WeSpeaker embeddings)",
+               "diarizer must report both model licenses")
     try expect(diarizer?.revision == "df2625ac79a7ac6b65ad868fee6d80f320da4232", "diarizer revision")
     try expect(Set(diarizer?.files.map { String($0.path.prefix { $0 != "/" }) } ?? [])
                == ["pyannote_segmentation.mlmodelc", "wespeaker_v2.mlmodelc"], "diarizer files")
