@@ -4621,6 +4621,7 @@ Used by:
 - toml 0.5.11
 - tray-icon 0.24.2
 - tungstenite 0.29.0
+- tungstenite 0.30.0
 - unic-langid-impl 0.9.6
 - unic-langid 0.9.6
 - unicase 2.9.0
@@ -5253,6 +5254,7 @@ limitations under the License.
 Used by:
 
 - hkdf 0.12.4
+- hkdf 0.13.0
 
 ````text
                               Apache License
@@ -5479,6 +5481,7 @@ Used by:
 - digest 0.10.7
 - digest 0.11.3
 - hmac 0.12.1
+- hmac 0.13.0
 - hybrid-array 0.4.14
 - inout 0.1.4
 - inout 0.2.2
@@ -5490,6 +5493,7 @@ Used by:
 - salsa20 0.10.2
 - scrypt 0.11.0
 - sha1 0.10.7
+- sha1 0.11.0
 - sha2 0.10.9
 - sha2 0.11.3
 - universal-hash 0.5.1
@@ -7393,7 +7397,8 @@ Used by:
 - pin-project 1.2.0
 - proc-macro2 1.0.107
 - quote 1.0.47
-- rand 0.8.5
+- rand 0.10.5
+- rand 0.8.8
 - rand 0.9.5
 - rand_chacha 0.9.0
 - rusqlite_migration 2.6.0
@@ -8093,6 +8098,7 @@ DEALINGS IN THE SOFTWARE.
 Used by:
 
 - tokio-tungstenite 0.29.0
+- tokio-tungstenite 0.30.0
 
 ````text
 Copyright (c) 2017 Daniel Abramov
@@ -8685,8 +8691,8 @@ Used by:
 
 - bech32 0.9.1
 - block2 0.6.2
-- cidre-macros 0.9.0
-- cidre 0.20.0
+- cidre-macros 0.13.0
+- cidre 0.30.1
 - cookie-factory 0.3.3
 - dpi 0.1.2
 - objc2-encode 4.1.0
