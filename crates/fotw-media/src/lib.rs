@@ -64,3 +64,19 @@ impl MediaKey {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Existing encrypted recordings open only while this derivation is stable.
+    /// If a dependency update changes the recipient, fix the code, not the value.
+    #[test]
+    fn derived_recipient_is_a_persistent_format() {
+        let key = MediaKey::derive(&[7; 32]);
+        assert_eq!(
+            key.0.to_public().to_string(),
+            "age1cvd4m050cdqx3n9peal9qtunrqda9n85phfl750ur2ha7sr9930qu9l46y"
+        );
+    }
+}
