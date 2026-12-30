@@ -247,7 +247,8 @@ were then run once with these settings, untouched.
 
 Real models: Parakeet Unified `d32e972`, Silero v5.1.2 (ggml), diarizer
 `speaker-diarization-coreml@df2625a` (FluidAudio 0.17.3's pin; license
-unconfirmed, see #277), helper built from FluidAudio 0.17.3. Fixtures:
+MIT for pyannote segmentation and CC-BY-4.0 for WeSpeaker embeddings), helper
+built from FluidAudio 0.17.3. Fixtures:
 `tools/speech-eval/ami_replay.py` (#267): AMI ES2004c, IS1009c and TS3003c,
 120–720 s. The mic track is the #118 mic headset; the system track is the
 sum of the other three headsets ÷ 2. The reference is **every speaker's

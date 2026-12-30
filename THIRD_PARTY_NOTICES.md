@@ -497,34 +497,22 @@ file against SHA-256 hashes. Their licenses:
 | Silero VAD | https://huggingface.co/FluidInference/silero-vad-coreml | MIT |
 | Parakeet realtime EOU 120M | https://huggingface.co/FluidInference/parakeet-realtime-eou-120m-coreml | NVIDIA Open Model License |
 | Nemotron 3.5 ASR Streaming 0.6B | https://huggingface.co/FluidInference/Nemotron-3.5-ASR-Streaming-Multilingual-0.6b-CoreML | OpenMDW-1.1 |
-| Speaker diarizer (`pyannote_segmentation`, `wespeaker_v2`) | https://huggingface.co/FluidInference/speaker-diarization-coreml/tree/df2625ac79a7ac6b65ad868fee6d80f320da4232 | Unconfirmed (#277); see below |
+| Speaker diarizer (`pyannote_segmentation`, `wespeaker_v2`) | https://huggingface.co/FluidInference/speaker-diarization-coreml/tree/df2625ac79a7ac6b65ad868fee6d80f320da4232 | MIT (segmentation); CC BY 4.0 (embeddings) |
 
-The speaker diarizer (#246) is the pair of Core ML models FluidAudio 0.17.3's
-`DiarizerManager` loads, at the revision FluidAudio pins. The model card at
-that revision declares `license: other`, `license_name: scoped-cc-by-4.0`,
-and its NOTICE.md applies CC BY 4.0 only to the repository's Community-1
-artifacts (derived from pyannote's speaker-diarization-community-1, CC BY
-4.0, with PLDA parameters from BUT Speech@FIT, CC BY 4.0). It lists
-`pyannote_segmentation.mlmodelc` and `wespeaker_v2.mlmodelc`, the two files
-installed here, as legacy exclusions "retained for compatibility but … not
-covered by this Community-1 provenance and license-scope confirmation. Their
-original source and licensing must be evaluated separately." The card does not
-name their upstream. Its citations name pyannote's powerset segmentation
-(Plaquet and Bredin, 2023; published by pyannote as `pyannote/segmentation-3.0`
-under the MIT license) and WeSpeaker (Wang et al., 2023; its VoxCeleb ResNet34
-embedding is published as `pyannote/wespeaker-voxceleb-resnet34-LM` under
-CC BY 4.0), but it does not say these files were converted from them. Until
-that is confirmed (#277, diarizer license confirmation) the license is shown as
-"license unconfirmed (see #277)"; the model stays installable. Attribution as the card
-asks: pyannote, WeSpeaker, BUT Speech@FIT and Fluid Inference; the files are
-Fluid Inference's Core ML conversions.
+The speaker diarizer uses two models converted to Core ML by Fluid Inference
+for FluidAudio 0.17.3. The [upstream notice at revision `7eab74f`](https://huggingface.co/FluidInference/speaker-diarization-coreml/blob/7eab74f3463c736418d0eb10296261ae581146c9/NOTICE.md#legacy-artifacts)
+identifies the checkpoints and reports output parity with the original PyTorch
+models. Both revisions contain the same ten files with identical Git blob or
+LFS object IDs and sizes.
 
-Before a public release with this pin, resolve #277 with written licensing
-confirmation that covers both Core ML conversions at the pinned revision, or
-with conversion provenance that ties each pinned artifact to a specific
-upstream release and establishes the applicable terms and attribution. If the
-terms are non-permissive, use a replacement with confirmed licensing, pin its
-revision and file hashes, and rerun the #246 diarization error rate gate.
+| Pinned model | Upstream and license | Conversion |
+|---|---|---|
+| `pyannote_segmentation.mlmodelc` | [`pyannote/segmentation-3.0` at `e66f3d3b`](https://huggingface.co/pyannote/segmentation-3.0/tree/e66f3d3b), copyright © 2023 CNRS, MIT | Fixed Core ML input shapes |
+| `wespeaker_v2.mlmodelc` | WeSpeaker VoxCeleb ResNet34-LM via [`pyannote/wespeaker-voxceleb-resnet34-LM` at `837717dd`](https://huggingface.co/pyannote/wespeaker-voxceleb-resnet34-LM/tree/837717dd), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | Fixed Core ML input shapes, fused filterbank frontend, and 8-bit palettized weights |
+
+The upstream notice includes the segmentation model's MIT copyright and
+license text and credits WeSpeaker, pyannote, and Fluid Inference for the
+embedding model. Murmur downloads the two compiled models on demand.
 
 ## Rust crates
 

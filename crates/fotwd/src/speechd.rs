@@ -59,16 +59,21 @@ pub struct HelperModel {
     pub revision: &'static str,
     /// Bytes the pinned files add up to.
     pub bytes: u64,
-    /// SPDX license of the weights.
+    /// SPDX license identifiers for the weights.
     pub license: &'static str,
+    /// Immutable upstream notice when the pinned model card lacks attribution.
+    license_evidence_url: Option<&'static str>,
     /// One line on what it is.
     pub note: &'static str,
 }
 
 impl HelperModel {
-    /// The model card, which states the license, at the pinned revision.
+    /// Upstream licensing evidence for the pinned files.
     #[must_use]
     pub fn license_url(&self) -> String {
+        if let Some(url) = self.license_evidence_url {
+            return url.to_owned();
+        }
         format!(
             "https://huggingface.co/{}/blob/{}/README.md",
             self.repository, self.revision
@@ -83,6 +88,7 @@ pub const PARAKEET: HelperModel = HelperModel {
     revision: REVISION,
     bytes: BYTES,
     license: LICENSE,
+    license_evidence_url: None,
     note: "Parakeet Unified 0.6B, English; the default on-device model, run by the speech helper",
 };
 
@@ -94,22 +100,22 @@ pub const CAPTIONS: HelperModel = HelperModel {
     revision: "40a23f4c0b333aa17ad8c0f2ea47ec2347f2f355",
     bytes: 224_238_270,
     license: "LicenseRef-NVIDIA-Open-Model-License",
+    license_evidence_url: None,
     note: "Parakeet realtime EOU 120M; live captions while people talk (display only)",
 };
 
 /// The speaker diarizer of the post-meeting cleanup (#246): the two Core ML
-/// models FluidAudio's `DiarizerManager` loads, at the revision FluidAudio
-/// 0.17.3 itself pins. The model card at that revision scopes its
-/// CC-BY-4.0 to other files of the repository and names these two as legacy
-/// exclusions whose licensing is to be evaluated separately, so the license
-/// is shown as unconfirmed until #277 confirms it (THIRD_PARTY_NOTICES.md,
-/// "Speech models"). It stays installable meanwhile.
+/// models FluidAudio 0.17.3's `DiarizerManager` loads, at its pinned revision.
+/// The later upstream notice covers these same files (see THIRD_PARTY_NOTICES.md).
 pub const DIARIZER: HelperModel = HelperModel {
     id: "diarizer",
     repository: "FluidInference/speaker-diarization-coreml",
     revision: "df2625ac79a7ac6b65ad868fee6d80f320da4232",
     bytes: 13_720_676,
-    license: "license unconfirmed (see #277)",
+    license: "MIT (pyannote segmentation); CC-BY-4.0 (WeSpeaker embeddings)",
+    license_evidence_url: Some(
+        "https://huggingface.co/FluidInference/speaker-diarization-coreml/blob/7eab74f3463c736418d0eb10296261ae581146c9/NOTICE.md#legacy-artifacts",
+    ),
     note: "Speaker diarization (pyannote segmentation and WeSpeaker embeddings) for the post-meeting cleanup, run by the speech helper",
 };
 
@@ -526,15 +532,16 @@ mod tests {
                 13_720_676
             )
         );
-        // Installable, with its license shown as unconfirmed until #277
-        // settles it, in the CLI listing as on the dashboard.
-        assert_eq!(model.license, "license unconfirmed (see #277)");
         let listing = helper_model_listing(model, false);
         assert!(
-            listing.contains("License: license unconfirmed (see #277)"),
+            listing
+                .contains("License: MIT (pyannote segmentation); CC-BY-4.0 (WeSpeaker embeddings)"),
             "{listing}"
         );
-        assert!(model.license_url().contains(model.revision));
+        assert_eq!(
+            model.license_url(),
+            "https://huggingface.co/FluidInference/speaker-diarization-coreml/blob/7eab74f3463c736418d0eb10296261ae581146c9/NOTICE.md#legacy-artifacts"
+        );
     }
 
     #[test]

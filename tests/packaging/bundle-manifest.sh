@@ -7,7 +7,7 @@ trap 'rm -rf "$fixture"' EXIT
 mkdir -p "$fixture/bin" "$fixture/packaging" "$fixture/scripts"
 cp justfile THIRD_PARTY_NOTICES.md "$fixture/"
 cp packaging/{Info.plist,AppIcon.icns} "$fixture/packaging/"
-cp scripts/verify-bundle-manifest.sh "$fixture/scripts/"
+cp scripts/{dev-identity.sh,verify-bundle-manifest.sh} "$fixture/scripts/"
 
 cat > "$fixture/bin/cargo" <<'MOCK'
 #!/usr/bin/env bash
@@ -52,6 +52,7 @@ chmod +x "$fixture/bin/"*
 
 cd "$fixture"
 export PATH="$fixture/bin:$PATH" CARGO_TARGET_DIR="$fixture/other-target"
+export FOTW_DEV_CERT_DIR="$fixture/dev-cert"
 unset FOTW_SPEECHD
 app=packaging/build/Murmur.app
 mkdir -p "$app/Contents/Resources"

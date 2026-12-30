@@ -120,7 +120,7 @@ Windows, but neither captures anything.
   provider transcribed is transcribed again from its saved audio: Silero VAD,
   Parakeet Unified in 30 s windows with 2 s of overlap and word timings, a
   boundary-only window merge, and speaker labels for the system track from the
-  `diarizer` (license unconfirmed, #277). The result is a new transcript
+  `diarizer`. The result is a new transcript
   version shown in place of the live one, which is kept; summaries and the
   GitHub push wait for it up to 15 minutes. A failed cleanup retries after
   30 s, 2 min and 10 min. Measured on AMI it is not yet better than live on

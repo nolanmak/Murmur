@@ -4,7 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
-mkdir -p "$fixture/bin" "$fixture/packaging/build"
+mkdir -p "$fixture/bin" "$fixture/packaging/build" "$fixture/scripts"
+cp scripts/dev-identity.sh "$fixture/scripts/"
 # Replace the absolute ditto path only in the fixture.
 sed 's|/usr/bin/ditto|ditto|g' justfile > "$fixture/justfile"
 
@@ -54,6 +55,7 @@ MOCK
 chmod +x "$fixture/bin/"*
 cd "$fixture"
 export PATH="$fixture/bin:$PATH"
+export FOTW_DEV_CERT_DIR="$fixture/dev-cert"
 zip=packaging/build/Murmur.zip
 printf 'previous\n' > "$zip"
 

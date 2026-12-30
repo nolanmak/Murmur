@@ -467,8 +467,15 @@ mod tests {
             (diarizer.name.as_str(), diarizer.present),
             ("diarizer", false)
         );
-        // Installable, but its license is not confirmed yet (#277).
-        assert_eq!(diarizer.license, "license unconfirmed (see #277)");
+        assert_eq!(
+            diarizer.license,
+            "MIT (pyannote segmentation); CC-BY-4.0 (WeSpeaker embeddings)"
+        );
+        assert!(
+            diarizer
+                .license_url
+                .ends_with("/NOTICE.md#legacy-artifacts")
+        );
         assert!(s.models[3..].iter().all(|m| m.license == "MIT"
             && m.revision.len() == 40
             && m.sha256.len() == 64
